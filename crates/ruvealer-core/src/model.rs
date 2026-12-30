@@ -114,6 +114,7 @@ pub struct Player {
     /// Shared group ID for players queued together (only set for parties of 2+).
     pub party: Option<u8>,
     pub rank: Option<u8>,
+    pub rr: Option<u16>,
     pub peak: Option<u8>,
     pub stats: Stats,
 }

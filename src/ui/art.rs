@@ -131,24 +131,6 @@ pub(super) fn radar() -> impl IntoElement {
     .h(px(180.))
 }
 
-pub(super) fn badge(color: u32) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |b, _, w, _| {
-            draw(
-                w,
-                b,
-                &[(8., 1.), (15., 8.), (8., 17.), (1., 8.), (8., 1.)],
-                1.4,
-                color,
-            );
-            draw(w, b, &[(8., 5.), (11., 8.), (8., 12.), (5., 8.)], 0., color);
-        },
-    )
-    .w(px(16.))
-    .h(px(18.))
-}
-
 /// Vertical bracket connecting adjacent players queued in the same party.
 pub(super) fn party_bracket(color: u32, top: bool, bottom: bool, height: f32) -> impl IntoElement {
     canvas(

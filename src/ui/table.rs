@@ -7,18 +7,26 @@ use super::{
 use gpui::{prelude::*, *};
 use ruvealer_core::{Mode, Player, Stats};
 
-const PLAYER_WIDTH: f32 = 190.;
-const AGENT_WIDTH: f32 = 86.;
-const RANK_WIDTH: f32 = 129.;
+const PLAYER_WIDTH: f32 = 186.;
+const AGENT_WIDTH: f32 = 82.;
+const RANK_WIDTH: f32 = 144.;
+const PEAK_WIDTH: f32 = 136.;
 const PARTY_COLORS: [u32; 5] = [MINT, GOLD, 0xb59aff, 0xff7ea8, 0x70dcea];
 
 fn party_color(id: u8) -> u32 {
     PARTY_COLORS[usize::from(id) % PARTY_COLORS.len()]
 }
 
-fn rank(tier: Option<u8>) -> Div {
+fn rank(tier: Option<u8>, rr: Option<u16>) -> Div {
     let Some(t) = tier.filter(|t| (3..=27).contains(t)) else {
-        return label(if tier == Some(0) { "Unrated" } else { "—" }, 13., MUTED);
+        if tier == Some(0) {
+            let mut r = row().gap(px(7.));
+            if let Some(emblem) = portraits::rank_icon(0, 24.) {
+                r = r.child(emblem);
+            }
+            return r.child(label("Unrated", 12., MUTED));
+        }
+        return label("—", 13., MUTED);
     };
     let (name, color) = [
         ("Iron", 0xababaf),
@@ -36,10 +44,15 @@ fn rank(tier: Option<u8>) -> Div {
     } else {
         format!("{name} {}", t % 3 + 1)
     };
-    row()
-        .gap(px(7.))
-        .child(art::badge(color))
-        .child(bold(name, 12., color))
+    let mut text = div().flex().flex_col().child(bold(name, 12., color));
+    if let Some(rr) = rr {
+        text = text.child(label(format!("{rr} RR"), 11., MID));
+    }
+    let mut r = row().gap(px(8.));
+    if let Some(emblem) = portraits::rank_icon(t, 26.) {
+        r = r.child(emblem);
+    }
+    r.child(text)
 }
 
 fn cell() -> Div {
@@ -61,7 +74,7 @@ pub(super) fn columns() -> Div {
     bar.child(
         row()
             .pl(px(12.))
-            .w(px(RANK_WIDTH))
+            .w(px(PEAK_WIDTH))
             .child(bold("PEAK", 11., MID)),
     )
 }
@@ -155,7 +168,7 @@ pub(super) fn player(
         )
         .child(name_cell(p, i + if p.teammate { 0 } else { 100 }, revealed))
         .child(agent_cell(p, select))
-        .child(div().w(px(RANK_WIDTH)).child(rank(p.rank)));
+        .child(div().w(px(RANK_WIDTH)).child(rank(p.rank, p.rr)));
 
     let message = match p.stats {
         Stats::Ready(c) => {
@@ -177,7 +190,12 @@ pub(super) fn player(
     if let Some(message) = message {
         line = line.child(cell().child(label(message, 12., MUTED)));
     }
-    line.child(div().w(px(RANK_WIDTH)).pl(px(12.)).child(rank(p.peak)))
+    line.child(
+        div()
+            .w(px(PEAK_WIDTH))
+            .pl(px(12.))
+            .child(rank(p.peak, None)),
+    )
 }
 
 fn display_name(p: &Player, revealed: bool) -> (String, String) {

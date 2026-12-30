@@ -25,6 +25,7 @@ const ASCENDANT_START: &str = "2022-06-22";
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub(crate) struct Ranks {
     pub(crate) rank: Option<u8>,
+    pub(crate) rr: Option<u16>,
     pub(crate) peak: Option<u8>,
 }
 
@@ -363,6 +364,8 @@ struct SeasonInfo {
     #[serde(default)]
     competitive_tier: u32,
     #[serde(default)]
+    ranked_rating: u32,
+    #[serde(default)]
     number_of_games: u32,
     wins_by_tier: Option<HashMap<String, u32>>,
 }
@@ -374,6 +377,8 @@ struct LatestUpdate {
     season_id: String,
     #[serde(default)]
     tier_after_update: u32,
+    #[serde(default)]
+    ranked_rating_after_update: u32,
 }
 
 fn seasons(riot: &Riot, store: &Mutex<Store>) -> Arc<Seasons> {
@@ -417,6 +422,7 @@ fn rank_summary(mmr: &Mmr, seasons: &Seasons) -> Ranks {
         .and_then(|q| q.seasonal_info_by_season_id.as_ref());
     let mut peak = None;
     let mut rank = None;
+    let mut rr = None;
     for (id, info) in comp.into_iter().flatten() {
         let id = id.to_ascii_lowercase();
         let legacy = seasons.legacy.contains(&id);
@@ -430,11 +436,13 @@ fn rank_summary(mmr: &Mmr, seasons: &Seasons) -> Ranks {
             .max();
         peak = peak.max(best);
         if seasons.current.as_deref() == Some(id.as_str()) {
-            rank = Some(if info.number_of_games == 0 {
-                0
+            let current = if info.number_of_games == 0 {
+                None
             } else {
-                normalize_tier(tier(info.competitive_tier), false).unwrap_or(0)
-            });
+                normalize_tier(tier(info.competitive_tier), false)
+            };
+            rank = Some(current.unwrap_or(0));
+            rr = current.map(|_| info.ranked_rating.min(u32::from(u16::MAX)) as u16);
         }
     }
     if rank.is_none()
@@ -442,12 +450,14 @@ fn rank_summary(mmr: &Mmr, seasons: &Seasons) -> Ranks {
     {
         let current = seasons.current.as_deref();
         if current.is_none() || current == Some(latest.season_id.to_ascii_lowercase().as_str()) {
-            rank = normalize_tier(tier(latest.tier_after_update), false);
+            let t = normalize_tier(tier(latest.tier_after_update), false);
+            rank = t;
+            rr = t.map(|_| latest.ranked_rating_after_update.min(u32::from(u16::MAX)) as u16);
         } else {
             rank = Some(0);
         }
     }
-    Ranks { rank, peak }
+    Ranks { rank, rr, peak }
 }
 
 #[cfg(test)]
@@ -481,10 +491,10 @@ mod tests {
     fn current_rank_and_normalised_peak() {
         let mmr: Mmr = serde_json::from_str(
             r#"{"QueueSkills":{"competitive":{"SeasonalInfoBySeasonID":{
-                "OLD":{"CompetitiveTier":20,"NumberOfGames":30,"WinsByTier":{"21":3,"24":1}},
-                "now":{"CompetitiveTier":19,"NumberOfGames":12,"WinsByTier":{"18":4,"19":2}},
-                "mid":{"CompetitiveTier":0,"NumberOfGames":0,"WinsByTier":null}}}},
-               "LatestCompetitiveUpdate":{"SeasonID":"now","TierAfterUpdate":19}}"#,
+                "OLD":{"CompetitiveTier":20,"RankedRating":50,"NumberOfGames":30,"WinsByTier":{"21":3,"24":1}},
+                "now":{"CompetitiveTier":19,"RankedRating":64,"NumberOfGames":12,"WinsByTier":{"18":4,"19":2}},
+                "mid":{"CompetitiveTier":0,"RankedRating":0,"NumberOfGames":0,"WinsByTier":null}}}},
+               "LatestCompetitiveUpdate":{"SeasonID":"now","TierAfterUpdate":19,"RankedRatingAfterUpdate":64}}"#,
         )
         .unwrap();
         let seasons = Seasons {
@@ -495,6 +505,7 @@ mod tests {
             rank_summary(&mmr, &seasons),
             Ranks {
                 rank: Some(19),
+                rr: Some(64),
                 peak: Some(27)
             }
         );
@@ -502,8 +513,22 @@ mod tests {
             current: Some("next".into()),
             ..Default::default()
         };
-        assert_eq!(rank_summary(&mmr, &fresh).rank, Some(0));
-        assert_eq!(rank_summary(&mmr, &Seasons::default()).rank, Some(19));
+        assert_eq!(
+            rank_summary(&mmr, &fresh),
+            Ranks {
+                rank: Some(0),
+                rr: None,
+                peak: Some(24)
+            }
+        );
+        assert_eq!(
+            rank_summary(&mmr, &Seasons::default()),
+            Ranks {
+                rank: Some(19),
+                rr: Some(64),
+                peak: Some(24)
+            }
+        );
     }
 
     #[test]

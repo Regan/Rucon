@@ -23,6 +23,35 @@ fn main() {
     }
     agents.sort();
     fs::write(out.join("agents.rs"), format!("&[{}]", agents.join(","))).unwrap();
+
+    println!("cargo:rerun-if-changed=assets/ranks");
+    let mut ranks = Vec::new();
+    for file in fs::read_dir("assets/ranks").unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().and_then(|v| v.to_str()) != Some("png") {
+            continue;
+        }
+        let tier: u8 = path.file_stem().unwrap().to_str().unwrap().parse().unwrap();
+        let icon =
+            image::open(&path)
+                .unwrap()
+                .resize_exact(64, 64, image::imageops::FilterType::Lanczos3);
+        icon.save(out.join(format!("rank_{tier}.png"))).unwrap();
+        ranks.push((
+            tier,
+            format!(
+                r#"({tier}u8, include_bytes!(concat!(env!("OUT_DIR"), "/rank_{tier}.png")) as &[u8])"#
+            ),
+        ));
+    }
+    ranks.sort_by_key(|(tier, _)| *tier);
+    let rank_entries: Vec<_> = ranks.into_iter().map(|(_, entry)| entry).collect();
+    fs::write(
+        out.join("ranks.rs"),
+        format!("&[{}]", rank_entries.join(",")),
+    )
+    .unwrap();
+
     println!("cargo:rerun-if-changed=assets/icon.png");
     if env::var("TARGET").as_deref() != Ok("x86_64-pc-windows-gnu") {
         return;

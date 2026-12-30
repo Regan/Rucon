@@ -578,6 +578,7 @@ impl Session {
                     hidden,
                     party: groups[idx],
                     rank: ranks.rank.or(p.tier),
+                    rr: ranks.rr,
                     peak: ranks.peak,
                     stats,
                 });
