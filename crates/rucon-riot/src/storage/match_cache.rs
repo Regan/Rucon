@@ -5,7 +5,6 @@ use rucon_core::CompletedGame;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    fs,
     path::PathBuf,
 };
 
@@ -117,12 +116,7 @@ impl MatchCacheStorage {
     }
 
     pub(crate) fn load(&self) -> HashMap<String, CachedMatch> {
-        let Ok(raw) = fs::read(&self.path) else {
-            return HashMap::new();
-        };
-        let Ok(disk) = serde_json::from_slice::<HashMap<String, DiskMatch>>(&raw) else {
-            return HashMap::new();
-        };
+        let disk: HashMap<String, DiskMatch> = super::read_cache(&self.path).unwrap_or_default();
         disk.into_iter()
             .take(self.max_entries)
             .map(|(id, m)| {
@@ -138,7 +132,7 @@ impl MatchCacheStorage {
             .collect()
     }
 
-    pub(crate) fn save(&self, matches: &HashMap<String, CachedMatch>) {
+    pub(crate) fn save(&self, matches: &HashMap<String, std::sync::Arc<CachedMatch>>) {
         let disk: HashMap<&str, DiskMatch> = matches
             .iter()
             .take(self.max_entries)
@@ -192,10 +186,10 @@ mod tests {
         ));
         let storage = MatchCacheStorage::new(path.clone(), 10);
         let mut map = HashMap::new();
-        map.insert("m-1".to_owned(), parsed.clone());
+        map.insert("m-1".to_owned(), parsed.clone().into());
         storage.save(&map);
         let reloaded = storage.load();
-        let _ = fs::remove_file(&path);
+        let _ = std::fs::remove_file(&path);
         assert_eq!(reloaded.get("m-1"), Some(&parsed));
     }
 }

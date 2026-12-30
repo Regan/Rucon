@@ -15,3 +15,7 @@ ureq.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "cache"
+harness = false

@@ -2,14 +2,14 @@
 //! post-game scoreboards, with parallel MMR rank & RR hydration.
 
 mod scoreboard;
+#[cfg(test)]
+mod tests;
 
 use crate::{
     config::RiotConfig,
-    dto::{
-        match_data::{MatchDetailsResponse, MatchHistoryResponse},
-        mmr::RankSummary,
-    },
+    dto::{match_data::MatchHistoryResponse, mmr::RankSummary},
     error::RiotError,
+    repositories::MatchRepository,
     services::{names::NameDirectory, ranks::RankDirectory},
     storage::{Catalog, HistoryCacheStorage},
     transport::{RiotClient, with_rate_limit_retry},
@@ -26,56 +26,98 @@ use std::{
     thread,
 };
 
+pub(crate) struct HistoryDependencies {
+    pub(crate) client: Arc<RiotClient>,
+    pub(crate) names: Arc<NameDirectory>,
+    pub(crate) ranks: Arc<RankDirectory>,
+    pub(crate) catalog: Arc<RwLock<Catalog>>,
+    pub(crate) matches: Arc<MatchRepository>,
+}
+
+#[derive(PartialEq, Eq)]
 enum Command {
     RefreshList,
     HydrateMatchRanks(String),
 }
 
+#[derive(Default)]
+struct Commands {
+    pending: VecDeque<Command>,
+    closed: bool,
+}
+
 struct Shared {
-    state: Mutex<HistoryState>,
-    cache: Mutex<HashMap<String, HistoryEntry>>,
+    matches: Arc<MatchRepository>,
+    state: Mutex<Arc<HistoryState>>,
+    cache: Mutex<HashMap<String, Arc<HistoryEntry>>>,
     storage: HistoryCacheStorage,
     catalog: Arc<RwLock<Catalog>>,
-    commands: Mutex<(VecDeque<Command>, bool)>,
+    commands: Mutex<Commands>,
     ready: Condvar,
 }
 
 pub(crate) struct MatchHistoryService {
     shared: Arc<Shared>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Drop for MatchHistoryService {
     fn drop(&mut self) {
-        self.shared.commands.lock().unwrap().1 = true;
-        self.shared.ready.notify_all();
+        self.cancel();
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
     }
 }
 
 impl MatchHistoryService {
     pub(crate) fn new(
-        client: Arc<RiotClient>,
-        names: Arc<NameDirectory>,
-        ranks: Arc<RankDirectory>,
-        catalog: Arc<RwLock<Catalog>>,
+        deps: HistoryDependencies,
         storage: HistoryCacheStorage,
         cfg: RiotConfig,
         wake: Sender<()>,
     ) -> Self {
-        let initial_cache = storage.load();
+        let HistoryDependencies {
+            client,
+            names,
+            ranks,
+            catalog,
+            matches,
+        } = deps;
+        let initial_cache = storage
+            .load()
+            .into_iter()
+            .filter(|(_, entry)| {
+                entry
+                    .players
+                    .iter()
+                    .any(|p| p.local && p.puuid == client.puuid)
+            })
+            .map(|(id, e)| (id, Arc::new(e)))
+            .collect();
         let shared = Arc::new(Shared {
-            state: Mutex::new(HistoryState::Idle),
+            matches,
+            state: Mutex::new(Arc::default()),
             cache: Mutex::new(initial_cache),
             storage,
             catalog,
-            commands: Mutex::new((VecDeque::new(), false)),
+            commands: Mutex::default(),
             ready: Condvar::new(),
         });
         let worker_shared = shared.clone();
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("riot-history".into())
             .spawn(move || worker(&client, &names, &ranks, &worker_shared, cfg, &wake))
             .expect("failed to start match history worker");
-        Self { shared }
+        Self {
+            shared,
+            worker: Some(worker),
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.shared.commands.lock().unwrap().closed = true;
+        self.shared.ready.notify_all();
     }
 
     pub(crate) fn request(&self) {
@@ -86,12 +128,16 @@ impl MatchHistoryService {
         self.enqueue(Command::HydrateMatchRanks(match_id));
     }
 
-    pub(crate) fn state(&self) -> HistoryState {
+    pub(crate) fn state(&self) -> Arc<HistoryState> {
         self.shared.state.lock().unwrap().clone()
     }
 
     fn enqueue(&self, cmd: Command) {
-        self.shared.commands.lock().unwrap().0.push_back(cmd);
+        let mut commands = self.shared.commands.lock().unwrap();
+        if commands.closed || commands.pending.contains(&cmd) {
+            return;
+        }
+        commands.pending.push_back(cmd);
         self.shared.ready.notify_one();
     }
 }
@@ -108,11 +154,11 @@ fn worker(
         let cmd = {
             let mut guard = shared.commands.lock().unwrap();
             loop {
-                if let Some(cmd) = guard.0.pop_front() {
-                    break cmd;
-                }
-                if guard.1 {
+                if guard.closed {
                     return;
+                }
+                if let Some(cmd) = guard.pending.pop_front() {
+                    break cmd;
                 }
                 guard = shared.ready.wait(guard).unwrap();
             }
@@ -134,7 +180,7 @@ fn worker(
 }
 
 fn publish_state(shared: &Shared, next: HistoryState, wake: &Sender<()>) {
-    *shared.state.lock().unwrap() = next;
+    *shared.state.lock().unwrap() = Arc::new(next);
     let _ = wake.send(());
 }
 
@@ -176,29 +222,32 @@ fn fetch_all(
     let mut cache_dirty = false;
 
     for id in ids {
-        if shared.commands.lock().unwrap().1 {
+        if shared.commands.lock().unwrap().closed {
             return;
         }
         if let Some(mut cached) = shared.cache.lock().unwrap().get(&id).cloned() {
-            apply_cached_ranks(ranks, &mut cached, local_summary);
+            apply_cached_ranks(ranks, Arc::make_mut(&mut cached), local_summary);
             entries.push(cached);
             publish_state(shared, HistoryState::Loading(entries.clone()), wake);
             continue;
         }
 
-        thread::sleep(cfg.detail_pace);
-        match with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, || {
-            client.pd::<MatchDetailsResponse>(&format!("/match-details/v1/matches/{id}"))
-        }) {
+        match shared.matches.get(&id, cfg.retry_attempts) {
             Ok(details) => {
                 if let Some(mut entry) = build_entry(&details, &client.puuid, &catalog) {
                     hydrate_names(client, names, &mut entry);
                     apply_cached_ranks(ranks, &mut entry, local_summary);
-                    shared
-                        .cache
-                        .lock()
-                        .unwrap()
-                        .insert(entry.match_id.clone(), entry.clone());
+                    let entry = Arc::new(entry);
+                    {
+                        let mut cache = shared.cache.lock().unwrap();
+                        cache.insert(entry.match_id.clone(), entry.clone());
+                        if cache.len() > cfg.max_cached_history
+                            && let Some(oldest) =
+                                cache.values().min_by_key(|e| e.started_ms).cloned()
+                        {
+                            cache.remove(&oldest.match_id);
+                        }
+                    }
                     cache_dirty = true;
                     entries.push(entry);
                     publish_state(shared, HistoryState::Loading(entries.clone()), wake);
@@ -268,7 +317,7 @@ fn hydrate_match_ranks(
         for _ in 0..worker_count {
             scope.spawn(|| {
                 loop {
-                    if shared.commands.lock().unwrap().1 {
+                    if shared.commands.lock().unwrap().closed {
                         return;
                     }
                     let Some(puuid) = pending.lock().unwrap().pop_front() else {
@@ -278,19 +327,19 @@ fn hydrate_match_ranks(
                         continue;
                     };
                     if let Some(cached) = shared.cache.lock().unwrap().get_mut(match_id) {
-                        set_player_rank(cached, &puuid, summary);
+                        set_player_rank(Arc::make_mut(cached), &puuid, summary);
                         updated.store(true, Ordering::Release);
                     }
                     {
                         let mut state = shared.state.lock().unwrap();
-                        let list = match &mut *state {
+                        let list = match Arc::make_mut(&mut state) {
                             HistoryState::Loading(v) | HistoryState::Ready(v) => Some(v),
                             _ => None,
                         };
                         if let Some(v) = list
                             && let Some(entry) = v.iter_mut().find(|e| e.match_id == match_id)
                         {
-                            set_player_rank(entry, &puuid, summary);
+                            set_player_rank(Arc::make_mut(entry), &puuid, summary);
                         }
                     }
                     let _ = wake.send(());

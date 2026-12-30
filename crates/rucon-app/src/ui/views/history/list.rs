@@ -47,11 +47,10 @@ pub(super) fn render_list(tracker: &Tracker, cx: &Context<TrackerWindow>) -> Div
     let mut body = div().px(px(24.)).pb(px(20.)).child(heading);
 
     if entries.is_empty() {
-        let message = if !tracker.previewing()
-            && matches!(
-                tracker.connection(),
-                Connection::ClientClosed | Connection::GameClosed
-            ) {
+        let message = if matches!(
+            tracker.connection(),
+            Connection::ClientClosed | Connection::GameClosed
+        ) {
             "Start VALORANT to view your match history.".to_owned()
         } else {
             match state {

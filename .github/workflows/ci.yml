@@ -1,0 +1,34 @@
+name: Rucon checks
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '15 6 * * 1'
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --release --locked --workspace
+      - run: cargo build -p rucon --release --locked
+      - run: cargo bench --locked -p rucon-core --bench tracker
+      - run: cargo bench --locked -p rucon-riot --bench cache
+
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit

@@ -72,7 +72,6 @@ pub(crate) fn rank_icon(tier: RankTier, side: f32) -> Option<Div> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rucon_core::{Preview, Tracker};
 
     #[test]
     fn agent_portraits_are_embedded_and_cached() {
@@ -88,11 +87,6 @@ mod tests {
         }
         assert!(agent_image("KAY/O").is_some());
         assert!(agent_image("").is_none());
-
-        let preview = Tracker::new(Some(Preview::Live));
-        for player in &preview.game().players {
-            assert!(agent_image(&player.agent).is_some());
-        }
     }
 
     #[test]

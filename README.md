@@ -25,20 +25,11 @@ cargo build --release --locked -p rucon
 
 Start VALORANT normally and leave Rucon open. When you enter agent select, the **Live** tab fills in automatically. Rucon runs as a standalone Windows application. It uses the Riot Client session for live data and needs no Overwolf installation.
 
-**Upgrading from an earlier build?** Launch `rucon.exe` and update any pinned shortcuts. Rucon builds fresh caches in `%LOCALAPPDATA%\Rucon\` and leaves the previous cache directory untouched. The first match may take longer to populate.
-
-### Preview with sample players
-
-Use either command to explore the interface without joining a match.
-
-```powershell
-.\target\release\rucon.exe --select     # Agent select
-.\target\release\rucon.exe --preview    # Live match and match history
-```
-
-The **Sample data** indicator identifies fictional records. The Riot connection still starts in the background. A real match phase change ends the preview.
+The desktop app starts with live tracking enabled. It waits for the Riot Client when the game is closed. Existing Rucon caches upgrade automatically when saved.
 
 ## Screenshots
+
+These screenshots use fictional player data from an earlier build. The current app displays the live connection status in the header.
 
 ### Live match
 
@@ -96,7 +87,11 @@ The [architecture guide](docs/architecture.md) traces a match from the client ev
 cargo fmt --all -- --check
 cargo test --workspace --release --locked
 cargo clippy --workspace --all-targets --release --locked -- -D warnings
+cargo bench --locked -p rucon-core --bench tracker
+cargo bench --locked -p rucon-riot --bench cache
 ```
+
+The [CI workflow](.github/workflows/ci.yml) checks the Windows build and tests, and runs `cargo audit` on the lockfile. Performance checks use synthetic records and exclude network requests, GPU rendering and disk access.
 
 The default suite skips the live connection test. With VALORANT running, you can run it separately with `cargo test -p rucon-riot --release --locked live_probe -- --ignored --nocapture`.
 
@@ -113,6 +108,10 @@ Rucon can only display a name when the current record contains a resolved Riot I
 **Where does Rucon store data?**
 
 The [local cache](docs/architecture.md#local-storage) contains catalog metadata, combat summaries and recent scoreboards under `%LOCALAPPDATA%\Rucon\`. These files can contain player identifiers. Keep them out of bug reports.
+
+**How can I diagnose repeated connection or cache errors?**
+
+Set `$env:RUCON_DIAGNOSTICS = "1"` in PowerShell before launching Rucon. This enables a small log at `%LOCALAPPDATA%\Rucon\diagnostics.log` with timestamps and event names. Logging is off by default. To disable it in that shell, run `Remove-Item Env:RUCON_DIAGNOSTICS` before the next launch.
 
 ## Acknowledgements & Legal
 

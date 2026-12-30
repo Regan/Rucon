@@ -3,7 +3,7 @@
 use rucon_core::Connection;
 use std::{fmt, time::Duration};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum RiotError {
     /// Lockfile missing or local Riot Client HTTP server unreachable.
     ClientClosed,

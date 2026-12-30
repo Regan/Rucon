@@ -5,7 +5,7 @@
 
 use rucon_core::{HistoryEntry, Mode, Outcome, RankTier, RiotId, ScoreboardPlayer};
 use serde::{Deserialize, Serialize};
-use std::{cmp::Reverse, collections::HashMap, fs, path::PathBuf};
+use std::{cmp::Reverse, collections::HashMap, path::PathBuf};
 
 #[derive(Serialize, Deserialize)]
 struct DiskPlayer {
@@ -193,12 +193,7 @@ impl HistoryCacheStorage {
     }
 
     pub(crate) fn load(&self) -> HashMap<String, HistoryEntry> {
-        let Ok(raw) = fs::read(&self.path) else {
-            return HashMap::new();
-        };
-        let Ok(entries) = serde_json::from_slice::<Vec<DiskEntry>>(&raw) else {
-            return HashMap::new();
-        };
+        let entries: Vec<DiskEntry> = super::read_cache(&self.path).unwrap_or_default();
         entries
             .into_iter()
             .take(self.max_entries)
@@ -207,8 +202,8 @@ impl HistoryCacheStorage {
             .collect()
     }
 
-    pub(crate) fn save(&self, entries: &HashMap<String, HistoryEntry>) {
-        let mut sorted: Vec<&HistoryEntry> = entries.values().collect();
+    pub(crate) fn save(&self, entries: &HashMap<String, std::sync::Arc<HistoryEntry>>) {
+        let mut sorted: Vec<&HistoryEntry> = entries.values().map(AsRef::as_ref).collect();
         sorted.sort_by_key(|e| Reverse(e.started_ms));
         let disk: Vec<DiskEntry> = sorted
             .into_iter()
@@ -263,16 +258,16 @@ mod tests {
         };
 
         let mut map = HashMap::new();
-        map.insert("old".into(), mk("old", 100));
-        map.insert("mid".into(), mk("mid", 200));
-        map.insert("new".into(), mk("new", 300));
+        map.insert("old".into(), mk("old", 100).into());
+        map.insert("mid".into(), mk("mid", 200).into());
+        map.insert("new".into(), mk("new", 300).into());
         storage.save(&map);
 
         let reloaded = storage.load();
-        let _ = fs::remove_file(&path);
+        let _ = std::fs::remove_file(&path);
         assert_eq!(reloaded.len(), 2);
         assert!(!reloaded.contains_key("old"));
-        assert_eq!(reloaded.get("new"), map.get("new"));
-        assert_eq!(reloaded.get("mid"), map.get("mid"));
+        assert_eq!(reloaded.get("new"), map.get("new").map(AsRef::as_ref));
+        assert_eq!(reloaded.get("mid"), map.get("mid").map(AsRef::as_ref));
     }
 }

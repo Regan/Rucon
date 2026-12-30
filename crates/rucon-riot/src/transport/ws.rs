@@ -4,6 +4,7 @@
 //! so Agent Select, match loading, round score changes, and game exit wake
 //! `LiveSession` in <50ms instead of waiting for periodic HTTP polls.
 
+use crate::config::RiotConfig;
 use native_tls::TlsConnector;
 use serde_json::Value;
 use std::{
@@ -23,12 +24,11 @@ use tungstenite::{
 
 const PRESENCE_EVENT: &str = "OnJsonApiEvent_chat_v4_presences";
 const SESSION_EVENT: &str = "OnJsonApiEvent_product-session_v1_external-sessions";
-const READ_TIMEOUT: Duration = Duration::from_secs(2);
-const RECONNECT_BACKOFF: Duration = Duration::from_secs(3);
 
 /// Background WebSocket listener pushing instant presence/session invalidations.
 /// Dropping the watcher stops the listener thread cleanly.
 pub(crate) struct LocalWsWatcher {
+    worker: Option<thread::JoinHandle<()>>,
     stop: Arc<AtomicBool>,
     connected: Arc<AtomicBool>,
     dirty: Arc<AtomicBool>,
@@ -36,24 +36,40 @@ pub(crate) struct LocalWsWatcher {
 
 impl Drop for LocalWsWatcher {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.cancel();
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
     }
 }
 
 impl LocalWsWatcher {
-    pub(crate) fn start(port: u16, basic_auth: String, wake: Sender<()>) -> Self {
+    pub(crate) fn cancel(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+    pub(crate) fn start(port: u16, basic_auth: String, wake: Sender<()>, cfg: RiotConfig) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let connected = Arc::new(AtomicBool::new(false));
         let dirty = Arc::new(AtomicBool::new(false));
 
         let (t_stop, t_connected, t_dirty) = (stop.clone(), connected.clone(), dirty.clone());
-        let _ = thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("riot-local-ws".into())
             .spawn(move || {
-                run_loop(port, &basic_auth, &t_stop, &t_connected, &t_dirty, &wake);
-            });
+                run_loop(
+                    port,
+                    &basic_auth,
+                    &t_stop,
+                    &t_connected,
+                    &t_dirty,
+                    &wake,
+                    cfg,
+                );
+            })
+            .ok();
 
         Self {
+            worker,
             stop,
             connected,
             dirty,
@@ -83,9 +99,10 @@ fn run_loop(
     connected: &AtomicBool,
     dirty: &AtomicBool,
     wake: &Sender<()>,
+    cfg: RiotConfig,
 ) {
     while !stop.load(Ordering::Acquire) {
-        if let Some(mut socket) = connect(port, basic_auth) {
+        if let Some(mut socket) = connect(port, basic_auth, cfg.ws_timeout) {
             connected.store(true, Ordering::Release);
             loop {
                 if stop.load(Ordering::Acquire) {
@@ -122,7 +139,7 @@ fn run_loop(
             if stop.load(Ordering::Acquire) {
                 return;
             }
-            thread::sleep(RECONNECT_BACKOFF / 6);
+            thread::sleep(cfg.reconnect_delay / 6);
         }
     }
 }
@@ -130,10 +147,11 @@ fn run_loop(
 fn connect(
     port: u16,
     basic_auth: &str,
+    timeout: Duration,
 ) -> Option<tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>> {
     let stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream.set_read_timeout(Some(READ_TIMEOUT)).ok()?;
-    stream.set_write_timeout(Some(READ_TIMEOUT)).ok()?;
+    stream.set_read_timeout(Some(timeout)).ok()?;
+    stream.set_write_timeout(Some(timeout)).ok()?;
 
     // Only the localhost Riot Client server uses a self-signed certificate.
     let tls = TlsConnector::builder()

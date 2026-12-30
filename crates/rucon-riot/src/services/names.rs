@@ -4,18 +4,29 @@
 //! PUUIDs are never redundantly queried.
 
 use crate::{
+    cache::Lru,
+    config::RiotConfig,
     dto::match_data::NameEntry,
     transport::{RiotClient, with_rate_limit_retry},
 };
 use rucon_core::RiotId;
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::sync::Mutex;
 
-#[derive(Default)]
 pub(crate) struct NameDirectory {
-    entries: Mutex<HashMap<String, Option<RiotId>>>,
+    entries: Mutex<Lru<String, Option<RiotId>>>,
+    batch: Mutex<()>,
+    cfg: RiotConfig,
 }
 
 impl NameDirectory {
+    pub(crate) fn new(cfg: RiotConfig) -> Self {
+        Self {
+            entries: Mutex::new(Lru::new(cfg.max_cached_players)),
+            batch: Mutex::new(()),
+            cfg,
+        }
+    }
+
     pub(crate) fn get(&self, puuid: &str) -> Option<RiotId> {
         self.entries
             .lock()
@@ -25,29 +36,31 @@ impl NameDirectory {
     }
 
     pub(crate) fn remember(&self, puuid: String, id: RiotId) {
-        self.entries
-            .lock()
-            .unwrap()
-            .entry(puuid)
-            .or_insert(Some(id));
+        let mut entries = self.entries.lock().unwrap();
+        if entries.get(&puuid).is_none() {
+            entries.insert(puuid, Some(id));
+        }
     }
 
     /// Batch-resolves any PUUIDs not yet present in the directory.
     pub(crate) fn resolve_missing(&self, client: &RiotClient, puuids: &[String]) {
+        let _batch = self.batch.lock().unwrap();
         let missing: Vec<String> = {
-            let guard = self.entries.lock().unwrap();
+            let mut guard = self.entries.lock().unwrap();
             puuids
                 .iter()
-                .filter(|id| !guard.contains_key(*id))
+                .filter(|id| guard.get(*id).is_none())
                 .cloned()
                 .collect()
         };
         if missing.is_empty() {
             return;
         }
-        if let Ok(resolved) = with_rate_limit_retry(2, Duration::from_secs(6), || {
-            client.pd_put::<Vec<NameEntry>>("/name-service/v2/players", &missing)
-        }) {
+        if let Ok(resolved) =
+            with_rate_limit_retry(self.cfg.retry_attempts, self.cfg.name_retry_wait, || {
+                client.pd_put::<Vec<NameEntry>>("/name-service/v2/players", &missing)
+            })
+        {
             let mut guard = self.entries.lock().unwrap();
             for entry in resolved {
                 let id = RiotId::new(&entry.game_name, &entry.tag_line);

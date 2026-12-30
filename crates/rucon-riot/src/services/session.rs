@@ -1,6 +1,7 @@
 //! Live match session coordinator combining presence, pregame/core-game,
 //! name directory, party grouping, career workers, and on-demand match history.
 
+mod roster;
 use crate::{
     config::{AppPaths, RiotConfig},
     dto::{
@@ -8,41 +9,25 @@ use crate::{
         presence::Presence,
     },
     error::{Result, RiotError},
+    repositories::MatchRepository,
     services::{
-        careers::CareerService, history::MatchHistoryService, names::NameDirectory,
+        careers::CareerService,
+        history::{HistoryDependencies, MatchHistoryService},
+        names::NameDirectory,
         ranks::RankDirectory,
     },
     storage::{Catalog, DisplayModeWatcher, HistoryCacheStorage, MatchCacheStorage},
     transport::{LocalWsWatcher, RiotClient},
 };
-use rucon_core::{DisplayMode, HistoryState, Match, Mode, Phase, Player, RankTier, assign_parties};
+use roster::{PartyMembership, RawPlayer, Roster};
+use rucon_core::{DisplayMode, HistoryState, Match, Mode, Phase, RankTier};
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, OnceLock, RwLock, mpsc::Sender},
+    collections::HashMap,
+    sync::{Arc, RwLock, mpsc::Sender},
     thread,
     time::{Duration, Instant},
 };
-
-#[derive(Clone)]
-struct RawPlayer {
-    puuid: String,
-    agent: String,
-    teammate: bool,
-    locked: bool,
-    incognito: bool,
-    tier: Option<RankTier>,
-}
-
-#[derive(Default, Clone)]
-struct Roster {
-    match_id: String,
-    phase: Phase,
-    mode: Mode,
-    map: String,
-    score: Option<[u16; 2]>,
-    players: Vec<RawPlayer>,
-}
 
 struct CoreCache {
     fetched_at: Instant,
@@ -85,12 +70,24 @@ pub(crate) struct LiveSession {
     ws: LocalWsWatcher,
     catalog: Arc<RwLock<Catalog>>,
     catalog_at: Instant,
-    party: (String, HashSet<String>),
+    party: PartyMembership,
     presence_parties: HashMap<String, String>,
     pregame_id: Option<String>,
     core: Option<CoreCache>,
     roster: Roster,
     next_fetch: Instant,
+    warmup: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for LiveSession {
+    fn drop(&mut self) {
+        self.ws.cancel();
+        self.history.cancel();
+        self.careers.cancel();
+        if let Some(handle) = self.warmup.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 impl LiveSession {
@@ -111,12 +108,13 @@ impl LiveSession {
         client.set_version(initial.version());
         let catalog = Arc::new(RwLock::new(initial));
 
-        let names = Arc::new(NameDirectory::default());
-        let ranks = Arc::new(RankDirectory::default());
+        let names = Arc::new(NameDirectory::new(cfg));
+
+        let ranks = Arc::new(RankDirectory::new(cfg));
 
         // Pre-warm active season metadata + local rank/RR (and refresh cached catalog)
         // concurrently in the background as soon as VALORANT connects.
-        {
+        let warmup = {
             let (bg_client, bg_catalog, bg_ranks, bg_path, bg_wake) = (
                 client.clone(),
                 catalog.clone(),
@@ -124,7 +122,7 @@ impl LiveSession {
                 paths.catalog_cache.clone(),
                 wake.clone(),
             );
-            let _ = thread::Builder::new()
+            thread::Builder::new()
                 .name("riot-warmup".into())
                 .spawn(move || {
                     thread::scope(|s| {
@@ -141,24 +139,31 @@ impl LiveSession {
                             bg_ranks.warm(&bg_client);
                         });
                     });
-                });
-        }
+                })
+                .ok()
+        };
 
         let match_storage =
             MatchCacheStorage::new(paths.match_cache.clone(), cfg.max_cached_matches);
         let history_storage =
             HistoryCacheStorage::new(paths.history_cache.clone(), cfg.max_cached_history);
-        let careers = CareerService::new(&client, ranks.clone(), match_storage, cfg, &wake);
+        let matches = Arc::new(MatchRepository::new(client.clone(), cfg));
+        let careers =
+            CareerService::new(&client, ranks.clone(), match_storage, cfg, &wake, &matches);
         let ws = LocalWsWatcher::start(
             client.local_port(),
             client.local_basic_auth().to_owned(),
             wake.clone(),
+            cfg,
         );
         let history = MatchHistoryService::new(
-            client.clone(),
-            names.clone(),
-            ranks,
-            catalog.clone(),
+            HistoryDependencies {
+                client: client.clone(),
+                names: names.clone(),
+                ranks,
+                catalog: catalog.clone(),
+                matches,
+            },
             history_storage,
             cfg,
             wake,
@@ -186,6 +191,7 @@ impl LiveSession {
             core: None,
             roster: Roster::default(),
             next_fetch: Instant::now(),
+            warmup,
         }
     }
 
@@ -197,7 +203,7 @@ impl LiveSession {
         self.history.request_match_ranks(match_id);
     }
 
-    pub(crate) fn history_state(&self) -> HistoryState {
+    pub(crate) fn history_state(&self) -> Arc<HistoryState> {
         self.history.state()
     }
 
@@ -226,7 +232,10 @@ impl LiveSession {
     fn presence(&mut self) -> Result<Option<Presence>> {
         let v: Value = match self.client.local("/chat/v4/presences") {
             Ok(v) => v,
-            Err(RiotError::NotFound) => return Ok(None),
+            Err(RiotError::NotFound) => {
+                self.presence_parties.clear();
+                return Ok(None);
+            }
             Err(RiotError::Http(_)) => return Err(RiotError::ClientClosed),
             Err(e) => return Err(e),
         };
@@ -246,6 +255,12 @@ impl LiveSession {
             self.catalog_at = Instant::now();
         }
         let presence = self.presence()?;
+        if presence
+            .as_ref()
+            .is_none_or(|p| p.party != self.party.id || p.state == "MENUS")
+        {
+            self.party = Default::default();
+        }
         let state = match &presence {
             Some(p) => {
                 self.client.set_version(&p.version);
@@ -303,7 +318,7 @@ impl LiveSession {
             let party_to_fetch = presence
                 .as_ref()
                 .map(|p| p.party.as_str())
-                .filter(|id| !id.is_empty() && self.party.0 != *id);
+                .filter(|id| !id.is_empty() && self.party.id != *id);
 
             let client = &self.client;
             let names = &self.names;
@@ -313,11 +328,9 @@ impl LiveSession {
                         client
                             .glz::<Party>(&format!("/parties/v1/parties/{party_id}"))
                             .ok()
-                            .map(|party| {
-                                (
-                                    party_id.to_owned(),
-                                    party.members.into_iter().map(|m| m.subject).collect(),
-                                )
+                            .map(|party| PartyMembership {
+                                id: party_id.to_owned(),
+                                members: party.members.into_iter().map(|m| m.subject).collect(),
                             })
                     })
                 });
@@ -475,85 +488,6 @@ impl LiveSession {
             roster: roster.clone(),
         });
         Ok(Some(Roster { score, ..roster }))
-    }
-
-    fn is_hidden(&self, p: &RawPlayer) -> bool {
-        p.incognito && p.puuid != self.client.puuid && !self.party.1.contains(&p.puuid)
-    }
-
-    fn build_match(&self) -> Match {
-        let r = &self.roster;
-        let mut next_group = 0u8;
-        let mut players = Vec::with_capacity(r.players.len());
-        let teams: &[bool] = if r.mode.is_ffa() {
-            &[true]
-        } else {
-            &[true, false]
-        };
-
-        for &ally in teams {
-            self.append_team_players(ally, &mut next_group, &mut players);
-        }
-
-        Match {
-            phase: r.phase,
-            mode: r.mode,
-            map: r.map.clone(),
-            score: r.score,
-            players,
-        }
-    }
-
-    fn append_team_players(&self, ally: bool, next_group: &mut u8, out: &mut Vec<Player>) {
-        let r = &self.roster;
-        let team_raw: Vec<_> = r
-            .players
-            .iter()
-            .filter(|p| r.mode.is_ffa() || p.teammate == ally)
-            .collect();
-        let puuids: Vec<_> = team_raw.iter().map(|p| p.puuid.as_str()).collect();
-        let (order, groups) = if r.mode.is_ffa() {
-            let mut order: Vec<usize> = (0..team_raw.len()).collect();
-            order.sort_by_key(|&i| team_raw[i].puuid != self.client.puuid);
-            (order, vec![None; team_raw.len()])
-        } else {
-            let history_pairs = self.careers.shared_party_pairs(&puuids);
-            let local_party = if ally {
-                &self.party.1
-            } else {
-                static EMPTY: OnceLock<HashSet<String>> = OnceLock::new();
-                EMPTY.get_or_init(HashSet::new)
-            };
-            assign_parties(
-                &puuids,
-                &self.client.puuid,
-                local_party,
-                &self.presence_parties,
-                &history_pairs,
-                next_group,
-            )
-        };
-
-        for idx in order {
-            let p = team_raw[idx];
-            let local = p.puuid == self.client.puuid;
-            let hidden = self.is_hidden(p);
-            let (stats, ranks) = self.careers.get(&p.puuid, r.mode, &r.match_id);
-            out.push(Player {
-                puuid: p.puuid.clone(),
-                riot_id: self.names.get(&p.puuid),
-                agent: p.agent.clone(),
-                local,
-                teammate: p.teammate,
-                locked: p.locked,
-                hidden,
-                party: groups[idx],
-                rank: ranks.rank.or(p.tier),
-                rr: ranks.rr,
-                peak: ranks.peak,
-                stats,
-            });
-        }
     }
 }
 

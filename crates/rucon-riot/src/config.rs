@@ -15,6 +15,10 @@ pub(crate) struct AppPaths {
 impl AppPaths {
     pub(crate) fn from_env() -> Self {
         let local_app_data = PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default());
+        Self::under(&local_app_data)
+    }
+
+    pub(crate) fn under(local_app_data: &std::path::Path) -> Self {
         Self {
             lockfile: local_app_data.join("Riot Games/Riot Client/Config/lockfile"),
             valorant_config: local_app_data.join("VALORANT/Saved/Config"),
@@ -29,6 +33,8 @@ impl AppPaths {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RiotConfig {
     pub(crate) reconnect_delay: Duration,
+    pub(crate) ws_timeout: Duration,
+    pub(crate) session_retry_limit: Duration,
     pub(crate) local_timeout: Duration,
     pub(crate) remote_timeout: Duration,
     pub(crate) token_lifetime: Duration,
@@ -43,11 +49,17 @@ pub(crate) struct RiotConfig {
     pub(crate) career_retry: Duration,
     pub(crate) career_loading_timeout: Duration,
     pub(crate) detail_pace: Duration,
+    pub(crate) detail_backoff: Duration,
+    pub(crate) failure_threshold: usize,
+    pub(crate) save_batch: usize,
+    pub(crate) wake_delay: Duration,
+    pub(crate) name_retry_wait: Duration,
     pub(crate) retry_attempts: usize,
     pub(crate) retry_max_wait: Duration,
     pub(crate) career_workers: usize,
     pub(crate) history_rank_workers: usize,
     pub(crate) history_list_limit: usize,
+    pub(crate) max_cached_players: usize,
     pub(crate) max_cached_matches: usize,
     pub(crate) max_cached_history: usize,
 }
@@ -56,6 +68,8 @@ impl Default for RiotConfig {
     fn default() -> Self {
         Self {
             reconnect_delay: Duration::from_secs(3),
+            ws_timeout: Duration::from_secs(2),
+            session_retry_limit: Duration::from_secs(30),
             local_timeout: Duration::from_secs(5),
             remote_timeout: Duration::from_secs(20),
             token_lifetime: Duration::from_secs(5 * 60),
@@ -70,11 +84,17 @@ impl Default for RiotConfig {
             career_retry: Duration::from_secs(60),
             career_loading_timeout: Duration::from_secs(90),
             detail_pace: Duration::from_millis(60),
+            detail_backoff: Duration::from_secs(15),
+            failure_threshold: 3,
+            save_batch: 5,
+            wake_delay: Duration::from_millis(60),
+            name_retry_wait: Duration::from_secs(6),
             retry_attempts: 2,
             retry_max_wait: Duration::from_secs(8),
             career_workers: 4,
             history_rank_workers: 4,
             history_list_limit: 12,
+            max_cached_players: 1000,
             max_cached_matches: 500,
             max_cached_history: 30,
         }

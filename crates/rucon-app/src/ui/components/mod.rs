@@ -1,6 +1,7 @@
 //! Reusable GPUI presentation primitives shared across all views and windows.
 
 mod party_rail;
+pub(crate) mod player_table;
 mod tooltip;
 
 pub(crate) use party_rail::{PartyCellData, party_cell, party_rails};

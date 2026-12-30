@@ -5,22 +5,13 @@ mod hotkey;
 mod ui;
 
 use gpui::{prelude::*, *};
-use rucon_core::{Preview, Tracker};
+use rucon_core::Tracker;
 use rucon_riot::RiotSource;
 use ui::{AppStore, TrackerWindow, layout};
 
 fn main() {
-    let preview = match std::env::args_os()
-        .nth(1)
-        .as_deref()
-        .and_then(|arg| arg.to_str())
-    {
-        Some("--preview") => Some(Preview::Live),
-        Some("--select") => Some(Preview::Select),
-        _ => None,
-    };
-    let (events, commands) = RiotSource::start();
-    let tracker = Tracker::new(preview);
+    let (events, commands, _runtime) = RiotSource::start();
+    let tracker = Tracker::default();
     let initial_height = layout::window_height(&tracker);
 
     gpui_platform::application()

@@ -15,19 +15,15 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
     let overlay = store.overlay();
     let phase = tracker.game().phase;
     let tab = tracker.tab();
-    let (status, dot_color) = if tracker.previewing() {
-        ("Sample data", colors::ACCENT_GOLD)
-    } else {
-        match tracker.connection() {
-            Connection::ClientClosed => ("Riot Client closed", colors::TEXT_MUTED),
-            Connection::GameClosed => ("VALORANT closed", colors::TEXT_MUTED),
-            Connection::Error(_) => ("Connection issue", colors::ACCENT_RED),
-            Connection::Connected => match phase {
-                Phase::Waiting => ("In menus", colors::ACCENT_MINT),
-                Phase::Select => ("Agent select", colors::ACCENT_MINT),
-                Phase::Live => ("In match", colors::ACCENT_MINT),
-            },
-        }
+    let (status, dot_color) = match tracker.connection() {
+        Connection::ClientClosed => ("Riot Client closed", colors::TEXT_MUTED),
+        Connection::GameClosed => ("VALORANT closed", colors::TEXT_MUTED),
+        Connection::Error(_) => ("Connection issue", colors::ACCENT_RED),
+        Connection::Connected => match phase {
+            Phase::Waiting => ("In menus", colors::ACCENT_MINT),
+            Phase::Select => ("Agent select", colors::ACCENT_MINT),
+            Phase::Live => ("In match", colors::ACCENT_MINT),
+        },
     };
 
     let live_tab = button("tab-live", "Live", tab == Tab::Live)

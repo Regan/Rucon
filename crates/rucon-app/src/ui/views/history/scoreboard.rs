@@ -1,23 +1,17 @@
 //! Full Post-Game Scoreboard detail view for a single historical match.
 
 use super::{format_time_ago, open_match_button, outcome_style};
-use crate::{
-    assets,
-    ui::{
-        TrackerWindow,
-        components::{
-            PartyCellData, bold, button, format_hs, label, party_cell, party_rails, player_link,
-            rank_badge, row, stat_cell, table_header_bar, table_row,
-        },
-        theme::{colors, layout},
+use crate::ui::{
+    TrackerWindow,
+    components::{
+        PartyCellData, bold, button, format_hs, label,
+        player_table::{self, HISTORY, Identity, RowLayout},
+        row, stat_cell, table_header_bar,
     },
+    theme::{colors, layout},
 };
 use gpui::{prelude::*, *};
 use rucon_core::{Action, HistoryEntry, ScoreboardPlayer};
-
-const SB_PLAYER_WIDTH: f32 = 186.;
-const SB_AGENT_WIDTH: f32 = 76.;
-const SB_RANK_WIDTH: f32 = 128.;
 
 pub(super) fn render_detail(entry: &HistoryEntry, cx: &Context<TrackerWindow>) -> Div {
     let (outcome_text, accent) = outcome_style(entry.outcome, true);
@@ -119,19 +113,11 @@ fn scoreboard_section(
             "sb-col",
             "sb-stat",
             id_offset,
-            &[
-                ("PLAYER", SB_PLAYER_WIDTH),
-                ("AGENT", SB_AGENT_WIDTH),
-                ("RANK", SB_RANK_WIDTH),
-            ],
+            &HISTORY.headings(),
             stat_cols,
         ));
-    let party_ids: Vec<Option<u8>> = if ffa {
-        vec![None; players.len()]
-    } else {
-        players.iter().map(|p| p.party).collect()
-    };
-    for ((i, p), party) in players.iter().enumerate().zip(party_rails(&party_ids)) {
+    let rails = player_table::rails(ffa, players.iter().map(|p| p.party));
+    for ((i, p), party) in players.iter().enumerate().zip(rails) {
         block = block.child(scoreboard_row(p, i, id_offset + i, ffa, party));
     }
     block
@@ -157,51 +143,34 @@ fn scoreboard_row(
         colors::TEXT_PRIMARY
     };
 
-    let mut line = table_row(layout::LIVE_ROW_HEIGHT, i, p.local, p.teammate, ffa);
-
-    if !ffa {
-        line = line.child(party_cell(
-            ("sb-party", click_id),
-            party,
-            layout::LIVE_ROW_HEIGHT,
-        ));
-    }
-
-    line = line
-        .child(
-            row()
-                .w(px(52.))
-                .flex_shrink_0()
-                .child(assets::agent_portrait(
-                    &p.agent,
-                    38.,
-                    p.local || (!ffa && p.teammate),
-                )),
-        )
-        .child(player_link(
-            "sb-player",
+    let mut line = player_table::identity(
+        HISTORY,
+        RowLayout {
+            height: layout::LIVE_ROW_HEIGHT,
+            index: i,
             click_id,
-            SB_PLAYER_WIDTH,
-            name_text,
-            tag_text,
+            party,
+            ffa,
+        },
+        Identity {
+            local: p.local,
+            teammate: p.teammate,
+            name: name_text,
+            tag: tag_text,
             name_color,
-            p.tracker_url(),
-        ))
-        .child(
-            label(
-                if p.agent.is_empty() {
-                    "—".to_owned()
-                } else {
-                    p.agent.clone()
-                },
-                13.,
-                colors::TEXT_SECONDARY,
-            )
-            .w(px(SB_AGENT_WIDTH))
-            .truncate(),
-        )
-        .child(div().w(px(SB_RANK_WIDTH)).child(rank_badge(p.rank, p.rr)));
-
+            url: p.tracker_url(),
+            agent: &p.agent,
+            agent_text: if p.agent.is_empty() {
+                "—".into()
+            } else {
+                p.agent.clone()
+            },
+            agent_color: colors::TEXT_SECONDARY,
+            portrait_size: 38.,
+            tier: p.rank,
+            rr: p.rr,
+        },
+    );
     let mut stats = vec![
         p.acs.to_string(),
         p.kills.to_string(),

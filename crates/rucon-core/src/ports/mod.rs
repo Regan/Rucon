@@ -21,7 +21,7 @@ pub trait MatchCommands: Send + Sync + 'static {
 pub struct Update {
     pub game: Match,
     pub connection: Connection,
-    pub history: HistoryState,
+    pub history: std::sync::Arc<HistoryState>,
     pub display_mode: DisplayMode,
 }
 

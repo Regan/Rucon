@@ -27,7 +27,15 @@ impl OverlayWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        let mut key = store.read(cx).overlay_key();
+        cx.observe(&store, move |_, entity, cx| {
+            let next = entity.read(cx).overlay_key();
+            if key != next {
+                key = next;
+                cx.notify();
+            }
+        })
+        .detach();
         let close_store = store.clone();
         window.on_window_should_close(cx, move |_, cx| {
             close_store.update(cx, AppStore::on_overlay_closed_externally);

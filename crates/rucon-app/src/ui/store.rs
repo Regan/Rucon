@@ -26,13 +26,7 @@ impl AppStore {
         commands: impl MatchCommands,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut hotkey = GlobalHotkey::new();
-        if tracker.previewing()
-            && let Some(hk) = hotkey.as_mut()
-        {
-            hk.set_enabled(true);
-        }
-
+        let hotkey = GlobalHotkey::new();
         let events_task = cx.spawn(async move |this, cx| {
             loop {
                 let (next_events, update) = cx
@@ -52,13 +46,9 @@ impl AppStore {
                     let mode_effect = store.overlay.on_display_mode(store.tracker.display_mode());
                     store.apply_overlay_effect(mode_effect, cx);
                     let hotkey_changed = store.sync_hotkey();
-                    let game_effect = if store.tracker.previewing() {
-                        OverlayEffect::None
-                    } else {
-                        store
-                            .overlay
-                            .on_game_update(store.tracker.game().phase, store.tracker.game().score)
-                    };
+                    let game_effect = store
+                        .overlay
+                        .on_game_update(store.tracker.game().phase, store.tracker.game().score);
                     store.apply_overlay_effect(game_effect, cx);
                     if changed
                         || prev_supported != store.overlay.supported()
@@ -118,6 +108,10 @@ impl AppStore {
 
     pub(crate) const fn overlay(&self) -> &OverlayState {
         &self.overlay
+    }
+
+    pub(crate) fn overlay_key(&self) -> (u64, Option<&'static str>) {
+        (self.tracker.roster_revision(), self.hotkey_label())
     }
 
     pub(crate) fn hotkey_label(&self) -> Option<&'static str> {

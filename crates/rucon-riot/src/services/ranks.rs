@@ -5,46 +5,77 @@
 //! fetched in one view are immediately available in the other.
 
 use crate::{
+    cache::Lru,
+    config::RiotConfig,
     dto::mmr::{ContentResponse, MmrResponse, RankSummary, SeasonIndex},
     error::Result,
     transport::{RiotClient, with_rate_limit_retry},
 };
 use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    collections::HashSet,
+    sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
 
-#[derive(Default)]
-struct RankStore {
-    entries: HashMap<String, (RankSummary, Instant, String)>,
-    pending: HashSet<String>,
+struct CachedRank {
+    summary: RankSummary,
+    updated: Instant,
+    match_id: String,
 }
 
-#[derive(Default)]
+struct RankStore {
+    entries: Lru<String, CachedRank>,
+    pending: HashSet<String>,
+    retry_after: Lru<String, Instant>,
+}
+
 pub(crate) struct RankDirectory {
+    cfg: RiotConfig,
     store: Mutex<RankStore>,
+    completed: Condvar,
     seasons: Mutex<Option<Arc<SeasonIndex>>>,
 }
 
 impl RankDirectory {
+    pub(crate) fn new(cfg: RiotConfig) -> Self {
+        Self {
+            cfg,
+            completed: Condvar::new(),
+            store: Mutex::new(RankStore {
+                entries: Lru::new(cfg.max_cached_players),
+                pending: HashSet::new(),
+                retry_after: Lru::new(cfg.max_cached_players),
+            }),
+            seasons: Mutex::default(),
+        }
+    }
+
     pub(crate) fn get(&self, puuid: &str) -> Option<RankSummary> {
         self.store
             .lock()
             .unwrap()
             .entries
             .get(puuid)
-            .map(|(summary, _, _)| *summary)
+            .map(|entry| entry.summary)
+    }
+
+    pub(crate) fn cancel_pending(&self) {
+        self.store.lock().unwrap().pending.clear();
+        self.completed.notify_all();
     }
 
     /// Marks `puuid` as pending and returns `true` if a live refresh is needed.
     pub(crate) fn claim_if_stale(&self, puuid: &str, match_id: &str, fresh: Duration) -> bool {
         let mut guard = self.store.lock().unwrap();
-        let needs_fetch = !guard.pending.contains(puuid)
+        let needs_fetch = guard
+            .retry_after
+            .get(puuid)
+            .is_none_or(|until| *until <= Instant::now())
+            && !guard.pending.contains(puuid)
             && guard
                 .entries
                 .get(puuid)
-                .is_none_or(|(_, at, last_match)| last_match != match_id && at.elapsed() > fresh);
+                .is_none_or(|entry| entry.match_id != match_id && entry.updated.elapsed() > fresh);
         if needs_fetch {
             guard.pending.insert(puuid.to_owned());
         }
@@ -58,18 +89,29 @@ impl RankDirectory {
         puuid: &str,
         match_id: &str,
     ) -> Result<RankSummary> {
-        let result = with_rate_limit_retry(2, Duration::from_secs(8), || {
-            let mmr: MmrResponse = client.pd(&format!("/mmr/v1/players/{puuid}"))?;
-            Ok(mmr.summarize(&self.seasons(client)))
-        });
+        let result =
+            with_rate_limit_retry(self.cfg.retry_attempts, self.cfg.retry_max_wait, || {
+                let mmr: MmrResponse = client.pd(&format!("/mmr/v1/players/{puuid}"))?;
+                Ok(mmr.summarize(&self.seasons(client)))
+            });
         let mut guard = self.store.lock().unwrap();
         guard.pending.remove(puuid);
         if let Ok(summary) = result {
+            guard.retry_after.remove(puuid);
             guard.entries.insert(
                 puuid.to_owned(),
-                (summary, Instant::now(), match_id.to_owned()),
+                CachedRank {
+                    summary,
+                    updated: Instant::now(),
+                    match_id: match_id.to_owned(),
+                },
             );
+        } else {
+            guard
+                .retry_after
+                .insert(puuid.into(), Instant::now() + self.cfg.career_retry);
         }
+        self.completed.notify_all();
         result
     }
 
@@ -77,6 +119,18 @@ impl RankDirectory {
     pub(crate) fn get_or_fetch(&self, client: &RiotClient, puuid: &str) -> Option<RankSummary> {
         if let Some(cached) = self.get(puuid) {
             return Some(cached);
+        }
+        if !self.claim_if_stale(puuid, "history", self.cfg.career_fresh) {
+            // Only history workers wait. Live rendering reads the last available rank.
+            let (mut store, _) = self
+                .completed
+                .wait_timeout_while(
+                    self.store.lock().unwrap(),
+                    self.cfg.remote_timeout,
+                    |state| state.pending.contains(puuid),
+                )
+                .unwrap();
+            return store.entries.get(puuid).map(|entry| entry.summary);
         }
         self.fetch_and_store(client, puuid, "history").ok()
     }
@@ -99,5 +153,30 @@ impl RankDirectory {
         let index = Arc::new(SeasonIndex::from_content(&content));
         *guard = Some(index.clone());
         index
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_lookup_cannot_trigger_a_wake_retry_loop() {
+        let ranks = RankDirectory::new(RiotConfig::default());
+        ranks
+            .store
+            .lock()
+            .unwrap()
+            .retry_after
+            .insert("p".into(), Instant::now() + Duration::from_secs(10));
+        assert!(!ranks.claim_if_stale("p", "one", Duration::ZERO));
+        ranks
+            .store
+            .lock()
+            .unwrap()
+            .retry_after
+            .insert("p".into(), Instant::now());
+        assert!(ranks.claim_if_stale("p", "two", Duration::ZERO));
+        assert!(!ranks.claim_if_stale("p", "two", Duration::ZERO));
     }
 }

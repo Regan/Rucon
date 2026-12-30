@@ -81,11 +81,23 @@ pub fn assign_parties<S1: BuildHasher, S2: BuildHasher>(
         }
     }
 
-    // Recent match-details partyId for players outside our authoritative local party.
+    // History can fill gaps, but must never connect two different live parties,
+    // even through a third player whose presence is missing.
+    let mut live_ids: Vec<_> = puuids
+        .iter()
+        .map(|id| presence_parties.get(*id).filter(|p| !p.is_empty()))
+        .collect();
     for &(i, j) in history_pairs {
-        if i < n && j < n && !in_local_party[i] && !in_local_party[j] {
-            dsu.union(i, j);
+        if i >= n || j >= n || in_local_party[i] || in_local_party[j] {
+            continue;
         }
+        let (a, b) = (dsu.find(i), dsu.find(j));
+        if matches!((live_ids[a], live_ids[b]), (Some(x), Some(y)) if x != y) {
+            continue;
+        }
+        let known = live_ids[a].or(live_ids[b]);
+        dsu.union(a, b);
+        live_ids[dsu.find(a)] = known;
     }
 
     let mut members_by_root: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -162,5 +174,21 @@ mod tests {
 
         assert_eq!(ordered_puuids, ["e1", "e4", "e0", "e2", "e3"]);
         assert_eq!(ordered_groups, [Some(2), Some(2), None, None, None]);
+    }
+    #[test]
+    fn distinct_live_parties_cannot_be_merged_by_history_or_an_unknown_player() {
+        let live: HashMap<String, String> =
+            [("a".into(), "red".into()), ("b".into(), "blue".into())].into();
+        for pairs in [vec![(0, 1)], vec![(2, 0), (1, 2)], vec![(1, 2), (0, 2)]] {
+            let (_, g) = assign_parties(
+                &["a", "b", "c"],
+                "me",
+                &HashSet::new(),
+                &live,
+                &pairs,
+                &mut 0,
+            );
+            assert!(g[0].is_none() || g[0] != g[1]);
+        }
     }
 }

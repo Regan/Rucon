@@ -1,4 +1,5 @@
 use super::{Mode, RankTier, RiotId, riot_id::percent_encode};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Outcome {
@@ -75,14 +76,14 @@ impl HistoryEntry {
 pub enum HistoryState {
     #[default]
     Idle,
-    Loading(Vec<HistoryEntry>),
-    Ready(Vec<HistoryEntry>),
+    Loading(Vec<Arc<HistoryEntry>>),
+    Ready(Vec<Arc<HistoryEntry>>),
     Error(String),
 }
 
 impl HistoryState {
     #[must_use]
-    pub fn entries(&self) -> &[HistoryEntry] {
+    pub fn entries(&self) -> &[Arc<HistoryEntry>] {
         match self {
             Self::Loading(v) | Self::Ready(v) => v,
             Self::Idle | Self::Error(_) => &[],
@@ -91,7 +92,10 @@ impl HistoryState {
 
     #[must_use]
     pub fn find(&self, match_id: &str) -> Option<&HistoryEntry> {
-        self.entries().iter().find(|e| e.match_id == match_id)
+        self.entries()
+            .iter()
+            .map(AsRef::as_ref)
+            .find(|e| e.match_id == match_id)
     }
 
     #[must_use]

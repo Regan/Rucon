@@ -1,22 +1,17 @@
 //! Live match and Agent Select roster view, supporting both team and FFA (Deathmatch) modes.
 
-use crate::{
-    assets,
-    ui::{
-        TrackerWindow,
-        components::{
-            PartyCellData, bold, button, format_hs, glossary_label, label, party_cell, party_rails,
-            player_link, rank_badge, row, stat_cell, table_header_bar, table_row,
-        },
-        theme::{colors, layout},
+use crate::ui::{
+    TrackerWindow,
+    components::{
+        PartyCellData, bold, button, format_hs, glossary_label, label,
+        player_table::{self, Identity, LIVE, RowLayout},
+        rank_badge, row, stat_cell, table_header_bar,
     },
+    theme::{colors, layout},
 };
 use gpui::{prelude::*, *};
 use rucon_core::{Action, HISTORY_LIMIT, Match, Mode, Phase, Player, Stats, Tracker};
 
-const PLAYER_WIDTH: f32 = 186.;
-const AGENT_WIDTH: f32 = 82.;
-const RANK_WIDTH: f32 = 144.;
 const PEAK_WIDTH: f32 = 136.;
 
 #[derive(Clone, Copy)]
@@ -210,12 +205,8 @@ fn render_section(
         );
     }
 
-    let party_ids: Vec<Option<u8>> = if ctx.ffa {
-        vec![None; players.len()]
-    } else {
-        players.iter().map(|p| p.party).collect()
-    };
-    for ((i, player), segments) in players.iter().enumerate().zip(party_rails(&party_ids)) {
+    let rails = player_table::rails(ctx.ffa, players.iter().map(|p| p.party));
+    for ((i, player), segments) in players.iter().enumerate().zip(rails) {
         block = block.child(player_row(player, i, id_offset + i, ctx, segments));
     }
     block
@@ -227,11 +218,7 @@ fn columns(ffa: bool, id_offset: usize) -> Div {
         "roster-col",
         "roster-stat",
         id_offset,
-        &[
-            ("PLAYER", PLAYER_WIDTH),
-            ("AGENT", AGENT_WIDTH),
-            ("RANK", RANK_WIDTH),
-        ],
+        &LIVE.headings(),
         &["K/D", "WIN %", "ACS", "HS %", "GAMES"],
     )
     .child(row().pl(px(12.)).w(px(PEAK_WIDTH)).child(glossary_label(
@@ -250,13 +237,6 @@ fn player_row(
     ctx: RosterContext,
     party: PartyCellData,
 ) -> Div {
-    let height = ctx.row_height();
-    let mut line = table_row(height, row_index, p.local, p.teammate, ctx.ffa);
-
-    if !ctx.ffa {
-        line = line.child(party_cell(("roster-party", click_id), party, height));
-    }
-
     let (name, tag) = display_name(p, ctx.revealed);
     let name_color = if (p.hidden && !ctx.revealed) || p.riot_id.is_none() {
         colors::TEXT_SECONDARY
@@ -279,33 +259,30 @@ fn player_row(
         (p.agent.clone(), colors::TEXT_SECONDARY)
     };
 
-    line = line
-        .child(
-            row()
-                .w(px(52.))
-                .flex_shrink_0()
-                .child(assets::agent_portrait(
-                    &p.agent,
-                    if ctx.select() { 45. } else { 39. },
-                    p.local || (!ctx.ffa && p.teammate),
-                )),
-        )
-        .child(player_link(
-            "player-name",
+    let mut line = player_table::identity(
+        LIVE,
+        RowLayout {
+            height: ctx.row_height(),
+            index: row_index,
             click_id,
-            PLAYER_WIDTH,
+            party,
+            ffa: ctx.ffa,
+        },
+        Identity {
+            local: p.local,
+            teammate: p.teammate,
             name,
             tag,
             name_color,
-            p.tracker_url(ctx.revealed),
-        ))
-        .child(
-            label(agent_text, 13., agent_color)
-                .w(px(AGENT_WIDTH))
-                .truncate(),
-        )
-        .child(div().w(px(RANK_WIDTH)).child(rank_badge(p.rank, p.rr)));
-
+            url: p.tracker_url(ctx.revealed),
+            agent: &p.agent,
+            agent_text,
+            agent_color,
+            portrait_size: if ctx.select() { 45. } else { 39. },
+            tier: p.rank,
+            rr: p.rr,
+        },
+    );
     let status_message = match p.stats {
         Stats::Ready(c) => {
             for value in [

@@ -25,7 +25,30 @@ pub enum Mode {
     Premier,
 }
 
+/// A queue's presentation and statistics source are independent choices.
+struct QueuePolicy {
+    free_for_all: bool,
+    history: Mode,
+}
+
 impl Mode {
+    const fn policy(self) -> QueuePolicy {
+        match self {
+            Self::Deathmatch => QueuePolicy {
+                free_for_all: true,
+                history: Self::Competitive,
+            },
+            Self::Custom | Self::Unknown => QueuePolicy {
+                free_for_all: false,
+                history: Self::Competitive,
+            },
+            history => QueuePolicy {
+                free_for_all: false,
+                history,
+            },
+        }
+    }
+
     #[must_use]
     pub fn from_queue(queue: &str) -> Self {
         match queue.trim().to_ascii_lowercase().as_str() {
@@ -46,17 +69,14 @@ impl Mode {
     /// True for free-for-all modes with no allied/enemy team split.
     #[must_use]
     pub const fn is_ffa(self) -> bool {
-        matches!(self, Self::Deathmatch)
+        self.policy().free_for_all
     }
 
     /// Queue used for career stats. Custom, Deathmatch (no meaningful round ACS/HS%),
     /// and unrecognised queues show Competitive career statistics.
     #[must_use]
     pub const fn career_mode(self) -> Self {
-        match self {
-            Self::Unknown | Self::Custom | Self::Deathmatch => Self::Competitive,
-            mode => mode,
-        }
+        self.policy().history
     }
 
     /// Queue parameter passed to Riot's match-history endpoint.

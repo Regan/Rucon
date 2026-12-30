@@ -3,10 +3,15 @@
 //! Reads the Riot Client lockfile to authenticate against local (`127.0.0.1`)
 //! and authorized VALORANT shard endpoints (`glz`, `pd`, `shared`).
 
+mod cache;
 mod config;
+mod diagnostics;
 mod dto;
 mod error;
+mod repositories;
+mod runtime;
 mod services;
+use runtime::Mailbox;
 mod storage;
 mod transport;
 
@@ -28,6 +33,7 @@ use std::{
 use storage::DisplayModeWatcher;
 use transport::RiotClient;
 
+#[derive(PartialEq, Eq)]
 enum SourceCmd {
     RefreshHistory,
     HydrateMatchRanks(String),
@@ -35,13 +41,18 @@ enum SourceCmd {
 
 /// Blocking event stream fed by the background Riot session supervisor.
 pub struct RiotEvents {
-    rx: Receiver<Update>,
+    rx: Arc<Mailbox>,
 }
 
 impl MatchEvents for RiotEvents {
     fn next_update(&mut self) -> Option<Update> {
-        let first = self.rx.recv().ok()?;
-        Some(self.rx.try_iter().last().unwrap_or(first))
+        self.rx.next()
+    }
+}
+
+impl Drop for RiotEvents {
+    fn drop(&mut self) {
+        self.rx.close();
     }
 }
 
@@ -53,7 +64,12 @@ pub struct RiotCommands {
 
 impl RiotCommands {
     fn enqueue(&self, cmd: SourceCmd) {
-        self.commands.lock().unwrap().push_back(cmd);
+        let mut queue = self.commands.lock().unwrap();
+        if queue.contains(&cmd) {
+            return;
+        }
+        queue.push_back(cmd);
+        drop(queue);
         if let Some(wake) = self.wake_tx.lock().unwrap().as_ref() {
             let _ = wake.send(());
         }
@@ -74,26 +90,53 @@ impl MatchCommands for RiotCommands {
 /// The thread exits cleanly once `RiotEvents` is dropped.
 pub struct RiotSource;
 
+/// Owned by main, outside GPUI's UI thread callbacks. Stop the session when the
+/// event loop exits even if a background receiver is still blocked.
+pub struct SessionGuard {
+    mailbox: Arc<Mailbox>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        self.mailbox.close();
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 impl RiotSource {
-    pub fn start() -> (RiotEvents, RiotCommands) {
-        let (tx, rx) = channel();
+    pub fn start() -> (RiotEvents, RiotCommands, SessionGuard) {
+        Self::start_with(AppPaths::from_env(), RiotConfig::default())
+    }
+
+    fn start_with(paths: AppPaths, cfg: RiotConfig) -> (RiotEvents, RiotCommands, SessionGuard) {
+        let rx = Arc::new(Mailbox::default());
+        let tx = rx.clone();
         let commands = Arc::new(Mutex::new(VecDeque::new()));
         let wake_tx = Arc::new(Mutex::new(None));
         let (cmd_queue, wake_slot) = (commands.clone(), wake_tx.clone());
-        let paths = AppPaths::from_env();
-        let cfg = RiotConfig::default();
-
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("riot-session".into())
-            .spawn(move || supervise(&tx, &cmd_queue, &wake_slot, &paths, cfg))
+            .spawn(move || {
+                supervise(&tx, &cmd_queue, &wake_slot, &paths, cfg);
+                tx.close();
+            })
             .expect("failed to start Riot session thread");
 
-        (RiotEvents { rx }, RiotCommands { commands, wake_tx })
+        (
+            RiotEvents { rx: rx.clone() },
+            RiotCommands { commands, wake_tx },
+            SessionGuard {
+                mailbox: rx,
+                worker: Some(worker),
+            },
+        )
     }
 }
 
 struct SnapshotSink<'a> {
-    tx: &'a Sender<Update>,
+    tx: &'a Mailbox,
     last: Option<Update>,
 }
 
@@ -101,11 +144,14 @@ impl SnapshotSink<'_> {
     /// Publishes an update only when it differs from the previous snapshot.
     /// Returns `false` once the receiver has been dropped.
     fn send(&mut self, update: Update) -> bool {
+        if self.tx.closed() {
+            return false;
+        }
         if self.last.as_ref() == Some(&update) {
             return true;
         }
         self.last = Some(update.clone());
-        self.tx.send(update).is_ok()
+        self.tx.send(update)
     }
 
     fn last_game(&self) -> Match {
@@ -115,7 +161,7 @@ impl SnapshotSink<'_> {
             .unwrap_or_default()
     }
 
-    fn last_history(&self) -> HistoryState {
+    fn last_history(&self) -> Arc<HistoryState> {
         self.last
             .as_ref()
             .map(|u| u.history.clone())
@@ -131,7 +177,7 @@ impl SnapshotSink<'_> {
 }
 
 fn supervise(
-    tx: &Sender<Update>,
+    tx: &Mailbox,
     commands: &Mutex<VecDeque<SourceCmd>>,
     wake_slot: &Mutex<Option<Sender<()>>>,
     paths: &AppPaths,
@@ -139,20 +185,21 @@ fn supervise(
 ) {
     let mut sink = SnapshotSink { tx, last: None };
     let mut offline_display = DisplayModeWatcher::new(&paths.valorant_config, None);
-    loop {
+    while !tx.closed() {
         let client = match RiotClient::connect(paths, &cfg) {
             Ok(client) => Arc::new(client),
             Err(err) => {
+                diagnostics::record("connection_unavailable");
                 let update = Update {
                     game: Match::default(),
                     connection: err.to_connection(),
-                    history: HistoryState::Idle,
+                    history: Arc::default(),
                     display_mode: offline_display.poll(),
                 };
                 if !sink.send(update) {
                     return;
                 }
-                thread::sleep(cfg.reconnect_delay);
+                tx.wait(cfg.reconnect_delay);
                 continue;
             }
         };
@@ -164,6 +211,9 @@ fn supervise(
         let mut need_tick = true;
 
         loop {
+            if tx.closed() {
+                return;
+            }
             while let Some(cmd) = commands.lock().unwrap().pop_front() {
                 need_tick = true;
                 match cmd {
@@ -187,7 +237,12 @@ fn supervise(
                         if !sink.send(update) {
                             return;
                         }
-                        if wait_or_wake(&wake_rx, commands, delay.min(cfg.display_mode_poll)) {
+                        if wait_or_wake(
+                            &wake_rx,
+                            commands,
+                            delay.min(cfg.display_mode_poll),
+                            cfg.wake_delay,
+                        ) {
                             need_tick = true;
                         }
                     }
@@ -195,13 +250,14 @@ fn supervise(
                         sink.send(Update {
                             game: Match::default(),
                             connection: err.to_connection(),
-                            history: HistoryState::Idle,
+                            history: Arc::default(),
                             display_mode: offline_display.poll(),
                         });
                         break;
                     }
                     Err(err) => {
                         consecutive_failures += 1;
+                        diagnostics::record("session_retry");
                         if consecutive_failures >= 3 {
                             let update = Update {
                                 game: sink.last_game(),
@@ -217,10 +273,10 @@ fn supervise(
                             break;
                         }
                         let wait = match err {
-                            RiotError::RateLimited(wait) => wait.min(Duration::from_secs(30)),
+                            RiotError::RateLimited(wait) => wait.min(cfg.session_retry_limit),
                             _ => cfg.reconnect_delay,
                         };
-                        thread::sleep(wait);
+                        tx.wait(wait);
                         need_tick = true;
                     }
                 }
@@ -238,14 +294,15 @@ fn supervise(
                     }
                 }
                 let wait = session.time_until_fetch().min(cfg.display_mode_poll);
-                if wait_or_wake(&wake_rx, commands, wait) {
+                if wait_or_wake(&wake_rx, commands, wait, cfg.wake_delay) {
                     need_tick = true;
                 }
             }
         }
 
         *wake_slot.lock().unwrap() = None;
-        thread::sleep(cfg.reconnect_delay);
+        drop(session);
+        tx.wait(cfg.reconnect_delay);
     }
 }
 
@@ -254,10 +311,11 @@ fn wait_or_wake(
     wake_rx: &Receiver<()>,
     commands: &Mutex<VecDeque<SourceCmd>>,
     timeout: Duration,
+    coalesce: Duration,
 ) -> bool {
     if wake_rx.recv_timeout(timeout).is_ok() {
         if commands.lock().unwrap().is_empty() {
-            thread::sleep(Duration::from_millis(60));
+            thread::sleep(coalesce);
         }
         while wake_rx.try_recv().is_ok() {}
         true
@@ -274,22 +332,39 @@ mod tests {
 
     #[test]
     fn events_coalesce_bursts_to_latest_snapshot_and_close_cleanly() {
-        let (tx, rx) = channel();
-        let mut events = RiotEvents { rx };
-        tx.send(Update {
+        let tx = Arc::new(Mailbox::default());
+        let mut events = RiotEvents { rx: tx.clone() };
+        assert!(tx.send(Update {
             connection: Connection::ClientClosed,
             ..Default::default()
-        })
-        .unwrap();
-        tx.send(Update {
+        }));
+        assert!(tx.send(Update {
             connection: Connection::Connected,
             ..Default::default()
-        })
-        .unwrap();
+        }));
         let latest = events.next_update().unwrap();
         assert_eq!(latest.connection, Connection::Connected);
-        drop(tx);
+        tx.close();
         assert_eq!(events.next_update(), None);
+    }
+
+    #[test]
+    fn shutdown_interrupts_reconnect_even_if_the_ui_is_still_listening() {
+        let missing =
+            std::env::temp_dir().join(format!("rucon-missing-client-{}", std::process::id()));
+        let cfg = RiotConfig {
+            reconnect_delay: Duration::from_secs(10),
+            ..RiotConfig::default()
+        };
+        let (mut events, _commands, guard) = RiotSource::start_with(AppPaths::under(&missing), cfg);
+        assert_eq!(
+            events.next_update().unwrap().connection,
+            Connection::ClientClosed
+        );
+        let start = Instant::now();
+        drop(guard);
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(events.next_update().is_none());
     }
 
     /// Live smoke test against a running Riot Client / VALORANT instance.

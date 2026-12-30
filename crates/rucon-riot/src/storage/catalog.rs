@@ -6,7 +6,7 @@
 
 use crate::transport::RiotClient;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fs, path::Path, thread};
+use std::{collections::HashMap, path::Path, thread};
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(crate) struct Catalog {
@@ -39,10 +39,7 @@ struct VersionData {
 impl Catalog {
     /// Loads the cached catalog from disk without making any network requests.
     pub(crate) fn load_cached(cache_path: &Path) -> Self {
-        fs::read(cache_path)
-            .ok()
-            .and_then(|raw| serde_json::from_slice(&raw).ok())
-            .unwrap_or_default()
+        super::read_cache(cache_path).unwrap_or_default()
     }
 
     /// Fetches agents, maps, and client version concurrently and persists to disk.

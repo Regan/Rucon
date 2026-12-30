@@ -1,65 +1,161 @@
 //! Background priority-scheduled career & MMR worker pool.
 
+mod index;
 mod queue;
+use index::MatchIndex;
 
 use crate::{
+    cache::Lru,
     config::RiotConfig,
-    dto::{
-        match_data::{MatchDetailsResponse, MatchHistoryResponse},
-        mmr::RankSummary,
-    },
+    dto::{match_data::MatchHistoryResponse, mmr::RankSummary},
     error::RiotError,
+    repositories::MatchRepository,
     services::ranks::RankDirectory,
     storage::{CachedMatch, MatchCacheStorage},
     transport::{RiotClient, with_rate_limit_retry},
 };
 use queue::{DetailJob, Job, SharedQueue};
-use rucon_core::{Career, CompletedGame, HISTORY_LIMIT, Mode, Stats, summarize};
+use rucon_core::{HISTORY_LIMIT, Mode, Stats, summarize};
 use std::{
-    collections::HashMap,
     sync::{Arc, Mutex, mpsc::Sender},
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct PlayerId(String);
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct MatchId(String);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct CareerKey {
+    player: PlayerId,
+    mode: Mode,
+}
+
+#[derive(Clone)]
+struct Request {
+    key: CareerKey,
+    generation: u64,
+}
+
+struct CareerEntry {
+    stats: Stats,
+    updated: Instant,
+    match_id: MatchId,
+    generation: u64,
+    ids: Vec<String>,
+    outstanding: usize,
+    any_failure: bool,
+}
+
+impl CareerEntry {
+    fn stale(&self, match_id: &str, cfg: &RiotConfig) -> bool {
+        match self.stats {
+            Stats::Loading => self.updated.elapsed() > cfg.career_loading_timeout,
+            Stats::Unavailable => self.updated.elapsed() > cfg.career_retry,
+            _ => self.match_id.0 != match_id && self.updated.elapsed() > cfg.career_fresh,
+        }
+    }
+}
+
 struct Store {
-    stats: HashMap<(String, Mode), (Stats, Instant, String)>,
-    player_matches: HashMap<(String, Mode), Vec<String>>,
-    matches: HashMap<String, CachedMatch>,
-    detail_backoff: Option<Instant>,
+    stats: Lru<CareerKey, CareerEntry>,
+    generation: u64,
+    matches: MatchIndex,
     unsaved_matches: usize,
     storage: MatchCacheStorage,
 }
 
 impl Store {
-    fn new(storage: MatchCacheStorage) -> Self {
-        let matches = storage.load();
+    fn new(storage: MatchCacheStorage, cfg: RiotConfig) -> Self {
+        let mut matches = MatchIndex::new(cfg.max_cached_matches);
+        for (key, value) in storage.load() {
+            matches.insert(key, value);
+        }
         Self {
-            stats: HashMap::new(),
-            player_matches: HashMap::new(),
+            stats: Lru::new(cfg.max_cached_players),
+            generation: 0,
             matches,
-            detail_backoff: None,
             unsaved_matches: 0,
             storage,
         }
     }
 
-    fn summarize_player(&self, puuid: &str, mode: Mode) -> Option<Career> {
-        let ids = self.player_matches.get(&(puuid.to_owned(), mode))?;
-        let games: Vec<CompletedGame> = ids
-            .iter()
-            .filter_map(|id| self.matches.get(id)?.games.get(puuid).copied())
-            .collect();
-        summarize(&games)
+    fn request(
+        &mut self,
+        key: CareerKey,
+        match_id: &str,
+        cfg: &RiotConfig,
+    ) -> (Stats, Option<Request>) {
+        let previous = self.stats.get(&key);
+        if let Some(entry) = previous
+            && !entry.stale(match_id, cfg)
+        {
+            return (entry.stats, None);
+        }
+        let stats = match previous.map(|e| e.stats) {
+            Some(s @ (Stats::Ready(_) | Stats::Empty)) => s,
+            _ => Stats::Loading,
+        };
+        self.generation += 1;
+        self.stats.insert(
+            key.clone(),
+            CareerEntry {
+                stats,
+                match_id: MatchId(match_id.to_owned()),
+                generation: self.generation,
+                updated: Instant::now(),
+                ids: Vec::new(),
+                outstanding: 0,
+                any_failure: false,
+            },
+        );
+        (
+            stats,
+            Some(Request {
+                key,
+                generation: self.generation,
+            }),
+        )
     }
 
-    fn mark_unavailable_if_final(&mut self, job: &DetailJob, has_stats: bool) {
-        if !has_stats && job.is_last {
-            self.stats.insert(
-                (job.puuid.clone(), job.mode),
-                (Stats::Unavailable, Instant::now(), job.match_id.clone()),
-            );
+    fn current(&mut self, request: &Request) -> Option<&mut CareerEntry> {
+        self.stats
+            .get_mut(&request.key)
+            .filter(|e| e.generation == request.generation)
+    }
+
+    fn refresh(&mut self, request: &Request, failed: bool) {
+        let Some(entry) = self
+            .stats
+            .get_mut(&request.key)
+            .filter(|e| e.generation == request.generation)
+        else {
+            return;
+        };
+        entry.any_failure |= failed;
+        let games: Vec<_> = entry
+            .ids
+            .iter()
+            .filter_map(|id| {
+                self.matches
+                    .get(id)?
+                    .games
+                    .get(&request.key.player.0)
+                    .copied()
+            })
+            .collect();
+        if let Some(career) = summarize(&games) {
+            entry.stats = Stats::Ready(career);
+        } else if entry.outstanding == 0 {
+            entry.stats = if entry.any_failure {
+                Stats::Unavailable
+            } else {
+                Stats::Empty
+            };
         }
+        entry.updated = Instant::now();
     }
 }
 
@@ -68,14 +164,18 @@ pub(crate) struct CareerService {
     ranks: Arc<RankDirectory>,
     queue: Arc<SharedQueue>,
     store: Arc<Mutex<Store>>,
+    workers: Vec<thread::JoinHandle<()>>,
 }
 
 impl Drop for CareerService {
     fn drop(&mut self) {
-        self.queue.close();
+        self.cancel();
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
         let pending = {
             let store = self.store.lock().unwrap();
-            (store.unsaved_matches > 0).then(|| (store.storage.clone(), store.matches.clone()))
+            (store.unsaved_matches > 0).then(|| (store.storage.clone(), store.matches.snapshot()))
         };
         if let Some((storage, snapshot)) = pending {
             storage.save(&snapshot);
@@ -84,35 +184,43 @@ impl Drop for CareerService {
 }
 
 impl CareerService {
+    pub(crate) fn cancel(&self) {
+        self.queue.close();
+        self.ranks.cancel_pending();
+    }
     pub(crate) fn new(
         client: &Arc<RiotClient>,
         ranks: Arc<RankDirectory>,
         storage: MatchCacheStorage,
         cfg: RiotConfig,
         wake: &Sender<()>,
+        matches: &Arc<MatchRepository>,
     ) -> Self {
         let queue = Arc::new(SharedQueue::default());
-        let store = Arc::new(Mutex::new(Store::new(storage)));
-        let detail_lock = Arc::new(Mutex::new(()));
+        let store = Arc::new(Mutex::new(Store::new(storage, cfg)));
+        let mut workers = Vec::with_capacity(cfg.career_workers);
         for i in 0..cfg.career_workers {
-            let (client, ranks, store, queue, detail_lock, wake) = (
+            let (client, ranks, store, queue, repository, wake) = (
                 client.clone(),
                 ranks.clone(),
                 store.clone(),
                 queue.clone(),
-                detail_lock.clone(),
+                matches.clone(),
                 wake.clone(),
             );
-            thread::Builder::new()
-                .name(format!("riot-career-{i}"))
-                .spawn(move || worker(&client, &ranks, &store, &queue, &detail_lock, cfg, &wake))
-                .expect("failed to start career worker");
+            workers.push(
+                thread::Builder::new()
+                    .name(format!("riot-career-{i}"))
+                    .spawn(move || worker(&client, &ranks, &store, &queue, &repository, cfg, &wake))
+                    .expect("failed to start career worker"),
+            );
         }
         Self {
             cfg,
             ranks,
             queue,
             store,
+            workers,
         }
     }
 
@@ -136,20 +244,15 @@ impl CareerService {
         }
         let ranks = self.ranks.get(puuid).unwrap_or_default();
 
-        let mut store = self.store.lock().unwrap();
-        let key = (puuid.to_owned(), mode);
-        if is_stale(store.stats.get(&key), match_id, &self.cfg) {
-            let shown = match store.stats.get(&key).map(|s| s.0) {
-                Some(s @ (Stats::Ready(_) | Stats::Empty)) => s,
-                _ => Stats::Loading,
-            };
-            store
-                .stats
-                .insert(key.clone(), (shown, Instant::now(), match_id.to_owned()));
-            self.queue
-                .push_history(puuid.to_owned(), mode, match_id.to_owned());
+        let key = CareerKey {
+            player: PlayerId(puuid.to_owned()),
+            mode,
+        };
+        let (stats, request) = self.store.lock().unwrap().request(key, match_id, &self.cfg);
+        if let Some(request) = request {
+            self.queue.push_history(request);
         }
-        (store.stats[&key].0, ranks)
+        (stats, ranks)
     }
 
     /// Returns index pairs within `candidates` that shared a non-empty `partyId`
@@ -159,13 +262,7 @@ impl CareerService {
         let mut pairs = Vec::new();
         for i in 0..candidates.len() {
             for j in (i + 1)..candidates.len() {
-                let linked = store.matches.values().any(|m| {
-                    matches!(
-                        (m.parties.get(candidates[i]), m.parties.get(candidates[j])),
-                        (Some(a), Some(b)) if a == b
-                    )
-                });
-                if linked {
+                if store.matches.linked(candidates[i], candidates[j]) {
                     pairs.push((i, j));
                 }
             }
@@ -174,21 +271,12 @@ impl CareerService {
     }
 }
 
-fn is_stale(entry: Option<&(Stats, Instant, String)>, match_id: &str, cfg: &RiotConfig) -> bool {
-    match entry {
-        None => true,
-        Some((Stats::Loading, at, _)) => at.elapsed() > cfg.career_loading_timeout,
-        Some((Stats::Unavailable, at, _)) => at.elapsed() > cfg.career_retry,
-        Some((_, at, last_match)) => last_match != match_id && at.elapsed() > cfg.career_fresh,
-    }
-}
-
 fn worker(
     client: &RiotClient,
     ranks: &RankDirectory,
     store: &Mutex<Store>,
     queue: &SharedQueue,
-    detail_lock: &Mutex<()>,
+    repository: &MatchRepository,
     cfg: RiotConfig,
     wake: &Sender<()>,
 ) {
@@ -197,11 +285,12 @@ fn worker(
             Job::Rank(puuid, match_id) => {
                 let _ = ranks.fetch_and_store(client, &puuid, &match_id);
             }
-            Job::History(puuid, mode, match_id) => {
-                handle_history(client, store, queue, cfg, puuid, mode, match_id);
+            Job::History(request) => {
+                handle_history(client, store, queue, cfg, &request);
             }
             Job::Detail(job) => {
-                handle_detail(client, store, detail_lock, cfg, job);
+                handle_detail(repository, store, cfg, job);
+                queue.finish_detail();
             }
         }
         if wake.send(()).is_err() {
@@ -215,10 +304,13 @@ fn handle_history(
     store: &Mutex<Store>,
     queue: &SharedQueue,
     cfg: RiotConfig,
-    puuid: String,
-    mode: Mode,
-    match_id: String,
+    request: &Request,
 ) {
+    if store.lock().unwrap().current(request).is_none() {
+        return;
+    }
+    let puuid = &request.key.player.0;
+    let mode = request.key.mode;
     let list = with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, || {
         client.pd::<MatchHistoryResponse>(&format!(
             "/match-history/v1/history/{puuid}?startIndex=0&endIndex={HISTORY_LIMIT}&queue={}",
@@ -232,152 +324,79 @@ fn handle_history(
             .take(HISTORY_LIMIT)
             .map(|e| e.match_id)
             .collect(),
+
         Err(_) => {
-            store.lock().unwrap().stats.insert(
-                (puuid, mode),
-                (Stats::Unavailable, Instant::now(), match_id),
-            );
+            if let Some(entry) = store.lock().unwrap().current(request) {
+                entry.stats = Stats::Unavailable;
+                entry.updated = Instant::now();
+            }
             return;
         }
     };
-    if ids.is_empty() {
-        store
-            .lock()
-            .unwrap()
-            .stats
-            .insert((puuid, mode), (Stats::Empty, Instant::now(), match_id));
+    let mut guard = store.lock().unwrap();
+    let missing: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| guard.matches.get(id).is_none())
+        .map(|(pass, id)| (pass, id.clone()))
+        .collect();
+    let Some(entry) = guard.current(request) else {
         return;
-    }
-
-    let missing: Vec<(usize, String)> = {
-        let mut guard = store.lock().unwrap();
-        guard
-            .player_matches
-            .insert((puuid.clone(), mode), ids.clone());
-        let missing: Vec<_> = ids
-            .iter()
-            .enumerate()
-            .filter(|(_, id)| !guard.matches.contains_key(*id))
-            .map(|(pass, id)| (pass, id.clone()))
-            .collect();
-        if let Some(career) = guard.summarize_player(&puuid, mode) {
-            guard.stats.insert(
-                (puuid.clone(), mode),
-                (Stats::Ready(career), Instant::now(), match_id.clone()),
-            );
-        } else if missing.is_empty() {
-            guard.stats.insert(
-                (puuid.clone(), mode),
-                (Stats::Empty, Instant::now(), match_id.clone()),
-            );
-        }
-        missing
     };
-
-    let last_idx = missing.len().saturating_sub(1);
-    for (idx, (pass, detail_id)) in missing.into_iter().enumerate() {
+    entry.ids = ids;
+    entry.outstanding = missing.len();
+    guard.refresh(request, false);
+    drop(guard);
+    for (pass, detail_id) in missing {
         queue.push_detail(DetailJob {
-            puuid: puuid.clone(),
-            mode,
-            match_id: match_id.clone(),
+            request: request.clone(),
             detail_id,
             pass,
-            is_last: idx == last_idx,
         });
     }
 }
 
 fn handle_detail(
-    client: &RiotClient,
+    repository: &MatchRepository,
     store: &Mutex<Store>,
-    detail_lock: &Mutex<()>,
     cfg: RiotConfig,
     job: DetailJob,
 ) {
-    let mut pending_save: Option<(MatchCacheStorage, HashMap<String, CachedMatch>)> = None;
-    {
-        let _serial = detail_lock.lock().unwrap();
-        let already_cached = store.lock().unwrap().matches.contains_key(&job.detail_id);
-
-        if !already_cached {
-            let (has_stats, in_backoff) = {
-                let guard = store.lock().unwrap();
-                let has_stats = matches!(
-                    guard.stats.get(&(job.puuid.clone(), job.mode)),
-                    Some((Stats::Ready(_), _, _))
-                );
-                let in_backoff = guard
-                    .detail_backoff
-                    .is_some_and(|until| Instant::now() < until);
-                (has_stats, in_backoff)
-            };
-            if in_backoff {
-                store
-                    .lock()
-                    .unwrap()
-                    .mark_unavailable_if_final(&job, has_stats);
-                return;
-            }
-
-            thread::sleep(cfg.detail_pace);
-            let retries = usize::from(!has_stats);
-            match with_rate_limit_retry(retries, cfg.retry_max_wait, || {
-                client.pd::<MatchDetailsResponse>(&format!(
-                    "/match-details/v1/matches/{}",
-                    job.detail_id
-                ))
-            }) {
-                Ok(details) => {
-                    let parsed = CachedMatch::from_details(&details);
-                    let mut guard = store.lock().unwrap();
-                    if guard.matches.len() >= cfg.max_cached_matches {
-                        guard.matches.clear();
-                    }
-                    guard.matches.insert(job.detail_id.clone(), parsed);
-                    guard.unsaved_matches += 1;
-                    if guard.unsaved_matches >= 5 {
-                        pending_save = Some((guard.storage.clone(), guard.matches.clone()));
-                        guard.unsaved_matches = 0;
-                    }
-                }
-                Err(RiotError::NotFound) => {
-                    store
-                        .lock()
-                        .unwrap()
-                        .matches
-                        .insert(job.detail_id.clone(), CachedMatch::default());
-                }
-                Err(RiotError::RateLimited(wait)) => {
-                    let mut guard = store.lock().unwrap();
-                    guard.detail_backoff = Some(Instant::now() + wait.max(Duration::from_secs(15)));
-                    guard.mark_unavailable_if_final(&job, has_stats);
-                    return;
-                }
-                Err(_) => {
-                    store
-                        .lock()
-                        .unwrap()
-                        .mark_unavailable_if_final(&job, has_stats);
-                    return;
-                }
-            }
-        }
-
+    let (has_stats, cached) = {
         let mut guard = store.lock().unwrap();
-        if let Some(career) = guard.summarize_player(&job.puuid, job.mode) {
-            guard.stats.insert(
-                (job.puuid, job.mode),
-                (Stats::Ready(career), Instant::now(), job.match_id),
-            );
-        } else if job.is_last {
-            guard.stats.insert(
-                (job.puuid, job.mode),
-                (Stats::Empty, Instant::now(), job.match_id),
-            );
+        let Some(entry) = guard.current(&job.request) else {
+            return;
+        };
+        (
+            matches!(entry.stats, Stats::Ready(_)),
+            guard.matches.get(&job.detail_id).is_some(),
+        )
+    };
+    let result = (!cached).then(|| repository.get(&job.detail_id, usize::from(!has_stats)));
+    let result = result.map(|r| r.map(|details| CachedMatch::from_details(&details)));
+    let mut pending_save = None;
+    let mut guard = store.lock().unwrap();
+    let mut failed = false;
+    match result {
+        Some(Ok(details)) if guard.matches.get(&job.detail_id).is_none() => {
+            guard.matches.insert(job.detail_id, details);
+            guard.unsaved_matches += 1;
+            if guard.unsaved_matches >= cfg.save_batch {
+                pending_save = Some((guard.storage.clone(), guard.matches.snapshot()));
+                guard.unsaved_matches = 0;
+            }
         }
+        Some(Err(RiotError::NotFound)) => {
+            guard.matches.insert(job.detail_id, CachedMatch::default());
+        }
+        Some(Err(_)) => failed = true,
+        _ => {}
     }
-
-    // Persist outside both `store` and `detail_lock` so UI snapshots & HTTP fetches never block.
+    if let Some(entry) = guard.current(&job.request) {
+        entry.outstanding = entry.outstanding.saturating_sub(1);
+        guard.refresh(&job.request, failed);
+    }
+    drop(guard);
     if let Some((storage, snapshot)) = pending_save {
         storage.save(&snapshot);
     }
@@ -386,25 +405,49 @@ fn handle_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn loaded_stats_stay_pinned_mid_match_and_refresh_in_next_match() {
         let cfg = RiotConfig::default();
         let old = Instant::now() - cfg.career_fresh - Duration::from_secs(60);
-        let ready = (Stats::Empty, old, "match-1".into());
-        assert!(!is_stale(Some(&ready), "match-1", &cfg));
-        assert!(is_stale(Some(&ready), "match-2", &cfg));
+        let mut entry = CareerEntry {
+            stats: Stats::Empty,
+            updated: old,
+            match_id: MatchId("one".into()),
+            generation: 1,
+            ids: vec![],
+            outstanding: 0,
+            any_failure: false,
+        };
+        assert!(!entry.stale("one", &cfg));
+        assert!(entry.stale("two", &cfg));
+        entry.updated = Instant::now();
+        assert!(!entry.stale("two", &cfg));
+        entry.stats = Stats::Loading;
+        assert!(!entry.stale("two", &cfg));
+        entry.updated = old;
+        assert!(entry.stale("two", &cfg));
+        entry.stats = Stats::Unavailable;
+        assert!(entry.stale("one", &cfg));
+    }
 
-        let fresh = (Stats::Empty, Instant::now(), "match-1".into());
-        assert!(!is_stale(Some(&fresh), "match-2", &cfg));
-
-        let failed = (Stats::Unavailable, old, "match-1".into());
-        assert!(is_stale(Some(&failed), "match-1", &cfg));
-
-        let loading_fresh = (Stats::Loading, Instant::now(), "match-1".into());
-        assert!(!is_stale(Some(&loading_fresh), "match-2", &cfg));
-
-        let loading_stuck = (Stats::Loading, old, "match-1".into());
-        assert!(is_stale(Some(&loading_stuck), "match-1", &cfg));
+    #[test]
+    fn a_late_result_cannot_overwrite_a_newer_request() {
+        let cfg = RiotConfig {
+            career_loading_timeout: Duration::ZERO,
+            ..RiotConfig::default()
+        };
+        let mut store = Store::new(MatchCacheStorage::new(Default::default(), 2), cfg);
+        let key = CareerKey {
+            player: PlayerId("p".into()),
+            mode: Mode::Competitive,
+        };
+        let first = store.request(key.clone(), "m1", &cfg).1.unwrap();
+        store.current(&first).unwrap().updated = Instant::now() - Duration::from_secs(1);
+        let second = store.request(key, "m2", &cfg).1.unwrap();
+        store.refresh(&first, true);
+        assert!(store.current(&first).is_none());
+        assert_eq!(store.current(&second).unwrap().stats, Stats::Loading);
     }
 }
