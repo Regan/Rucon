@@ -60,7 +60,7 @@ fn cell() -> Div {
 }
 
 pub(super) fn columns() -> Div {
-    let mut bar = row().h(px(31.)).pl(px(75.)).pr(px(8.)).bg(rgb(BAR));
+    let mut bar = row().h(px(31.)).pl(px(81.)).pr(px(8.)).bg(rgb(BAR));
     for (title, w) in [
         ("PLAYER", PLAYER_WIDTH),
         ("AGENT", AGENT_WIDTH),

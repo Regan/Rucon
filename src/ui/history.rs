@@ -247,7 +247,7 @@ fn cell() -> Div {
 }
 
 fn scoreboard_columns() -> Div {
-    let mut bar = row().h(px(31.)).pl(px(73.)).pr(px(8.)).bg(rgb(BAR));
+    let mut bar = row().h(px(31.)).pl(px(79.)).pr(px(8.)).bg(rgb(BAR));
     for (title, w) in [
         ("PLAYER", SB_PLAYER_WIDTH),
         ("AGENT", SB_AGENT_WIDTH),

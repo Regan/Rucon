@@ -33,7 +33,7 @@ pub(super) fn button(id: &'static str, title: &'static str, active: bool) -> Sta
         .child(bold(title, 12., if active { TEXT } else { MID }))
 }
 
-/// Player name cell that turns into a tactile pill linking to Tracker.gg on hover.
+/// Player name cell that highlights cleanly on hover and opens Tracker.gg on click.
 pub(super) fn player_link(
     prefix: &'static str,
     id: usize,
@@ -43,47 +43,55 @@ pub(super) fn player_link(
     color: u32,
     url: Option<String>,
 ) -> Div {
-    let container = row().w(px(width)).pr(px(8.)).overflow_hidden();
+    let container = row().w(px(width)).pr(px(8.));
     let Some(url) = url else {
-        return container
-            .gap(px(4.))
-            .child(bold(name, 14., color).truncate())
-            .child(label(tag, 11., MUTED).truncate());
+        return container.child(
+            row()
+                .h(px(26.))
+                .px(px(6.))
+                .max_w_full()
+                .overflow_hidden()
+                .gap(px(4.))
+                .child(bold(name, 14., color).line_height(px(16.)).truncate())
+                .child(label(tag, 11., MUTED).line_height(px(14.)).truncate()),
+        );
     };
     let group: SharedString = format!("{prefix}-{id}").into();
+    // Brighten to luminous mint if already mint (local player), otherwise mint.
+    let hover_name = if color == MINT { 0x8ef5e0 } else { MINT };
     container.child(
         row()
             .id((prefix, id))
             .group(group.clone())
+            .h(px(26.))
+            .px(px(6.))
             .max_w_full()
             .overflow_hidden()
             .gap(px(4.))
-            .px(px(6.))
-            .py(px(3.))
-            .ml(px(-6.))
-            .rounded(px(5.))
-            .border_1()
-            .border_color(rgba(0x00000000))
+            .rounded(px(4.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(0x213446)).border_color(rgb(0x3a5870)))
-            .active(|s| s.bg(rgb(0x182836)).border_color(rgb(MINT)))
+            .hover(|s| s.bg(rgba(0xffffff12)))
+            .active(|s| s.bg(rgba(0xffffff1e)))
             .on_click(move |_, _, cx| cx.open_url(&url))
             .child(
                 bold(name, 14., color)
+                    .line_height(px(16.))
                     .truncate()
-                    .group_hover(group.clone(), |s| s.text_color(rgb(MINT)).underline()),
+                    .group_hover(group.clone(), move |s| s.text_color(rgb(hover_name))),
             )
             .child(
                 label(tag, 11., MUTED)
+                    .line_height(px(14.))
                     .truncate()
-                    .group_hover(group.clone(), |s| s.text_color(rgb(TEXT))),
+                    .group_hover(group.clone(), |s| s.text_color(rgb(MID))),
             )
             .child(
-                label("↗", 11., MUTED)
+                label("↗", 11., hover_name)
+                    .line_height(px(14.))
                     .flex_shrink_0()
                     .ml(px(1.))
                     .opacity(0.)
-                    .group_hover(group, |s| s.opacity(1.).text_color(rgb(MINT))),
+                    .group_hover(group, |s| s.opacity(0.85)),
             ),
     )
 }
