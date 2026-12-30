@@ -13,8 +13,17 @@ use theme::{BG, MID};
 
 const UI_POLL: Duration = Duration::from_millis(250);
 
+fn phase_height(phase: Phase) -> f32 {
+    match phase {
+        Phase::Waiting => 500.,
+        Phase::Select => 564.,
+        Phase::Live => 724.,
+    }
+}
+
 pub(crate) struct TrackerWindow {
     tracker: Tracker,
+    sized_phase: Phase,
     // Dropping the window cancels the timer and stops future polls.
     _polling: Task<()>,
 }
@@ -25,6 +34,7 @@ impl TrackerWindow {
         mut source: impl MatchSource + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        let sized_phase = tracker.game().phase;
         // Network IO runs on the source's own thread; polling only drains a channel.
         let polling = cx.spawn(async move |this, cx| {
             loop {
@@ -44,14 +54,23 @@ impl TrackerWindow {
         });
         Self {
             tracker,
+            sized_phase,
             _polling: polling,
         }
     }
 }
 
 impl Render for TrackerWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = if self.tracker.game().phase == Phase::Waiting {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let phase = self.tracker.game().phase;
+        if phase != self.sized_phase {
+            self.sized_phase = phase;
+            if !window.is_maximized() && !window.is_fullscreen() {
+                let width = window.viewport_size().width;
+                window.resize(size(width, px(phase_height(phase))));
+            }
+        }
+        let content = if phase == Phase::Waiting {
             self.waiting()
         } else {
             self.roster(cx)

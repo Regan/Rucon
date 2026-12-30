@@ -27,7 +27,7 @@ impl TrackerWindow {
                 .child(bold(b.to_string(), 21., RED));
         }
 
-        let mut bar = row().h(px(60.)).justify_between().child(heading);
+        let mut bar = row().h(px(56.)).justify_between().child(heading);
         if data.has_revealable_hidden() {
             let revealed = self.tracker.revealed();
             bar = bar.child(
@@ -46,10 +46,26 @@ impl TrackerWindow {
             .child(bar)
             .child(self.team(true));
         if select {
-            body = body
-                .child(label("Opponents appear after the match starts.", 13., MUTED).mt(px(20.)));
+            body = body.child(
+                div()
+                    .mt(px(12.))
+                    .child(row().h(px(32.)).child(bold("OPPONENTS", 12., RED)))
+                    .child(
+                        row()
+                            .h(px(46.))
+                            .justify_center()
+                            .bg(rgb(0x121c26))
+                            .border_l(px(3.))
+                            .border_color(rgb(0x753644))
+                            .child(label(
+                                "Opponents appear once the match loads.",
+                                13.,
+                                MUTED,
+                            )),
+                    ),
+            );
         } else {
-            body = body.child(div().mt(px(8.)).child(self.team(false)));
+            body = body.child(div().mt(px(10.)).child(self.team(false)));
         }
         body
     }

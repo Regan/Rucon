@@ -18,10 +18,15 @@ fn main() {
         _ => None,
     };
     let source = RiotSource::start();
+    let initial_height = match preview {
+        Some(Preview::Live) => 724.,
+        Some(Preview::Select) => 564.,
+        None => 500.,
+    };
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
-            let bounds = Bounds::centered(None, size(px(1000.), px(720.)), cx);
+            let bounds = Bounds::centered(None, size(px(1000.), px(initial_height)), cx);
             cx.open_window(
                 WindowOptions {
                     titlebar: Some(TitlebarOptions {
@@ -29,7 +34,7 @@ fn main() {
                         ..Default::default()
                     }),
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(860.), px(490.))),
+                    window_min_size: Some(size(px(860.), px(460.))),
                     ..Default::default()
                 },
                 move |_, cx| {
