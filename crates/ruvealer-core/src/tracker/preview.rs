@@ -40,7 +40,7 @@ pub(super) fn sample(preview: Preview) -> Match {
                     Stats::Empty
                 } else {
                     Stats::Ready(Career {
-                        games: 10,
+                        games: 5,
                         win,
                         kd,
                         acs,

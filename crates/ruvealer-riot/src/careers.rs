@@ -1,16 +1,20 @@
 //! Background workers that turn Riot match history into career statistics.
-//! Requests are queued in roster order and deduplicated; completed match
-//! details are shared between every player who appeared in them.
+//!
+//! Work is prioritised in stages so the roster fills quickly without tripping
+//! Riot's strict rate limit on `/match-details`:
+//! 1. Ranks & RR (`/mmr/v1/players`) for all players.
+//! 2. Match ID lists (`/match-history/v1/history`) for all players.
+//! 3. Match details (`/match-details/v1/matches`), round-robin one match per
+//!    player per pass, cached on disk and shared across players.
 
 use crate::client::{Error, Result, Riot};
 use ruvealer_core::{Game, HISTORY_LIMIT, Mode, Stats, normalize_tier, summarize};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
-    sync::{
-        Arc, Mutex,
-        mpsc::{Receiver, Sender, channel},
-    },
+    collections::{HashMap, HashSet, VecDeque},
+    env, fs,
+    path::PathBuf,
+    sync::{Arc, Condvar, Mutex, mpsc::Sender},
     thread,
     time::{Duration, Instant},
 };
@@ -19,6 +23,9 @@ const WORKERS: usize = 2;
 /// Re-check a player's career when seen again in a later match after this long.
 const FRESH: Duration = Duration::from_secs(5 * 60);
 const RETRY: Duration = Duration::from_secs(60);
+const LOADING_TIMEOUT: Duration = Duration::from_secs(90);
+const MATCH_PACE: Duration = Duration::from_millis(60);
+const MAX_CACHED_MATCHES: usize = 500;
 /// Act 1 of Episode 5 introduced Ascendant and shifted the upper tiers.
 const ASCENDANT_START: &str = "2022-06-22";
 
@@ -35,60 +42,301 @@ struct Seasons {
     legacy: HashSet<String>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct CachedMatch {
     games: HashMap<String, Game>,
     parties: HashMap<String, String>,
 }
 
-#[derive(Default)]
+#[derive(Serialize, Deserialize)]
+struct DiskGame {
+    w: bool,
+    k: u32,
+    d: u32,
+    r: u32,
+    s: u32,
+    h: u32,
+    b: u32,
+    l: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DiskMatch {
+    g: HashMap<String, DiskGame>,
+    p: HashMap<String, String>,
+}
+
+fn match_cache_path() -> PathBuf {
+    PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Ruvealer/matches.json")
+}
+
+fn load_match_cache() -> HashMap<String, CachedMatch> {
+    let Ok(raw) = fs::read(match_cache_path()) else {
+        return HashMap::new();
+    };
+    let Ok(disk) = serde_json::from_slice::<HashMap<String, DiskMatch>>(&raw) else {
+        return HashMap::new();
+    };
+    disk.into_iter()
+        .take(MAX_CACHED_MATCHES)
+        .map(|(id, m)| {
+            (
+                id,
+                CachedMatch {
+                    games: m
+                        .g
+                        .into_iter()
+                        .map(|(p, g)| {
+                            (
+                                p,
+                                Game {
+                                    won: g.w,
+                                    kills: g.k,
+                                    deaths: g.d,
+                                    rounds: g.r,
+                                    score: g.s,
+                                    headshots: g.h,
+                                    bodyshots: g.b,
+                                    legshots: g.l,
+                                },
+                            )
+                        })
+                        .collect(),
+                    parties: m.p,
+                },
+            )
+        })
+        .collect()
+}
+
+fn save_match_cache(matches: &HashMap<String, CachedMatch>) {
+    let disk: HashMap<&str, DiskMatch> = matches
+        .iter()
+        .take(MAX_CACHED_MATCHES)
+        .map(|(id, m)| {
+            (
+                id.as_str(),
+                DiskMatch {
+                    g: m.games
+                        .iter()
+                        .map(|(p, g)| {
+                            (
+                                p.clone(),
+                                DiskGame {
+                                    w: g.won,
+                                    k: g.kills,
+                                    d: g.deaths,
+                                    r: g.rounds,
+                                    s: g.score,
+                                    h: g.headshots,
+                                    b: g.bodyshots,
+                                    l: g.legshots,
+                                },
+                            )
+                        })
+                        .collect(),
+                    p: m.parties.clone(),
+                },
+            )
+        })
+        .collect();
+    if let Ok(json) = serde_json::to_vec(&disk) {
+        let path = match_cache_path();
+        if let Some(dir) = path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let _ = fs::write(path, json);
+    }
+}
+
 struct Store {
     stats: HashMap<(String, Mode), (Stats, Instant, String)>,
     ranks: HashMap<String, (Ranks, Instant, String)>,
+    rank_pending: HashSet<String>,
+    /// Match IDs ordered newest-first for a player and queue.
+    player_matches: HashMap<(String, Mode), Vec<String>>,
     matches: HashMap<String, CachedMatch>,
     seasons: Option<Arc<Seasons>>,
+    /// Timestamp until which optional (pass > 0) detail fetches back off after a 429.
+    detail_backoff: Option<Instant>,
+    unsaved_matches: usize,
 }
 
-type Job = (String, Mode, String);
+impl Store {
+    fn new() -> Self {
+        Self {
+            stats: HashMap::new(),
+            ranks: HashMap::new(),
+            rank_pending: HashSet::new(),
+            player_matches: HashMap::new(),
+            matches: load_match_cache(),
+            seasons: None,
+            detail_backoff: None,
+            unsaved_matches: 0,
+        }
+    }
+
+    fn summarize_player(&self, puuid: &str, mode: Mode) -> Option<ruvealer_core::Career> {
+        let ids = self.player_matches.get(&(puuid.to_owned(), mode))?;
+        let games: Vec<Game> = ids
+            .iter()
+            .filter_map(|id| self.matches.get(id)?.games.get(puuid).copied())
+            .collect();
+        summarize(&games)
+    }
+}
+
+struct DetailJob {
+    puuid: String,
+    mode: Mode,
+    match_id: String,
+    detail_id: String,
+    pass: usize,
+    is_last: bool,
+}
+
+enum Job {
+    Rank(String, String),
+    History(String, Mode, String),
+    Detail(DetailJob),
+}
+
+struct Queue {
+    ranks: VecDeque<(String, String)>,
+    history: VecDeque<(String, Mode, String)>,
+    details: [VecDeque<DetailJob>; HISTORY_LIMIT],
+    closed: bool,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self {
+            ranks: VecDeque::new(),
+            history: VecDeque::new(),
+            details: std::array::from_fn(|_| VecDeque::new()),
+            closed: false,
+        }
+    }
+}
+
+struct SharedQueue {
+    state: Mutex<Queue>,
+    ready: Condvar,
+}
+
+impl SharedQueue {
+    fn push_rank(&self, puuid: String, match_id: String) {
+        let mut q = self.state.lock().unwrap();
+        q.ranks.push_back((puuid, match_id));
+        self.ready.notify_one();
+    }
+
+    fn push_history(&self, puuid: String, mode: Mode, match_id: String) {
+        let mut q = self.state.lock().unwrap();
+        q.history.push_back((puuid, mode, match_id));
+        self.ready.notify_one();
+    }
+
+    fn push_detail(&self, job: DetailJob) {
+        let pass = job.pass.min(HISTORY_LIMIT - 1);
+        let mut q = self.state.lock().unwrap();
+        q.details[pass].push_back(job);
+        self.ready.notify_one();
+    }
+
+    /// Priority order: all ranks -> all match lists -> pass 0 details -> pass 1..N details.
+    fn pop(&self) -> Option<Job> {
+        let mut q = self.state.lock().unwrap();
+        loop {
+            if let Some((puuid, match_id)) = q.ranks.pop_front() {
+                return Some(Job::Rank(puuid, match_id));
+            }
+            if let Some((puuid, mode, match_id)) = q.history.pop_front() {
+                return Some(Job::History(puuid, mode, match_id));
+            }
+            for bucket in &mut q.details {
+                if let Some(job) = bucket.pop_front() {
+                    return Some(Job::Detail(job));
+                }
+            }
+            if q.closed {
+                return None;
+            }
+            q = self.ready.wait(q).unwrap();
+        }
+    }
+
+    fn close(&self) {
+        self.state.lock().unwrap().closed = true;
+        self.ready.notify_all();
+    }
+}
 
 pub(crate) struct Careers {
-    jobs: Sender<Job>,
+    queue: Arc<SharedQueue>,
     store: Arc<Mutex<Store>>,
 }
 
-impl Careers {
-    /// Workers exit when this value and its job queue are dropped.
-    pub(crate) fn new(riot: Arc<Riot>, wake: Sender<()>) -> Self {
-        let (jobs, rx) = channel::<Job>();
-        let rx = Arc::new(Mutex::new(rx));
-        let store = Arc::new(Mutex::new(Store::default()));
-        for _ in 0..WORKERS {
-            let (riot, store, rx, wake) = (riot.clone(), store.clone(), rx.clone(), wake.clone());
-            thread::spawn(move || worker(&riot, &store, &rx, &wake));
+impl Drop for Careers {
+    fn drop(&mut self) {
+        self.queue.close();
+        let store = self.store.lock().unwrap();
+        if store.unsaved_matches > 0 {
+            save_match_cache(&store.matches);
         }
-        Self { jobs, store }
+    }
+}
+
+impl Careers {
+    /// Workers exit when this value is dropped.
+    pub(crate) fn new(riot: Arc<Riot>, wake: Sender<()>) -> Self {
+        let queue = Arc::new(SharedQueue {
+            state: Mutex::new(Queue::default()),
+            ready: Condvar::new(),
+        });
+        let store = Arc::new(Mutex::new(Store::new()));
+        let detail_lock = Arc::new(Mutex::new(()));
+        for _ in 0..WORKERS {
+            let (riot, store, queue, detail_lock, wake) = (
+                riot.clone(),
+                store.clone(),
+                queue.clone(),
+                detail_lock.clone(),
+                wake.clone(),
+            );
+            thread::spawn(move || worker(&riot, &store, &queue, &detail_lock, &wake));
+        }
+        Self { queue, store }
     }
 
-    /// Returns what is known now and queues a fetch if needed.
+    /// Returns what is known now and queues rank + career fetches if needed.
     /// Already-loaded stats stay pinned for the rest of the current match.
     pub(crate) fn get(&self, puuid: &str, mode: Mode, match_id: &str) -> (Stats, Ranks) {
         let mode = mode.career_mode();
         let mut store = self.store.lock().unwrap();
+        let need_rank = !store.rank_pending.contains(puuid)
+            && store
+                .ranks
+                .get(puuid)
+                .is_none_or(|r| r.2 != match_id && r.1.elapsed() > FRESH);
+        if need_rank {
+            store.rank_pending.insert(puuid.to_owned());
+            self.queue.push_rank(puuid.to_owned(), match_id.to_owned());
+        }
         let ranks = store.ranks.get(puuid).map(|r| r.0).unwrap_or_default();
         let key = (puuid.to_owned(), mode);
         let stale = is_stale(store.stats.get(&key), match_id);
         if stale {
             let previous = store.stats.get(&key).map(|s| s.0);
-            // Keep showing the previous figures while they refresh.
             let shown = match previous {
                 Some(s @ (Stats::Ready(_) | Stats::Empty)) => s,
                 _ => Stats::Loading,
             };
-            // The new timestamp marks the request as in flight.
             store
                 .stats
                 .insert(key.clone(), (shown, Instant::now(), match_id.to_owned()));
-            let _ = self.jobs.send((puuid.to_owned(), mode, match_id.to_owned()));
+            self.queue
+                .push_history(puuid.to_owned(), mode, match_id.to_owned());
         }
         (store.stats[&key].0, ranks)
     }
@@ -118,53 +366,221 @@ impl Careers {
 fn is_stale(entry: Option<&(Stats, Instant, String)>, match_id: &str) -> bool {
     match entry {
         None => true,
-        Some((Stats::Loading, _, _)) => false,
+        Some((Stats::Loading, at, _)) => at.elapsed() > LOADING_TIMEOUT,
         Some((Stats::Unavailable, at, _)) => at.elapsed() > RETRY,
         Some((_, at, last_match)) => last_match != match_id && at.elapsed() > FRESH,
     }
 }
 
-fn worker(riot: &Riot, store: &Mutex<Store>, rx: &Mutex<Receiver<Job>>, wake: &Sender<()>) {
-    loop {
-        let Ok((puuid, mode, match_id)) = rx.lock().unwrap().recv() else {
-            return;
-        };
-        let need_ranks = store
-            .lock()
-            .unwrap()
-            .ranks
-            .get(&puuid)
-            .is_none_or(|r| r.2 != match_id && r.1.elapsed() > FRESH);
-        if need_ranks {
-            let ranks = retry(|| ranks(riot, store, &puuid)).unwrap_or_default();
-            store
-                .lock()
-                .unwrap()
-                .ranks
-                .insert(puuid.clone(), (ranks, Instant::now(), match_id.clone()));
-            if wake.send(()).is_err() {
-                return;
+fn worker(
+    riot: &Riot,
+    store: &Mutex<Store>,
+    queue: &SharedQueue,
+    detail_lock: &Mutex<()>,
+    wake: &Sender<()>,
+) {
+    while let Some(job) = queue.pop() {
+        match job {
+            Job::Rank(puuid, match_id) => {
+                let result = retry(2, || ranks(riot, store, &puuid));
+                let mut guard = store.lock().unwrap();
+                guard.rank_pending.remove(&puuid);
+                if let Ok(ranks) = result {
+                    guard
+                        .ranks
+                        .insert(puuid, (ranks, Instant::now(), match_id));
+                }
+            }
+            Job::History(puuid, mode, match_id) => {
+                handle_history(riot, store, queue, puuid, mode, match_id);
+            }
+            Job::Detail(job) => {
+                handle_detail(riot, store, detail_lock, job);
             }
         }
-        let stats = match retry(|| history(riot, store, &puuid, mode)) {
-            Ok(games) => summarize(&games).map_or(Stats::Empty, Stats::Ready),
-            Err(_) => Stats::Unavailable,
-        };
-        store
-            .lock()
-            .unwrap()
-            .stats
-            .insert((puuid, mode), (stats, Instant::now(), match_id));
         if wake.send(()).is_err() {
             return;
         }
     }
 }
 
-fn retry<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
-    for _ in 0..2 {
+fn handle_history(
+    riot: &Riot,
+    store: &Mutex<Store>,
+    queue: &SharedQueue,
+    puuid: String,
+    mode: Mode,
+    match_id: String,
+) {
+    let list = retry(2, || {
+        riot.pd::<History>(&format!(
+            "/match-history/v1/history/{puuid}?startIndex=0&endIndex={HISTORY_LIMIT}&queue={}",
+            mode.queue()
+        ))
+    });
+    let ids: Vec<String> = match list {
+        Ok(list) => list
+            .history
+            .into_iter()
+            .take(HISTORY_LIMIT)
+            .map(|e| e.match_id)
+            .collect(),
+        Err(_) => {
+            store.lock().unwrap().stats.insert(
+                (puuid, mode),
+                (Stats::Unavailable, Instant::now(), match_id),
+            );
+            return;
+        }
+    };
+    if ids.is_empty() {
+        store
+            .lock()
+            .unwrap()
+            .stats
+            .insert((puuid, mode), (Stats::Empty, Instant::now(), match_id));
+        return;
+    }
+
+    let missing: Vec<(usize, String)> = {
+        let mut guard = store.lock().unwrap();
+        guard
+            .player_matches
+            .insert((puuid.clone(), mode), ids.clone());
+        let missing: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| !guard.matches.contains_key(*id))
+            .map(|(pass, id)| (pass, id.clone()))
+            .collect();
+        if let Some(career) = guard.summarize_player(&puuid, mode) {
+            guard.stats.insert(
+                (puuid.clone(), mode),
+                (Stats::Ready(career), Instant::now(), match_id.clone()),
+            );
+        } else if missing.is_empty() {
+            guard.stats.insert(
+                (puuid.clone(), mode),
+                (Stats::Empty, Instant::now(), match_id.clone()),
+            );
+        }
+        missing
+    };
+
+    let last_idx = missing.len().saturating_sub(1);
+    for (idx, (pass, detail_id)) in missing.into_iter().enumerate() {
+        queue.push_detail(DetailJob {
+            puuid: puuid.clone(),
+            mode,
+            match_id: match_id.clone(),
+            detail_id,
+            pass,
+            is_last: idx == last_idx,
+        });
+    }
+}
+
+fn handle_detail(riot: &Riot, store: &Mutex<Store>, detail_lock: &Mutex<()>, job: DetailJob) {
+    // Serialize match-details downloads so duplicate match IDs are only fetched once
+    // and we don't burst Riot's strict per-minute match-details rate limit.
+    let _serial = detail_lock.lock().unwrap();
+
+    let already_cached = store.lock().unwrap().matches.contains_key(&job.detail_id);
+    if !already_cached {
+        // If Riot recently rate-limited us and this player already has stats, skip extra passes.
+        let (has_stats, in_backoff) = {
+            let guard = store.lock().unwrap();
+            let has_stats = matches!(
+                guard.stats.get(&(job.puuid.clone(), job.mode)),
+                Some((Stats::Ready(_), _, _))
+            );
+            let in_backoff = guard
+                .detail_backoff
+                .is_some_and(|until| Instant::now() < until);
+            (has_stats, in_backoff)
+        };
+        if in_backoff {
+            if !has_stats && job.is_last {
+                store.lock().unwrap().stats.insert(
+                    (job.puuid, job.mode),
+                    (Stats::Unavailable, Instant::now(), job.match_id),
+                );
+            }
+            return;
+        }
+
+        thread::sleep(MATCH_PACE);
+        let retries = if has_stats { 0 } else { 1 };
+        match retry(retries, || {
+            riot.pd::<Details>(&format!("/match-details/v1/matches/{}", job.detail_id))
+        }) {
+            Ok(details) => {
+                let parsed = parse_details(details);
+                let mut guard = store.lock().unwrap();
+                if guard.matches.len() >= MAX_CACHED_MATCHES {
+                    guard.matches.clear();
+                }
+                guard.matches.insert(job.detail_id.clone(), parsed);
+                guard.unsaved_matches += 1;
+                if guard.unsaved_matches >= 5 {
+                    save_match_cache(&guard.matches);
+                    guard.unsaved_matches = 0;
+                }
+            }
+            Err(Error::NotFound) => {
+                store
+                    .lock()
+                    .unwrap()
+                    .matches
+                    .insert(job.detail_id.clone(), CachedMatch::default());
+            }
+            Err(Error::RateLimited(wait)) => {
+                let mut guard = store.lock().unwrap();
+                guard.detail_backoff =
+                    Some(Instant::now() + wait.max(Duration::from_secs(15)));
+                if !has_stats && job.is_last {
+                    guard.stats.insert(
+                        (job.puuid, job.mode),
+                        (Stats::Unavailable, Instant::now(), job.match_id),
+                    );
+                }
+                return;
+            }
+            Err(_) => {
+                if !has_stats && job.is_last {
+                    store.lock().unwrap().stats.insert(
+                        (job.puuid, job.mode),
+                        (Stats::Unavailable, Instant::now(), job.match_id),
+                    );
+                }
+                return;
+            }
+        }
+    }
+
+    let mut guard = store.lock().unwrap();
+    if let Some(career) = guard.summarize_player(&job.puuid, job.mode) {
+        guard.stats.insert(
+            (job.puuid, job.mode),
+            (Stats::Ready(career), Instant::now(), job.match_id),
+        );
+    } else if job.is_last {
+        guard.stats.insert(
+            (job.puuid, job.mode),
+            (Stats::Empty, Instant::now(), job.match_id),
+        );
+    }
+}
+
+fn retry<T>(max_retries: usize, mut f: impl FnMut() -> Result<T>) -> Result<T> {
+    for attempt in 0..max_retries {
         match f() {
-            Err(Error::RateLimited(wait)) => thread::sleep(wait.min(Duration::from_secs(30))),
+            Err(Error::RateLimited(wait)) => {
+                let backoff = wait
+                    .max(Duration::from_secs(2u64 << attempt))
+                    .min(Duration::from_secs(8));
+                thread::sleep(backoff);
+            }
             other => return other,
         }
     }
@@ -182,42 +598,6 @@ struct History {
 struct HistoryEntry {
     #[serde(rename = "MatchID")]
     match_id: String,
-}
-
-fn history(riot: &Riot, store: &Mutex<Store>, puuid: &str, mode: Mode) -> Result<Vec<Game>> {
-    let list: History = riot.pd(&format!(
-        "/match-history/v1/history/{puuid}?startIndex=0&endIndex={HISTORY_LIMIT}&queue={}",
-        mode.queue()
-    ))?;
-    let mut games = Vec::new();
-    for entry in list.history.iter().take(HISTORY_LIMIT) {
-        let cached = store
-            .lock()
-            .unwrap()
-            .matches
-            .get(&entry.match_id)
-            .map(|m| m.games.get(puuid).copied());
-        let game = match cached {
-            Some(game) => game,
-            None => {
-                let parsed = match riot.pd(&format!("/match-details/v1/matches/{}", entry.match_id)) {
-                    Ok(details) => parse_details(details),
-                    // Removed or unavailable matches are skipped.
-                    Err(Error::NotFound) => CachedMatch::default(),
-                    Err(e) => return Err(e),
-                };
-                let game = parsed.games.get(puuid).copied();
-                let mut store = store.lock().unwrap();
-                if store.matches.len() > 2000 {
-                    store.matches.clear();
-                }
-                store.matches.insert(entry.match_id.clone(), parsed);
-                game
-            }
-        };
-        games.extend(game);
-    }
-    Ok(games)
 }
 
 #[derive(Deserialize)]
@@ -544,7 +924,10 @@ mod tests {
         let failed = (Stats::Unavailable, old, "match-1".into());
         assert!(is_stale(Some(&failed), "match-1"));
 
-        let loading = (Stats::Loading, old, "match-1".into());
-        assert!(!is_stale(Some(&loading), "match-2"));
+        let loading_fresh = (Stats::Loading, Instant::now(), "match-1".into());
+        assert!(!is_stale(Some(&loading_fresh), "match-2"));
+
+        let loading_stuck = (Stats::Loading, old, "match-1".into());
+        assert!(is_stale(Some(&loading_stuck), "match-1"));
     }
 }

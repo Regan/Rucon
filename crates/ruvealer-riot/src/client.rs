@@ -256,7 +256,7 @@ fn read<T: DeserializeOwned>(mut res: ureq::http::Response<ureq::Body>, url: &st
                 .headers()
                 .get("Retry-After")
                 .and_then(|v| v.to_str().ok()?.parse().ok())
-                .unwrap_or(10);
+                .unwrap_or(2);
             Err(Error::RateLimited(Duration::from_secs(wait)))
         }
         _ => Err(Error::Status(

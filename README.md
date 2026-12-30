@@ -6,7 +6,7 @@ Lightweight VALORANT live match tracker built with Rust and GPUI.
 
 - Connects directly to the running Riot Client local API (`%LOCALAPPDATA%\Riot Games\Riot Client\Config\lockfile`) instead of scraping game logs.
 - Detects menus, agent select (`pregame`), and live matches (`core-game`), including map, queue, and live round score from presence data.
-- Displays career statistics (current rank with official VALORANT rank emblems and RR, peak rank, K/D, Win %, ACS, HS %, and games from up to 10 recent matches) for the current game mode.
+- Displays career statistics (current rank with official VALORANT rank emblems and RR, peak rank, K/D, Win %, ACS, HS %, and games from up to 5 recent matches) for the current game mode.
   - During **Agent select**, shows teammates' career stats for the current queue along with agent pick/lock state.
   - During a **Live match**, shows both teams' career stats and the live round score. (Riot's API does not expose live per-player in-match K/D/A, so no empty scoreboard tab is shown.)
 - Groups players queued together in parties (from your active party, live presence, and recent match history) with color-coded Tracker.gg-style brackets.

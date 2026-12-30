@@ -1,7 +1,7 @@
 use crate::Career;
 
 /// Recent matches used per player and queue.
-pub const HISTORY_LIMIT: usize = 10;
+pub const HISTORY_LIMIT: usize = 5;
 
 /// One player's line from a completed match.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -95,7 +95,10 @@ mod tests {
             ..Default::default()
         }));
         let c = summarize(&games).unwrap();
-        assert_eq!((c.games as usize, c.win, c.kd), (HISTORY_LIMIT, 100, 10.0));
+        assert_eq!(
+            (c.games as usize, c.win, c.kd),
+            (HISTORY_LIMIT, 100, HISTORY_LIMIT as f32)
+        );
         assert!(summarize(&[Game::default()]).is_none());
     }
 

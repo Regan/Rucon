@@ -162,12 +162,14 @@ mod tests {
             }
         };
         println!("Connected: region={} shard={}", riot.region, riot.shard);
-        let (wake_tx, _wake_rx) = channel();
+        let (wake_tx, wake_rx) = channel();
         let mut session = Session::new(riot, wake_tx);
+        let start = std::time::Instant::now();
         match session.tick() {
             Ok((game, delay)) => {
                 println!(
-                    "Tick ok: phase={:?} mode={:?} map={:?} score={:?} players={} next_poll={:?}",
+                    "Tick 0 ({:?}): phase={:?} mode={:?} map={:?} score={:?} players={} next_poll={:?}",
+                    start.elapsed(),
                     game.phase,
                     game.mode,
                     game.map,
@@ -175,6 +177,40 @@ mod tests {
                     game.players.len(),
                     delay
                 );
+                while start.elapsed() < Duration::from_secs(10) {
+                    let _ = wake_rx.recv_timeout(Duration::from_secs(2));
+                    if let Ok((g, _)) = session.tick() {
+                        let loading = g
+                            .players
+                            .iter()
+                            .filter(|p| p.stats == ruvealer_core::Stats::Loading)
+                            .count();
+                        let ready = g
+                            .players
+                            .iter()
+                            .filter(|p| matches!(p.stats, ruvealer_core::Stats::Ready(_)))
+                            .count();
+                        let empty = g
+                            .players
+                            .iter()
+                            .filter(|p| p.stats == ruvealer_core::Stats::Empty)
+                            .count();
+                        let unavail = g
+                            .players
+                            .iter()
+                            .filter(|p| p.stats == ruvealer_core::Stats::Unavailable)
+                            .count();
+                        let ranked = g.players.iter().filter(|p| p.rank.is_some()).count();
+                        println!(
+                            "  t={:.1}s: ranked={ranked}/{} ready={ready} empty={empty} unavail={unavail} loading={loading}",
+                            start.elapsed().as_secs_f32(),
+                            g.players.len()
+                        );
+                        if loading == 0 {
+                            break;
+                        }
+                    }
+                }
             }
             Err(e) => println!("Session::tick() -> {e}"),
         }
