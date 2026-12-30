@@ -2,7 +2,7 @@
 use super::{
     PartyCellData, label, party_cell, party_rails, player_link, rank_badge, row, table_row,
 };
-use crate::assets;
+use crate::{assets, ui::theme::colors};
 use gpui::{prelude::*, *};
 use rucon_core::RankTier;
 
@@ -44,6 +44,7 @@ pub(crate) struct Identity<'a> {
     pub(crate) tag: String,
     pub(crate) name_color: u32,
     pub(crate) url: Option<String>,
+    pub(crate) account_level: Option<u32>,
     pub(crate) agent: &'a str,
     pub(crate) agent_text: String,
     pub(crate) agent_color: u32,
@@ -80,6 +81,29 @@ pub(crate) fn identity(columns: Columns, layout: RowLayout, p: Identity<'_>) -> 
             layout.height,
         ));
     }
+    let name = player_link(
+        columns.name_id,
+        layout.click_id,
+        PLAYER_WIDTH,
+        p.name,
+        p.tag,
+        p.name_color,
+        p.url,
+    );
+    let player = match p.account_level {
+        Some(level) => div()
+            .flex()
+            .flex_col()
+            .w(px(PLAYER_WIDTH))
+            .child(name)
+            .child(
+                label(format!("Level {level}"), 11., colors::TEXT_SECONDARY)
+                    .line_height(px(14.))
+                    .mt(px(-3.))
+                    .ml(px(6.)),
+            ),
+        None => name,
+    };
     line.child(
         row()
             .w(px(52.))
@@ -90,15 +114,7 @@ pub(crate) fn identity(columns: Columns, layout: RowLayout, p: Identity<'_>) -> 
                 p.local || (!layout.ffa && p.teammate),
             )),
     )
-    .child(player_link(
-        columns.name_id,
-        layout.click_id,
-        PLAYER_WIDTH,
-        p.name,
-        p.tag,
-        p.name_color,
-        p.url,
-    ))
+    .child(player)
     .child(
         label(p.agent_text, 13., p.agent_color)
             .w(px(columns.agent))

@@ -69,7 +69,7 @@ impl Render for TrackerWindow {
                 if tracker.game().phase == Phase::Waiting {
                     views::waiting::render(tracker)
                 } else {
-                    views::roster::render(tracker, cx)
+                    views::roster::render(tracker)
                 }
             }
             Tab::History => views::history::render(tracker, cx),

@@ -7,7 +7,7 @@ mod tests;
 pub use overlay::{OverlayEffect, OverlayState};
 
 use crate::{
-    domain::{HistoryState, Match, Phase},
+    domain::{HistoryState, Match},
     ports::{Connection, DisplayMode, Update},
 };
 
@@ -24,14 +24,12 @@ pub enum Action {
     SetTab(Tab),
     OpenMatch(String),
     CloseMatch,
-    ToggleReveal,
 }
 
 #[derive(Default)]
 pub struct Tracker {
     current: Update,
     roster_revision: u64,
-    revealed: bool,
     tab: Tab,
     selected_match: Option<String>,
 }
@@ -63,11 +61,6 @@ impl Tracker {
     }
 
     #[must_use]
-    pub const fn revealed(&self) -> bool {
-        self.revealed
-    }
-
-    #[must_use]
     pub const fn tab(&self) -> Tab {
         self.tab
     }
@@ -91,10 +84,6 @@ impl Tracker {
                 self.selected_match = Some(match_id);
             }
             Action::CloseMatch => self.selected_match = None,
-            Action::ToggleReveal => {
-                self.revealed = !self.revealed;
-                self.roster_revision = self.roster_revision.wrapping_add(1);
-            }
         }
     }
 
@@ -105,13 +94,6 @@ impl Tracker {
         }
         if self.current.game != next.game {
             self.roster_revision = self.roster_revision.wrapping_add(1);
-        }
-        let previous = self.current.game.phase;
-        if previous != next.game.phase {
-            let keep_reveal = previous == Phase::Select && next.game.phase == Phase::Live;
-            if !keep_reveal {
-                self.revealed = false;
-            }
         }
         self.current = next;
         true

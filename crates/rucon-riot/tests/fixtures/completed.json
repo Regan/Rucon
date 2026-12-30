@@ -1,8 +1,8 @@
 {
   "matchInfo": { "matchId": "m-1", "queueID": "swiftplay", "mapId": "/Game/Maps/Ascent/Ascent" },
   "players": [
-    { "subject": "player-a", "teamId": "Blue", "stats": { "score": 1500, "roundsPlayed": 6, "kills": 8, "deaths": 4 } },
-    { "subject": "player-b", "teamId": "Red", "stats": { "score": 600, "roundsPlayed": 6, "kills": 4, "deaths": 8 } }
+    { "subject": "player-a", "teamId": "Blue", "accountLevel": 357, "stats": { "score": 1500, "roundsPlayed": 6, "kills": 8, "deaths": 4 } },
+    { "subject": "player-b", "teamId": "Red", "accountLevel": 75, "hideAccountLevel": true, "stats": { "score": 600, "roundsPlayed": 6, "kills": 4, "deaths": 8 } }
   ],
   "teams": [
     { "teamId": "Blue", "won": true, "roundsWon": 5 },

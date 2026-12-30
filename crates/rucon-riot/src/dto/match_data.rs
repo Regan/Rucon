@@ -84,6 +84,9 @@ pub(crate) struct MatchInfo {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MatchDetailPlayer {
     pub(crate) subject: String,
+    pub(crate) account_level: Option<u32>,
+    #[serde(default)]
+    pub(crate) hide_account_level: bool,
     #[serde(default)]
     pub(crate) game_name: String,
     #[serde(default)]

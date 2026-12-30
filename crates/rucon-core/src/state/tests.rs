@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::Mode;
+use crate::domain::{Mode, Phase};
 
 fn update(phase: Phase) -> Update {
     Update {
@@ -22,27 +22,25 @@ fn identical_updates_do_not_redraw() {
 }
 
 #[test]
-fn leaving_live_clears_the_roster_and_reveal_state() {
+fn leaving_live_clears_the_roster() {
     let mut tracker = Tracker::default();
     let mut next = update(Phase::Live);
     next.game.players.push(crate::Player::default());
     tracker.receive(next);
-    tracker.dispatch(Action::ToggleReveal);
     tracker.receive(update(Phase::Waiting));
-    assert!(!tracker.revealed());
     assert!(tracker.game().players.is_empty());
 }
 
 #[test]
-fn reveal_survives_select_to_live_and_resets_in_menus() {
+fn level_changes_invalidate_the_overlay() {
     let mut tracker = Tracker::default();
-    tracker.receive(update(Phase::Select));
-    tracker.dispatch(Action::ToggleReveal);
-    assert!(tracker.revealed());
-    tracker.receive(update(Phase::Live));
-    assert!(tracker.revealed());
-    tracker.receive(update(Phase::Waiting));
-    assert!(!tracker.revealed());
+    let mut next = update(Phase::Select);
+    next.game.players.push(crate::Player::default());
+    tracker.receive(next.clone());
+    let before = tracker.roster_revision();
+    next.game.players[0].account_level = Some(127);
+    assert!(tracker.receive(next));
+    assert_ne!(tracker.roster_revision(), before);
 }
 
 #[test]
@@ -93,6 +91,4 @@ fn history_updates_do_not_invalidate_overlay() {
     next.history = HistoryState::Loading(vec![]).into();
     assert!(tracker.receive(next));
     assert_eq!(tracker.roster_revision(), before);
-    tracker.dispatch(Action::ToggleReveal);
-    assert_ne!(tracker.roster_revision(), before);
 }

@@ -36,7 +36,7 @@ Cargo takes the package and binary names from the app manifest. Run `cargo run -
 | Source | What Rucon uses it for |
 |---|---|
 | Local Riot Client | [Session access](../crates/rucon-riot/src/transport/client.rs), presence information and change notifications. |
-| VALORANT services | Pregame and live rosters, parties, player names, ranks, seasons, match lists and match details. |
+| VALORANT services | Pregame and live rosters, parties, player names, account levels, ranks, seasons, match lists and match details. |
 | VALORANT-API | The [catalog](../crates/rucon-riot/src/storage/catalog.rs) fetches agent names, map names and version metadata. The desktop build embeds the agent portraits and rank icons. |
 | Local VALORANT settings | The display mode watcher reads the game configuration to decide whether to enable the overlay. |
 
@@ -70,6 +70,14 @@ sequenceDiagram
 ```
 
 The session reuses a live roster until the map or queue changes, or the score resets to 0–0 after at least one round. Without presence data it can reuse a live roster for up to 15 seconds. Returning to the menus clears the pregame ID and live roster cache.
+
+### Player names and account levels
+
+The session queues career work for the full roster and requests names only for visible players. Hidden live rows omit the Riot ID even if the shared directory already contains it. The desktop and overlay render the same placeholder without a profile link.
+
+The [agent select and live match payloads](../crates/rucon-riot/src/dto/live.rs) carry `PlayerIdentity.AccountLevel` and `HideAccountLevel`. The roster builder passes an optional level to `Player` without making another request. The [scoreboard builder](../crates/rucon-riot/src/services/history/scoreboard.rs) reads `accountLevel` from the completed match instead. Historical values never fill gaps in the live roster.
+
+Both paths use [`visible_account_level`](../crates/rucon-riot/src/dto/mod.rs) to discard missing, zero or explicitly hidden values. The shared [player row](../crates/rucon-app/src/ui/components/player_table.rs) places the level below the name when present and centers the name otherwise. Name visibility and account level visibility are independent.
 
 ### Background work
 
@@ -151,11 +159,13 @@ The connected session checks for display mode changes on a 400 ms schedule using
 |---|---|---|
 | `catalog.json` | Agent names, map names and client version metadata | Reused on startup and refreshed in the background. |
 | `matches.json` | Per-player combat summaries and party identifiers shared by career workers | Up to 500 matches on disk. The service saves after five new entries and flushes pending changes on drop. |
-| `history.json` | Personal post-game scoreboards, including resolved player names and ranks | Up to 30 entries on disk, newest first. A history refresh requests up to 12 recent matches. |
+| `history.json` | Personal post-game scoreboards, including resolved player names, optional account levels and ranks | Up to 30 entries on disk, newest first. A history refresh requests up to 12 recent matches. |
 
 The in-memory match cache evicts the least recently used record when full. A pair index counts shared parties across retained matches. Removing a match decrements its counts. Grouping honors conflicting live party IDs even when historical links include a third player. Names, ranks and career records each have a 1,000-entry budget. Personal history checks the local player ID before reusing cached scoreboards.
 
 Career workers share immutable summaries with the disk writer. [The storage helper](../crates/rucon-riot/src/storage/mod.rs) reads legacy JSON, writes schema version 1 and caps each file at 16 MiB. It writes a unique sibling file before replacing the destination. If a write fails, the old file remains intact.
+
+The [scoreboard cache](../crates/rucon-riot/src/storage/history_cache.rs) omits unavailable levels and reads missing fields as `None`. Scoreboards saved before 0.4.1 remain readable without a migration or a network refresh.
 
 Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log timestamps and event names in the same directory. The logger truncates `diagnostics.log` on the next entry after it reaches 256 KiB.
 
@@ -172,7 +182,7 @@ Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log time
 | [`domain/match_state.rs`](../crates/rucon-core/src/domain/match_state.rs) | `Phase`, `Mode` (including FFA & career queue mapping), `Stats`, `Player`, and `Match`. |
 | [`domain/history.rs`](../crates/rucon-core/src/domain/history.rs) | `Outcome`, `ScoreboardPlayer`, `HistoryEntry` (`tracker_url`), and `HistoryState`. |
 | [`ports/mod.rs`](../crates/rucon-core/src/ports/mod.rs) | `MatchEvents` (blocking snapshot stream) & `MatchCommands` (non-blocking requests), `Connection`, `DisplayMode`, and `Update`. |
-| [`state/mod.rs`](../crates/rucon-core/src/state/mod.rs) | `Tracker` state transitions (`Action::SetTab`, `OpenMatch`, `CloseMatch`, `ToggleReveal`) with snapshot diffing. |
+| [`state/mod.rs`](../crates/rucon-core/src/state/mod.rs) | `Tracker` state transitions (`Action::SetTab`, `OpenMatch`, `CloseMatch`) with snapshot diffing. |
 | [`state/overlay.rs`](../crates/rucon-core/src/state/overlay.rs) | Pure `OverlayState` auto-show, Windowed Fullscreen gating, and manual toggle state machine (`OverlayEffect`). |
 
 ### rucon-riot

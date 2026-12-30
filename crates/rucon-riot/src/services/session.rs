@@ -305,15 +305,18 @@ impl LiveSession {
         };
         self.roster = roster.unwrap_or_default();
         if self.roster.phase != Phase::Waiting {
-            let puuids: Vec<String> = self
+            self.careers.prime(
+                self.roster.players.iter().map(|p| p.puuid.as_str()),
+                self.roster.mode,
+                &self.roster.match_id,
+            );
+            let visible_players: Vec<String> = self
                 .roster
                 .players
                 .iter()
+                .filter(|p| !self.is_hidden(p))
                 .map(|p| p.puuid.clone())
                 .collect();
-            // Launch Stage 1 Ranks & Stage 2 History workers immediately while party + names resolve.
-            self.careers
-                .prime(&puuids, self.roster.mode, &self.roster.match_id);
 
             let party_to_fetch = presence
                 .as_ref()
@@ -334,7 +337,7 @@ impl LiveSession {
                             })
                     })
                 });
-                s.spawn(|| names.resolve_missing(client, &puuids));
+                s.spawn(|| names.resolve_missing(client, &visible_players));
                 party_handle.and_then(|h| h.join().ok().flatten())
             });
             if let Some(updated_party) = fetched_party {
@@ -380,7 +383,7 @@ impl LiveSession {
                     catalog.agent(&p.character_id)
                 },
                 locked: p.character_selection_state.eq_ignore_ascii_case("locked"),
-                incognito: p.player_identity.unwrap_or_default().incognito,
+                identity: p.player_identity.unwrap_or_default(),
                 tier: u8::try_from(p.competitive_tier)
                     .ok()
                     .and_then(RankTier::from_tier),
@@ -466,7 +469,7 @@ impl LiveSession {
                 // FFA modes (Deathmatch) place everyone into one unified lobby.
                 teammate: mode.is_ffa() || p.team_id == my_team,
                 locked: true,
-                incognito: p.player_identity.unwrap_or_default().incognito,
+                identity: p.player_identity.unwrap_or_default(),
                 tier: None,
                 puuid: p.subject,
             })

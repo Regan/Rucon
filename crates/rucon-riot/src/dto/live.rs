@@ -2,10 +2,18 @@
 
 use serde::Deserialize;
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(rename_all = "PascalCase", default)]
 pub(crate) struct PlayerIdentity {
     pub(crate) incognito: bool,
+    account_level: Option<u32>,
+    hide_account_level: bool,
+}
+
+impl PlayerIdentity {
+    pub(crate) fn visible_level(&self) -> Option<u32> {
+        super::visible_account_level(self.account_level, self.hide_account_level)
+    }
 }
 
 #[derive(Deserialize)]
@@ -86,4 +94,44 @@ pub(crate) struct Party {
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct PartyMember {
     pub(crate) subject: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CoreGameMatch, PlayerIdentity, PregameMatch};
+
+    #[test]
+    fn reads_account_levels_in_agent_select_and_live_matches() {
+        let select: PregameMatch = serde_json::from_str(
+            r#"{"AllyTeam":{"Players":[
+            {"Subject":"ally","PlayerIdentity":{"AccountLevel":1234,"HideAccountLevel":false}}
+        ]}}"#,
+        )
+        .unwrap();
+        let ally = select.ally_team.unwrap().players.pop().unwrap();
+        assert_eq!(ally.player_identity.unwrap().visible_level(), Some(1234));
+
+        let live: CoreGameMatch = serde_json::from_str(
+            r#"{"Players":[
+            {"Subject":"opponent","PlayerIdentity":{"AccountLevel":92}},
+            {"Subject":"hidden","PlayerIdentity":{"AccountLevel":31,"HideAccountLevel":true}},
+            {"Subject":"unknown"}
+        ]}"#,
+        )
+        .unwrap();
+        let levels: Vec<_> = live
+            .players
+            .into_iter()
+            .map(|player| player.player_identity.unwrap_or_default().visible_level())
+            .collect();
+        assert_eq!(levels, [Some(92), None, None]);
+    }
+
+    #[test]
+    fn skips_zero_missing_and_null_account_levels() {
+        for input in [r#"{"AccountLevel":0}"#, "{}", r#"{"AccountLevel":null}"#] {
+            let player: PlayerIdentity = serde_json::from_str(input).unwrap();
+            assert_eq!(player.visible_level(), None);
+        }
+    }
 }

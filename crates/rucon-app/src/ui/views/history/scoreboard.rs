@@ -159,6 +159,7 @@ fn scoreboard_row(
             tag: tag_text,
             name_color,
             url: p.tracker_url(),
+            account_level: p.account_level,
             agent: &p.agent,
             agent_text: if p.agent.is_empty() {
                 "—".into()

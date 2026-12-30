@@ -12,6 +12,8 @@ struct DiskPlayer {
     id: String,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account_level: Option<u32>,
     agent: String,
     local: bool,
     ally: bool,
@@ -35,6 +37,7 @@ impl From<&ScoreboardPlayer> for DiskPlayer {
         Self {
             id: p.puuid.clone(),
             name: p.riot_id.as_ref().map(ToString::to_string),
+            account_level: p.account_level,
             agent: p.agent.clone(),
             local: p.local,
             ally: p.teammate,
@@ -56,6 +59,7 @@ impl From<DiskPlayer> for ScoreboardPlayer {
         Self {
             puuid: p.id,
             riot_id: p.name.as_deref().and_then(RiotId::parse),
+            account_level: p.account_level,
             agent: p.agent,
             local: p.local,
             teammate: p.ally,
@@ -219,6 +223,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn older_scoreboards_load_without_an_account_level() {
+        let stored: DiskPlayer = serde_json::from_str(
+            r#"{
+            "id":"player","agent":"Jett","local":true,"ally":true,
+            "k":21,"d":12,"a":4,"acs":265,"adr":170
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(ScoreboardPlayer::from(stored).account_level, None);
+    }
+
+    #[test]
     fn round_trips_match_history_entries_and_enforces_recency_cap() {
         let path = std::env::temp_dir().join(format!(
             "rucon_history_cache_test_{}.json",
@@ -242,6 +258,7 @@ mod tests {
             players: vec![ScoreboardPlayer {
                 puuid: "me".into(),
                 riot_id: RiotId::parse("Ace#001"),
+                account_level: Some(357),
                 agent: "Jett".into(),
                 local: true,
                 teammate: true,

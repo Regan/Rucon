@@ -45,6 +45,8 @@ fn career_and_scoreboard_share_one_response_and_agree_on_totals() {
     .unwrap();
     assert_eq!(provider.0.load(Ordering::Relaxed), 1);
     assert_eq!((entry.mode, entry.outcome), (Mode::Swiftplay, Outcome::Win));
+    assert_eq!(entry.team(true).next().unwrap().account_level, Some(357));
+    assert_eq!(entry.team(false).next().unwrap().account_level, None);
     assert_eq!((entry.local_acs, entry.local_hs), (stats.acs, stats.hs));
     assert_eq!(
         (stats.kd, stats.win, stats.acs, stats.hs),

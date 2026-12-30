@@ -126,6 +126,8 @@ pub enum Stats {
 pub struct Player {
     pub puuid: String,
     pub riot_id: Option<RiotId>,
+    /// Account progression level, independent of competitive rank and RR.
+    pub account_level: Option<u32>,
     pub agent: String,
     pub local: bool,
     pub teammate: bool,
@@ -140,18 +142,18 @@ pub struct Player {
 }
 
 impl Player {
-    /// Returns the player's Riot ID if visible (or explicitly revealed).
+    /// Exclude hidden names from both display text and outbound profile links.
     #[must_use]
-    pub fn visible_riot_id(&self, revealed: bool) -> Option<&RiotId> {
-        if self.hidden && !revealed {
+    pub fn visible_riot_id(&self) -> Option<&RiotId> {
+        if self.hidden {
             return None;
         }
         self.riot_id.as_ref()
     }
 
     #[must_use]
-    pub fn tracker_url(&self, revealed: bool) -> Option<String> {
-        self.visible_riot_id(revealed).map(RiotId::tracker_url)
+    pub fn tracker_url(&self) -> Option<String> {
+        self.visible_riot_id().map(RiotId::tracker_url)
     }
 }
 
@@ -168,12 +170,6 @@ pub struct Match {
 impl Match {
     pub fn team(&self, teammate: bool) -> impl Iterator<Item = &Player> + Clone {
         self.players.iter().filter(move |p| p.teammate == teammate)
-    }
-
-    /// True if any hidden player has a resolved Riot ID that can be revealed.
-    #[must_use]
-    pub fn has_revealable_hidden(&self) -> bool {
-        self.players.iter().any(|p| p.hidden && p.riot_id.is_some())
     }
 }
 
@@ -195,15 +191,16 @@ mod tests {
     }
 
     #[test]
-    fn hidden_players_respect_reveal_flag() {
-        let p = Player {
+    fn hidden_players_have_no_visible_id_or_profile_link() {
+        let mut p = Player {
             riot_id: RiotId::parse("Ace#001"),
             hidden: true,
             ..Default::default()
         };
-        assert!(p.visible_riot_id(false).is_none());
-        assert!(p.tracker_url(false).is_none());
-        assert_eq!(p.visible_riot_id(true).unwrap().name(), "Ace");
-        assert!(p.tracker_url(true).is_some());
+        assert!(p.visible_riot_id().is_none());
+        assert!(p.tracker_url().is_none());
+        p.hidden = false;
+        assert_eq!(p.visible_riot_id().unwrap().name(), "Ace");
+        assert!(p.tracker_url().is_some());
     }
 }

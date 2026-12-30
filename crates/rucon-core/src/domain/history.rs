@@ -13,6 +13,8 @@ pub enum Outcome {
 pub struct ScoreboardPlayer {
     pub puuid: String,
     pub riot_id: Option<RiotId>,
+    /// Level recorded in this match, if available.
+    pub account_level: Option<u32>,
     pub agent: String,
     pub local: bool,
     pub teammate: bool,

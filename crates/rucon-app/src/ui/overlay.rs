@@ -13,7 +13,7 @@ use crate::{
     },
 };
 use gpui::{prelude::*, *};
-use rucon_core::{Action, Phase};
+use rucon_core::Phase;
 
 pub(crate) struct OverlayWindow {
     store: Entity<AppStore>,
@@ -73,39 +73,21 @@ impl Render for OverlayWindow {
             None => "Overlay".into(),
         };
 
-        let mut controls = row()
-            .gap(px(8.))
-            .child(label(hint_text, 11., colors::TEXT_MUTED));
-
-        if phase != Phase::Waiting && data.has_revealable_hidden() {
-            let revealed = tracker.revealed();
-            let reveal_store = self.store.clone();
-            controls = controls.child(
-                button(
-                    "overlay-reveal",
-                    if revealed { "Revealed" } else { "Reveal" },
-                    revealed,
-                )
-                .h(px(26.))
-                .px(px(10.))
-                .on_click(move |_, _, cx| {
-                    reveal_store.update(cx, |s, cx| s.dispatch(Action::ToggleReveal, cx));
-                }),
-            );
-        }
-
         let dismiss_store = self.store.clone();
-        controls = controls.child(
-            button("overlay-close", "✕", false)
-                .h(px(26.))
-                .px(px(9.))
-                .on_click(move |_, window, cx| {
-                    // GPUI already borrowed this window to dispatch the click.
-                    // Looking it up again through its handle would fail.
-                    window.remove_window();
-                    dismiss_store.update(cx, AppStore::on_overlay_closed);
-                }),
-        );
+        let controls = row()
+            .gap(px(8.))
+            .child(label(hint_text, 11., colors::TEXT_MUTED))
+            .child(
+                button("overlay-close", "✕", false)
+                    .h(px(26.))
+                    .px(px(9.))
+                    .on_click(move |_, window, cx| {
+                        // GPUI already borrowed this window to dispatch the click.
+                        // Looking it up again through its handle would fail.
+                        window.remove_window();
+                        dismiss_store.update(cx, AppStore::on_overlay_closed);
+                    }),
+            );
 
         let top_bar = row()
             .h(px(layout::OVERLAY_HEADER_HEIGHT))

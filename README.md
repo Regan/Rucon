@@ -11,7 +11,7 @@
 
 **[Download Rucon for Windows x64](https://github.com/Regan/Rucon/releases/latest/download/Rucon-windows-x64.zip)** · [All releases](https://github.com/Regan/Rucon/releases)
 
-**See your teammates’ ranks and recent stats in VALORANT agent select, then compare both teams when the match loads.**<br />
+**See your teammates’ account levels, ranks and recent stats in VALORANT agent select, then compare both teams when the match loads.**<br />
 Rucon tracks your lobby automatically and shows the same roster in the desktop app and in-game overlay. It runs on Windows without Overwolf.
 
 [Quick start](#quick-start) · [Screenshots](#screenshots) · [Stats](#reading-the-roster) · [Match history](#match-history) · [Overlay](#overlay) · [Architecture](#architecture) · [Development](#development) · [Troubleshooting](#troubleshooting)
@@ -34,7 +34,7 @@ You need a **Windows x64 PC** with VALORANT installed. The download contains a r
 | VALORANT phase | What appears in Rucon |
 |---|---|
 | In menus | “Waiting for the next match” until agent select begins. |
-| Agent select | Your team’s agent picks, lock count, available Riot IDs, ranks and recent stats. |
+| Agent select | Your team’s agent picks, lock count, available Riot IDs, account levels, ranks and recent stats. |
 | Live match | Both teams, agent portraits and the current score when available. Deathmatch uses one lobby table. |
 
 To see the roster over the game, set VALORANT to **Windowed Fullscreen**. Look at the **Overlay** button for your shortcut. Rucon tries **Alt+R** first. The [screenshots](#screenshots) show **Alt+T** because Alt+R was already in use.
@@ -47,17 +47,19 @@ These screenshots show Rucon’s desktop and overlay windows with fictional play
 
 ### VALORANT live match
 
-![Rucon Live tab with two five-player teams, agent portraits, party brackets and a sample 8–6 score](docs/images/live-match.png)
+![Live VALORANT roster with account levels below player names, agent portraits, ranks and an 8–6 score](docs/images/live-match.png)
 
 Colored brackets mark likely parties based on current party information and past matches. Hover over a bracket or column heading for details.
 
 <details>
   <summary><b>VALORANT agent select</b></summary>
-  <p>Rucon shows teammate picks, a lock counter, ranks and recent results. Opponents appear after the match loads.</p>
+  <p>Rucon shows teammate picks, a lock counter, account levels, ranks and recent results. Opponents appear after the match loads.</p>
   <img src="docs/images/agent-select.png" alt="VALORANT agent select on Ascent with five sample teammates and three locked picks" width="100%" />
 </details>
 
 ## Reading the roster
+
+**Account level** appears below the player’s name in the desktop app and overlay. In the screenshot, Northstar is **Level 214** and has a Competitive rank of **Diamond 2**. Level tracks overall account progression. Rank and RR describe Competitive standing.
 
 Rucon calculates each player’s stats locally from **up to five recent VALORANT matches** in the current queue. In Swiftplay, for example, the roster shows each player’s recent Swiftplay results alongside their Competitive rank. Deathmatch, custom games and unknown queues fall back to Competitive. Team Deathmatch uses its own queue.
 
@@ -75,6 +77,13 @@ Rucon calculates each player’s stats locally from **up to five recent VALORANT
 
 Open **Match History** and select a VALORANT match to see its scoreboard, including kills, deaths, assists and average damage per round. **Refresh** checks up to 12 of your most recent matches across queues. Rucon keeps up to 30 scoreboards [on disk](docs/architecture.md#local-storage).
 
+The scoreboard shows the account level recorded for that match when available. It can differ from the player’s current level.
+
+<details>
+  <summary><b>Match History scoreboard</b></summary>
+  <img src="docs/images/scoreboard.png" alt="Completed Ascent match showing account levels and post-game stats for both teams" width="100%" />
+</details>
+
 Rucon uses your local Riot Client session to detect the match and retrieves rosters, ranks and match records from [VALORANT services](docs/architecture.md#data-sources). Tracker.gg is optional. It opens in your browser when you click a player or match link.
 
 ## Overlay
@@ -89,7 +98,7 @@ In VALORANT, open **Settings → Video → General** and set **Display Mode** to
 
 Rucon draws the overlay in a separate, always-on-top Windows window. Detecting **Fullscreen** or **Windowed** closes the overlay and releases the shortcut. Returning to **Windowed Fullscreen** enables both controls again.
 
-![Rucon overlay with both teams, the active shortcut and the close button at the top right](docs/images/overlay.png)
+![Rucon overlay showing both teams, account levels below player names and the active shortcut at the top right](docs/images/overlay.png)
 
 ## Architecture
 
@@ -166,7 +175,11 @@ A saved run configuration can retain an old package name after a rename. The [ap
 
 **Why does a row show “Hidden player”?**
 
-Rucon hides flagged names by default. **Reveal** can display a Riot ID already available in the roster. A hidden row without a resolved ID stays hidden.
+When a player’s name is hidden, the live roster and overlay show “Hidden player” and omit the profile link. Their available stats can still appear.
+
+**Why is a player’s level missing?**
+
+Rucon leaves the level off when VALORANT marks it hidden or supplies no positive value. Scoreboards cached before version 0.4.1 still open, but they have no saved levels.
 
 **Why does a player have a rank but no stats?**
 

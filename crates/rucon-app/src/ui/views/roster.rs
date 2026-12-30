@@ -1,16 +1,15 @@
 //! Live match and Agent Select roster view, supporting both team and FFA (Deathmatch) modes.
 
 use crate::ui::{
-    TrackerWindow,
     components::{
-        PartyCellData, bold, button, format_hs, glossary_label, label,
+        PartyCellData, bold, format_hs, glossary_label, label,
         player_table::{self, Identity, LIVE, RowLayout},
         rank_badge, row, stat_cell, table_header_bar,
     },
     theme::{colors, layout},
 };
 use gpui::{prelude::*, *};
-use rucon_core::{Action, HISTORY_LIMIT, Match, Mode, Phase, Player, Stats, Tracker};
+use rucon_core::{HISTORY_LIMIT, Match, Mode, Phase, Player, Stats, Tracker};
 
 const PEAK_WIDTH: f32 = 136.;
 
@@ -18,7 +17,6 @@ const PEAK_WIDTH: f32 = 136.;
 struct RosterContext {
     phase: Phase,
     career_mode: Mode,
-    revealed: bool,
     ffa: bool,
 }
 
@@ -71,7 +69,6 @@ pub(in crate::ui) fn render_tables(tracker: &Tracker) -> Div {
     let ctx = RosterContext {
         phase: data.phase,
         career_mode: data.mode.career_mode(),
-        revealed: tracker.revealed(),
         ffa: data.mode.is_ffa(),
     };
 
@@ -110,24 +107,10 @@ pub(in crate::ui) fn render_tables(tracker: &Tracker) -> Div {
     container
 }
 
-pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> Div {
-    let data = tracker.game();
-    let revealed = tracker.revealed();
-
-    let mut bar = row()
+pub(in crate::ui) fn render(tracker: &Tracker) -> Div {
+    let bar = row()
         .h(px(layout::HEADING_HEIGHT))
-        .justify_between()
-        .child(title_group(data));
-    if data.has_revealable_hidden() {
-        bar = bar.child(
-            button(
-                "reveal",
-                if revealed { "Revealed" } else { "Reveal" },
-                revealed,
-            )
-            .on_click(cx.listener(|window, _, _, cx| window.dispatch(Action::ToggleReveal, cx))),
-        );
-    }
+        .child(title_group(tracker.game()));
 
     div()
         .px(px(24.))
@@ -237,13 +220,11 @@ fn player_row(
     ctx: RosterContext,
     party: PartyCellData,
 ) -> Div {
-    let (name, tag) = display_name(p, ctx.revealed);
-    let name_color = if (p.hidden && !ctx.revealed) || p.riot_id.is_none() {
+    let (name, tag) = display_name(p);
+    let name_color = if p.visible_riot_id().is_none() {
         colors::TEXT_SECONDARY
     } else if p.local {
         colors::ACCENT_MINT
-    } else if p.hidden {
-        colors::ACCENT_GOLD
     } else {
         colors::TEXT_PRIMARY
     };
@@ -274,7 +255,8 @@ fn player_row(
             name,
             tag,
             name_color,
-            url: p.tracker_url(ctx.revealed),
+            url: p.tracker_url(),
+            account_level: p.account_level,
             agent: &p.agent,
             agent_text,
             agent_color,
@@ -312,11 +294,11 @@ fn player_row(
     )
 }
 
-fn display_name(p: &Player, revealed: bool) -> (String, String) {
-    if p.hidden && (!revealed || p.riot_id.is_none()) {
+fn display_name(p: &Player) -> (String, String) {
+    if p.hidden {
         return ("Hidden player".into(), String::new());
     }
-    match p.visible_riot_id(revealed) {
+    match p.visible_riot_id() {
         Some(id) => (id.name().to_owned(), format!("#{}", id.tag())),
         None if p.local => ("You".into(), String::new()),
         None => ("Loading …".into(), String::new()),
@@ -329,21 +311,20 @@ mod tests {
     use rucon_core::{Player, RiotId};
 
     #[test]
-    fn names_split_tags_and_reveal_hidden_players_on_demand() {
+    fn names_split_tags_and_never_show_hidden_ids() {
         let mut player = Player {
             riot_id: RiotId::parse("Ace#123"),
             ..Default::default()
         };
-        assert_eq!(display_name(&player, false), ("Ace".into(), "#123".into()));
+        assert_eq!(display_name(&player), ("Ace".into(), "#123".into()));
         player.hidden = true;
         assert_eq!(
-            display_name(&player, false),
+            display_name(&player),
             ("Hidden player".into(), String::new())
         );
-        assert_eq!(display_name(&player, true), ("Ace".into(), "#123".into()));
         player.riot_id = None;
         assert_eq!(
-            display_name(&player, true),
+            display_name(&player),
             ("Hidden player".into(), String::new())
         );
     }

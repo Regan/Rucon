@@ -226,7 +226,12 @@ impl CareerService {
 
     /// Immediately queues rank & career fetches for every player in the lobby
     /// so workers start concurrently with party and name resolution.
-    pub(crate) fn prime(&self, puuids: &[String], mode: Mode, match_id: &str) {
+    pub(crate) fn prime<'a>(
+        &self,
+        puuids: impl IntoIterator<Item = &'a str>,
+        mode: Mode,
+        match_id: &str,
+    ) {
         for puuid in puuids {
             let _ = self.get(puuid, mode, match_id);
         }

@@ -1,5 +1,6 @@
 //! Translate a session's raw roster and current directory state into display rows.
 use super::LiveSession;
+use crate::dto::live::PlayerIdentity;
 use rucon_core::{Match, Mode, Phase, Player, RankTier, assign_parties};
 use std::{collections::HashSet, sync::OnceLock};
 
@@ -15,7 +16,7 @@ pub(super) struct RawPlayer {
     pub(super) agent: String,
     pub(super) teammate: bool,
     pub(super) locked: bool,
-    pub(super) incognito: bool,
+    pub(super) identity: PlayerIdentity,
     pub(super) tier: Option<RankTier>,
 }
 
@@ -30,8 +31,10 @@ pub(super) struct Roster {
 }
 
 impl LiveSession {
-    fn is_hidden(&self, p: &RawPlayer) -> bool {
-        p.incognito && p.puuid != self.client.puuid && !self.party.members.contains(&p.puuid)
+    pub(super) fn is_hidden(&self, p: &RawPlayer) -> bool {
+        p.identity.incognito
+            && p.puuid != self.client.puuid
+            && !self.party.members.contains(&p.puuid)
     }
 
     pub(super) fn build_match(&self) -> Match {
@@ -94,7 +97,12 @@ impl LiveSession {
             let (stats, ranks) = self.careers.get(&p.puuid, r.mode, &r.match_id);
             out.push(Player {
                 puuid: p.puuid.clone(),
-                riot_id: self.names.get(&p.puuid),
+                riot_id: if hidden {
+                    None
+                } else {
+                    self.names.get(&p.puuid)
+                },
+                account_level: p.identity.visible_level(),
                 agent: p.agent.clone(),
                 local,
                 teammate: p.teammate,

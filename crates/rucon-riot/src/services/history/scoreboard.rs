@@ -76,6 +76,10 @@ pub(super) fn build_entry(
             Some(ScoreboardPlayer {
                 puuid: p.subject.clone(),
                 riot_id: RiotId::new(&p.game_name, &p.tag_line),
+                account_level: crate::dto::visible_account_level(
+                    p.account_level,
+                    p.hide_account_level,
+                ),
                 agent: catalog.agent(&p.character_id),
                 local: p.subject == local_puuid,
                 teammate: ally,
