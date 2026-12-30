@@ -1,5 +1,5 @@
 [package]
-name = "ruvealer-app"
+name = "ruvealer"
 version.workspace = true
 edition.workspace = true
 publish = false
