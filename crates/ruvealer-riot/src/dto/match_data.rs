@@ -1,6 +1,40 @@
 //! Shared wire DTOs for `pd` match history, match details, and name resolution.
 
 use serde::Deserialize;
+use std::collections::HashMap;
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CombatTotals {
+    pub(crate) damage: u64,
+    pub(crate) headshots: u64,
+    pub(crate) bodyshots: u64,
+    pub(crate) legshots: u64,
+}
+
+impl CombatTotals {
+    pub(crate) const fn hits(self) -> u64 {
+        self.headshots + self.bodyshots + self.legshots
+    }
+}
+
+impl MatchDetailsResponse {
+    /// Aggregates per-player damage and shot-hitbox totals across all rounds.
+    pub(crate) fn combat_totals(&self) -> HashMap<&str, CombatTotals> {
+        let mut totals: HashMap<&str, CombatTotals> = HashMap::new();
+        for round in self.round_results.iter().flatten() {
+            for ps in round.player_stats.iter().flatten() {
+                let entry = totals.entry(ps.subject.as_str()).or_default();
+                for dmg in ps.damage.iter().flatten() {
+                    entry.damage += u64::from(dmg.damage);
+                    entry.headshots += u64::from(dmg.headshots);
+                    entry.bodyshots += u64::from(dmg.bodyshots);
+                    entry.legshots += u64::from(dmg.legshots);
+                }
+            }
+        }
+        totals
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]

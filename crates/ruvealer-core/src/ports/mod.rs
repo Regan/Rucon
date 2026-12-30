@@ -9,6 +9,9 @@ pub trait MatchSource {
 
     /// Requests an on-demand refresh of the local player's match history.
     fn request_history(&mut self) {}
+
+    /// Requests rank lookups for players in a specific historical match scoreboard.
+    fn request_match_ranks(&mut self, _match_id: &str) {}
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]

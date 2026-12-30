@@ -4,7 +4,9 @@ use crate::{
     assets,
     ui::{
         TrackerWindow,
-        components::{bold, button, label, player_link, rank_badge, row, stat_cell},
+        components::{
+            bold, button, format_hs, label, player_link, rank_badge, row, stat_cell, table_row,
+        },
         theme::{colors, layout, party_color},
     },
 };
@@ -106,9 +108,7 @@ fn history_card(entry: &HistoryEntry, i: usize, cx: &Context<TrackerWindow>) -> 
     let (outcome_text, accent) = outcome_style(entry.outcome, false);
     let [k, d, a] = entry.local_kda;
     let kd = f32::from(k) / f32::from(d.max(1));
-    let hs = entry
-        .local_hs
-        .map_or_else(|| "—".into(), |h| format!("{h}%"));
+    let hs = format_hs(entry.local_hs);
 
     let score_el = if entry.mode.is_ffa() {
         row().w(px(86.)).justify_center().child(bold(
@@ -330,27 +330,7 @@ fn scoreboard_row(p: &ScoreboardPlayer, i: usize, click_id: usize, ffa: bool) ->
         colors::TEXT_PRIMARY
     };
 
-    let mut line = row()
-        .h(px(layout::LIVE_ROW_HEIGHT))
-        .pl(px(if ffa { 6. } else { 4. }))
-        .pr(px(8.))
-        .bg(rgb(if p.local {
-            colors::ROW_LOCAL
-        } else if i.is_multiple_of(2) {
-            colors::ROW_EVEN
-        } else {
-            colors::ROW_ODD
-        }))
-        .border_l(px(3.))
-        .border_color(rgb(if p.local {
-            colors::ACCENT_MINT
-        } else if ffa {
-            colors::BORDER_SUBTLE
-        } else if p.teammate {
-            colors::BORDER_ALLY
-        } else {
-            colors::BORDER_ENEMY
-        }));
+    let mut line = table_row(layout::LIVE_ROW_HEIGHT, i, p.local, p.teammate, ffa);
 
     if !ffa {
         let party_pip: AnyElement = match p.party {
@@ -414,7 +394,7 @@ fn scoreboard_row(p: &ScoreboardPlayer, i: usize, click_id: usize, ffa: bool) ->
         format!("{:.2}", p.kd()),
     ];
     if !ffa {
-        stats.push(p.hs.map_or_else(|| "—".into(), |h| format!("{h}%")));
+        stats.push(format_hs(p.hs));
         stats.push(p.adr.to_string());
     }
     for v in stats {

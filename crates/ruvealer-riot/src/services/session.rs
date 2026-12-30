@@ -8,7 +8,10 @@ use crate::{
         presence::Presence,
     },
     error::{Result, RiotError},
-    services::{careers::CareerService, history::MatchHistoryService, names::NameDirectory},
+    services::{
+        careers::CareerService, history::MatchHistoryService, names::NameDirectory,
+        ranks::RankDirectory,
+    },
     storage::{Catalog, MatchCacheStorage},
     transport::RiotClient,
 };
@@ -97,11 +100,24 @@ impl LiveSession {
         let catalog = Catalog::load(&client, &paths.catalog_cache);
         client.set_version(catalog.version());
         let names = Arc::new(NameDirectory::default());
+        let ranks = Arc::new(RankDirectory::default());
         let match_storage =
             MatchCacheStorage::new(paths.match_cache.clone(), cfg.max_cached_matches);
-        let careers = CareerService::new(client.clone(), match_storage, cfg, wake.clone());
-        let history =
-            MatchHistoryService::new(client.clone(), names.clone(), catalog.clone(), cfg, wake);
+        let careers = CareerService::new(
+            client.clone(),
+            ranks.clone(),
+            match_storage,
+            cfg,
+            wake.clone(),
+        );
+        let history = MatchHistoryService::new(
+            client.clone(),
+            names.clone(),
+            ranks,
+            catalog.clone(),
+            cfg,
+            wake,
+        );
 
         Self {
             client,
@@ -123,6 +139,10 @@ impl LiveSession {
 
     pub(crate) fn request_history(&self) {
         self.history.request();
+    }
+
+    pub(crate) fn request_match_ranks(&self, match_id: String) {
+        self.history.request_match_ranks(match_id);
     }
 
     pub(crate) fn history_state(&self) -> HistoryState {

@@ -10,15 +10,16 @@ use crate::{
     config::RiotConfig,
     dto::{
         match_data::{MatchDetailsResponse, MatchHistoryResponse},
-        mmr::{ContentResponse, MmrResponse, RankSummary, SeasonIndex},
+        mmr::RankSummary,
     },
-    error::{Result, RiotError},
+    error::RiotError,
+    services::ranks::RankDirectory,
     storage::{CachedMatch, MatchCacheStorage},
     transport::{RiotClient, with_rate_limit_retry},
 };
 use ruvealer_core::{Career, CompletedGame, HISTORY_LIMIT, Mode, Stats, summarize};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     sync::{Arc, Condvar, Mutex, mpsc::Sender},
     thread,
     time::{Duration, Instant},
@@ -26,11 +27,8 @@ use std::{
 
 struct Store {
     stats: HashMap<(String, Mode), (Stats, Instant, String)>,
-    ranks: HashMap<String, (RankSummary, Instant, String)>,
-    rank_pending: HashSet<String>,
     player_matches: HashMap<(String, Mode), Vec<String>>,
     matches: HashMap<String, CachedMatch>,
-    seasons: Option<Arc<SeasonIndex>>,
     detail_backoff: Option<Instant>,
     unsaved_matches: usize,
     storage: MatchCacheStorage,
@@ -41,11 +39,8 @@ impl Store {
         let matches = storage.load();
         Self {
             stats: HashMap::new(),
-            ranks: HashMap::new(),
-            rank_pending: HashSet::new(),
             player_matches: HashMap::new(),
             matches,
-            seasons: None,
             detail_backoff: None,
             unsaved_matches: 0,
             storage,
@@ -59,6 +54,15 @@ impl Store {
             .filter_map(|id| self.matches.get(id)?.games.get(puuid).copied())
             .collect();
         summarize(&games)
+    }
+
+    fn mark_unavailable_if_final(&mut self, job: &DetailJob, has_stats: bool) {
+        if !has_stats && job.is_last {
+            self.stats.insert(
+                (job.puuid.clone(), job.mode),
+                (Stats::Unavailable, Instant::now(), job.match_id.clone()),
+            );
+        }
     }
 }
 
@@ -154,6 +158,7 @@ impl SharedQueue {
 
 pub(crate) struct CareerService {
     cfg: RiotConfig,
+    ranks: Arc<RankDirectory>,
     queue: Arc<SharedQueue>,
     store: Arc<Mutex<Store>>,
 }
@@ -171,6 +176,7 @@ impl Drop for CareerService {
 impl CareerService {
     pub(crate) fn new(
         client: Arc<RiotClient>,
+        ranks: Arc<RankDirectory>,
         storage: MatchCacheStorage,
         cfg: RiotConfig,
         wake: Sender<()>,
@@ -182,8 +188,9 @@ impl CareerService {
         let store = Arc::new(Mutex::new(Store::new(storage)));
         let detail_lock = Arc::new(Mutex::new(()));
         for i in 0..cfg.career_workers {
-            let (client, store, queue, detail_lock, wake) = (
+            let (client, ranks, store, queue, detail_lock, wake) = (
                 client.clone(),
+                ranks.clone(),
                 store.clone(),
                 queue.clone(),
                 detail_lock.clone(),
@@ -191,29 +198,30 @@ impl CareerService {
             );
             thread::Builder::new()
                 .name(format!("riot-career-{i}"))
-                .spawn(move || worker(&client, &store, &queue, &detail_lock, cfg, &wake))
+                .spawn(move || worker(&client, &ranks, &store, &queue, &detail_lock, cfg, &wake))
                 .expect("failed to start career worker");
         }
-        Self { cfg, queue, store }
+        Self {
+            cfg,
+            ranks,
+            queue,
+            store,
+        }
     }
 
     /// Returns cached `(Stats, RankSummary)` and queues fetches if needed.
     /// Already-loaded entries stay pinned for the rest of `match_id`.
     pub(crate) fn get(&self, puuid: &str, mode: Mode, match_id: &str) -> (Stats, RankSummary) {
         let mode = mode.career_mode();
-        let mut store = self.store.lock().unwrap();
-
-        let need_rank = !store.rank_pending.contains(puuid)
-            && store
-                .ranks
-                .get(puuid)
-                .is_none_or(|r| r.2 != match_id && r.1.elapsed() > self.cfg.career_fresh);
-        if need_rank {
-            store.rank_pending.insert(puuid.to_owned());
+        if self
+            .ranks
+            .claim_if_stale(puuid, match_id, self.cfg.career_fresh)
+        {
             self.queue.push_rank(puuid.to_owned(), match_id.to_owned());
         }
+        let ranks = self.ranks.get(puuid).unwrap_or_default();
 
-        let ranks = store.ranks.get(puuid).map(|r| r.0).unwrap_or_default();
+        let mut store = self.store.lock().unwrap();
         let key = (puuid.to_owned(), mode);
         if is_stale(store.stats.get(&key), match_id, &self.cfg) {
             let shown = match store.stats.get(&key).map(|s| s.0) {
@@ -262,6 +270,7 @@ fn is_stale(entry: Option<&(Stats, Instant, String)>, match_id: &str, cfg: &Riot
 
 fn worker(
     client: &RiotClient,
+    ranks: &RankDirectory,
     store: &Mutex<Store>,
     queue: &SharedQueue,
     detail_lock: &Mutex<()>,
@@ -271,16 +280,7 @@ fn worker(
     while let Some(job) = queue.pop() {
         match job {
             Job::Rank(puuid, match_id) => {
-                let res = with_rate_limit_retry(2, Duration::from_secs(8), || {
-                    fetch_ranks(client, store, &puuid)
-                });
-                let mut guard = store.lock().unwrap();
-                guard.rank_pending.remove(&puuid);
-                if let Ok(summary) = res {
-                    guard
-                        .ranks
-                        .insert(puuid, (summary, Instant::now(), match_id));
-                }
+                let _ = ranks.fetch_and_store(client, &puuid, &match_id);
             }
             Job::History(puuid, mode, match_id) => {
                 handle_history(client, store, queue, puuid, mode, match_id);
@@ -394,12 +394,10 @@ fn handle_detail(
             (has_stats, in_backoff)
         };
         if in_backoff {
-            if !has_stats && job.is_last {
-                store.lock().unwrap().stats.insert(
-                    (job.puuid, job.mode),
-                    (Stats::Unavailable, Instant::now(), job.match_id),
-                );
-            }
+            store
+                .lock()
+                .unwrap()
+                .mark_unavailable_if_final(&job, has_stats);
             return;
         }
 
@@ -432,21 +430,14 @@ fn handle_detail(
             Err(RiotError::RateLimited(wait)) => {
                 let mut guard = store.lock().unwrap();
                 guard.detail_backoff = Some(Instant::now() + wait.max(Duration::from_secs(15)));
-                if !has_stats && job.is_last {
-                    guard.stats.insert(
-                        (job.puuid, job.mode),
-                        (Stats::Unavailable, Instant::now(), job.match_id),
-                    );
-                }
+                guard.mark_unavailable_if_final(&job, has_stats);
                 return;
             }
             Err(_) => {
-                if !has_stats && job.is_last {
-                    store.lock().unwrap().stats.insert(
-                        (job.puuid, job.mode),
-                        (Stats::Unavailable, Instant::now(), job.match_id),
-                    );
-                }
+                store
+                    .lock()
+                    .unwrap()
+                    .mark_unavailable_if_final(&job, has_stats);
                 return;
             }
         }
@@ -464,23 +455,6 @@ fn handle_detail(
             (Stats::Empty, Instant::now(), job.match_id),
         );
     }
-}
-
-fn fetch_seasons(client: &RiotClient, store: &Mutex<Store>) -> Arc<SeasonIndex> {
-    if let Some(s) = store.lock().unwrap().seasons.clone() {
-        return s;
-    }
-    let Ok(content) = client.shared::<ContentResponse>("/content-service/v3/content") else {
-        return Arc::default();
-    };
-    let index = Arc::new(SeasonIndex::from_content(&content));
-    store.lock().unwrap().seasons = Some(index.clone());
-    index
-}
-
-fn fetch_ranks(client: &RiotClient, store: &Mutex<Store>, puuid: &str) -> Result<RankSummary> {
-    let mmr: MmrResponse = client.pd(&format!("/mmr/v1/players/{puuid}"))?;
-    Ok(mmr.summarize(&fetch_seasons(client, store)))
 }
 
 #[cfg(test)]

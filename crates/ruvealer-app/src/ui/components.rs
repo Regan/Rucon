@@ -27,6 +27,41 @@ pub(crate) fn stat_cell() -> Div {
     row().flex_1().min_w_0().justify_center()
 }
 
+pub(crate) fn format_hs(hs: Option<u8>) -> String {
+    hs.map_or_else(|| "—".into(), |h| format!("{h}%"))
+}
+
+/// Standardized table row container with zebra striping and team/local left accent border.
+pub(crate) fn table_row(
+    height: f32,
+    row_index: usize,
+    local: bool,
+    teammate: bool,
+    ffa: bool,
+) -> Div {
+    row()
+        .h(px(height))
+        .pl(px(if ffa { 6. } else { 4. }))
+        .pr(px(8.))
+        .bg(rgb(if local {
+            colors::ROW_LOCAL
+        } else if row_index.is_multiple_of(2) {
+            colors::ROW_EVEN
+        } else {
+            colors::ROW_ODD
+        }))
+        .border_l(px(3.))
+        .border_color(rgb(if local {
+            colors::ACCENT_MINT
+        } else if ffa {
+            colors::BORDER_SUBTLE
+        } else if teammate {
+            colors::BORDER_ALLY
+        } else {
+            colors::BORDER_ENEMY
+        }))
+}
+
 pub(crate) fn button(id: &'static str, title: &'static str, active: bool) -> Stateful<Div> {
     row()
         .id(id)

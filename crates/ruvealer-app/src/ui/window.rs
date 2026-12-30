@@ -1,4 +1,4 @@
-//! Root GPUI window coordinating background polling, auto-sizing, and view dispatch.
+//! Root GPUI window coordinating background polling, dynamic auto-sizing, and view dispatch.
 
 use crate::ui::{
     theme::{colors, layout},
@@ -7,19 +7,22 @@ use crate::ui::{
 use gpui::{prelude::*, *};
 use ruvealer_core::{Action, MatchSource, Phase, Tab, Tracker};
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    collections::VecDeque,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 const UI_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
+enum SourceRequest {
+    RefreshHistory,
+    HydrateMatchRanks(String),
+}
+
 pub(crate) struct TrackerWindow {
     pub(super) tracker: Tracker,
-    sized_view: (Tab, Phase),
-    history_trigger: Arc<AtomicBool>,
+    sized_height: u32,
+    requests: Arc<Mutex<VecDeque<SourceRequest>>>,
     // Dropping the window cancels the async poll task.
     _polling: Task<()>,
 }
@@ -30,14 +33,17 @@ impl TrackerWindow {
         mut source: impl MatchSource + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        let sized_view = (tracker.tab(), tracker.game().phase);
-        let history_trigger = Arc::new(AtomicBool::new(false));
-        let trigger = history_trigger.clone();
+        let sized_height = layout::window_height(&tracker) as u32;
+        let requests = Arc::new(Mutex::new(VecDeque::new()));
+        let queue = requests.clone();
 
         let polling = cx.spawn(async move |this, cx| {
             loop {
-                if trigger.swap(false, Ordering::SeqCst) {
-                    source.request_history();
+                while let Some(req) = queue.lock().unwrap().pop_front() {
+                    match req {
+                        SourceRequest::RefreshHistory => source.request_history(),
+                        SourceRequest::HydrateMatchRanks(id) => source.request_match_ranks(&id),
+                    }
                 }
                 let update = source.poll();
                 let alive = this.update(cx, |window, cx| {
@@ -56,36 +62,46 @@ impl TrackerWindow {
 
         Self {
             tracker,
-            sized_view,
-            history_trigger,
+            sized_height,
+            requests,
             _polling: polling,
         }
     }
 
     pub(super) fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
+        if let Action::OpenMatch(ref match_id) = action {
+            self.requests
+                .lock()
+                .unwrap()
+                .push_back(SourceRequest::HydrateMatchRanks(match_id.clone()));
+        }
         self.tracker.dispatch(action);
         cx.notify();
     }
 
     pub(super) fn request_history(&self) {
-        self.history_trigger.store(true, Ordering::SeqCst);
+        self.requests
+            .lock()
+            .unwrap()
+            .push_back(SourceRequest::RefreshHistory);
     }
 }
 
 impl Render for TrackerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = (self.tracker.tab(), self.tracker.game().phase);
-        if view != self.sized_view {
-            self.sized_view = view;
+        let target_height = layout::window_height(&self.tracker);
+        let key = target_height as u32;
+        if key != self.sized_height {
+            self.sized_height = key;
             if !window.is_maximized() && !window.is_fullscreen() {
                 let width = window.viewport_size().width;
-                window.resize(size(width, px(layout::window_height(view.0, view.1))));
+                window.resize(size(width, px(target_height)));
             }
         }
 
-        let content = match view.0 {
+        let content = match self.tracker.tab() {
             Tab::Live => {
-                if view.1 == Phase::Waiting {
+                if self.tracker.game().phase == Phase::Waiting {
                     views::waiting::render(&self.tracker)
                 } else {
                     views::roster::render(&self.tracker, cx)

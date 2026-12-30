@@ -24,17 +24,19 @@ impl CachedMatch {
             .filter(|t| t.won)
             .map(|t| t.team_id.as_str())
             .collect();
+        let combat = d.combat_totals();
         let parties: HashMap<String, String> = d
             .players
             .iter()
             .filter(|p| !p.party_id.is_empty())
             .map(|p| (p.subject.clone(), p.party_id.clone()))
             .collect();
-        let mut games: HashMap<String, CompletedGame> = d
+        let games: HashMap<String, CompletedGame> = d
             .players
             .iter()
             .filter_map(|p| {
                 let s = p.stats.as_ref()?;
+                let c = combat.get(p.subject.as_str()).copied().unwrap_or_default();
                 Some((
                     p.subject.clone(),
                     CompletedGame {
@@ -43,23 +45,13 @@ impl CachedMatch {
                         deaths: s.deaths,
                         rounds: s.rounds_played,
                         score: s.score,
-                        ..Default::default()
+                        headshots: c.headshots as u32,
+                        bodyshots: c.bodyshots as u32,
+                        legshots: c.legshots as u32,
                     },
                 ))
             })
             .collect();
-        for round in d.round_results.iter().flatten() {
-            for p in round.player_stats.iter().flatten() {
-                let Some(game) = games.get_mut(&p.subject) else {
-                    continue;
-                };
-                for hit in p.damage.iter().flatten() {
-                    game.headshots += hit.headshots;
-                    game.bodyshots += hit.bodyshots;
-                    game.legshots += hit.legshots;
-                }
-            }
-        }
         Self { games, parties }
     }
 }
@@ -74,6 +66,36 @@ struct DiskGame {
     h: u32,
     b: u32,
     l: u32,
+}
+
+impl From<&CompletedGame> for DiskGame {
+    fn from(g: &CompletedGame) -> Self {
+        Self {
+            w: g.won,
+            k: g.kills,
+            d: g.deaths,
+            r: g.rounds,
+            s: g.score,
+            h: g.headshots,
+            b: g.bodyshots,
+            l: g.legshots,
+        }
+    }
+}
+
+impl From<DiskGame> for CompletedGame {
+    fn from(g: DiskGame) -> Self {
+        Self {
+            won: g.w,
+            kills: g.k,
+            deaths: g.d,
+            rounds: g.r,
+            score: g.s,
+            headshots: g.h,
+            bodyshots: g.b,
+            legshots: g.l,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -103,28 +125,11 @@ impl MatchCacheStorage {
         disk.into_iter()
             .take(self.max_entries)
             .map(|(id, m)| {
+                let games = m.g.into_iter().map(|(p, g)| (p, g.into())).collect();
                 (
                     id,
                     CachedMatch {
-                        games: m
-                            .g
-                            .into_iter()
-                            .map(|(p, g)| {
-                                (
-                                    p,
-                                    CompletedGame {
-                                        won: g.w,
-                                        kills: g.k,
-                                        deaths: g.d,
-                                        rounds: g.r,
-                                        score: g.s,
-                                        headshots: g.h,
-                                        bodyshots: g.b,
-                                        legshots: g.l,
-                                    },
-                                )
-                            })
-                            .collect(),
+                        games,
                         parties: m.p,
                     },
                 )
@@ -137,27 +142,11 @@ impl MatchCacheStorage {
             .iter()
             .take(self.max_entries)
             .map(|(id, m)| {
+                let g = m.games.iter().map(|(p, g)| (p.clone(), g.into())).collect();
                 (
                     id.as_str(),
                     DiskMatch {
-                        g: m.games
-                            .iter()
-                            .map(|(p, g)| {
-                                (
-                                    p.clone(),
-                                    DiskGame {
-                                        w: g.won,
-                                        k: g.kills,
-                                        d: g.deaths,
-                                        r: g.rounds,
-                                        s: g.score,
-                                        h: g.headshots,
-                                        b: g.bodyshots,
-                                        l: g.legshots,
-                                    },
-                                )
-                            })
-                            .collect(),
+                        g,
                         p: m.parties.clone(),
                     },
                 )

@@ -1,6 +1,6 @@
 //! Semantic design tokens for colors, rank palettes, and window/table layout metrics.
 
-use ruvealer_core::{Phase, RankDivision, Tab};
+use ruvealer_core::{Phase, RankDivision, Tab, Tracker};
 
 pub(crate) mod colors {
     pub(crate) const BG_APP: u32 = 0x0e151e;
@@ -46,7 +46,7 @@ pub(crate) mod layout {
 
     pub(crate) const WINDOW_WIDTH: f32 = 1000.;
     pub(crate) const MIN_WINDOW_WIDTH: f32 = 860.;
-    pub(crate) const MIN_WINDOW_HEIGHT: f32 = 460.;
+    pub(crate) const MIN_WINDOW_HEIGHT: f32 = 360.;
 
     pub(crate) const HEADER_HEIGHT: f32 = 60.;
     pub(crate) const HEADING_HEIGHT: f32 = 56.;
@@ -54,12 +54,61 @@ pub(crate) mod layout {
     pub(crate) const SELECT_ROW_HEIGHT: f32 = 54.;
     pub(crate) const LIVE_ROW_HEIGHT: f32 = 44.;
 
-    pub(crate) const fn window_height(tab: Tab, phase: Phase) -> f32 {
-        match (tab, phase) {
-            (Tab::History, _) => 724.,
-            (Tab::Live, Phase::Waiting) => 500.,
-            (Tab::Live, Phase::Select) => 564.,
-            (Tab::Live, Phase::Live) => 724.,
+    /// Computes a snug window height tailored to the current view and item count.
+    pub(crate) fn window_height(tracker: &Tracker) -> f32 {
+        match tracker.tab() {
+            Tab::Live => match tracker.game().phase {
+                Phase::Waiting => 500.,
+                Phase::Select => 564.,
+                Phase::Live => {
+                    if tracker.game().mode.is_ffa() {
+                        let rows = tracker.game().players.len().max(1) as f32;
+                        (HEADER_HEIGHT
+                            + HEADING_HEIGHT
+                            + 35.
+                            + TABLE_HEADER_HEIGHT
+                            + rows * LIVE_ROW_HEIGHT
+                            + 24.)
+                            .clamp(460., 760.)
+                    } else {
+                        724.
+                    }
+                }
+            },
+            Tab::History => {
+                if let Some(id) = tracker.selected_match()
+                    && let Some(entry) = tracker.history().find(id)
+                {
+                    if entry.mode.is_ffa() {
+                        let rows = entry.players.len().max(1) as f32;
+                        return (HEADER_HEIGHT
+                            + HEADING_HEIGHT
+                            + 34.
+                            + TABLE_HEADER_HEIGHT
+                            + rows * LIVE_ROW_HEIGHT
+                            + 24.)
+                            .clamp(460., 760.);
+                    }
+                    return 724.;
+                }
+                let count = tracker.history().entries().len();
+                if count == 0 {
+                    380.
+                } else {
+                    let loading_extra = if tracker.history().is_loading() {
+                        40.
+                    } else {
+                        0.
+                    };
+                    (HEADER_HEIGHT
+                        + HEADING_HEIGHT
+                        + count as f32 * 64.
+                        + count.saturating_sub(1) as f32 * 6.
+                        + loading_extra
+                        + 28.)
+                        .clamp(380., 760.)
+                }
+            }
         }
     }
 }

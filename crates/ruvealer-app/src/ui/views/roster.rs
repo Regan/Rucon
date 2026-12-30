@@ -4,7 +4,9 @@ use crate::{
     assets::{self, vectors},
     ui::{
         TrackerWindow,
-        components::{bold, button, label, player_link, rank_badge, row, stat_cell},
+        components::{
+            bold, button, format_hs, label, player_link, rank_badge, row, stat_cell, table_row,
+        },
         theme::{colors, layout, party_color},
     },
 };
@@ -16,13 +18,49 @@ const AGENT_WIDTH: f32 = 82.;
 const RANK_WIDTH: f32 = 144.;
 const PEAK_WIDTH: f32 = 136.;
 
+#[derive(Clone, Copy)]
+struct RosterContext {
+    phase: Phase,
+    career_mode: Mode,
+    revealed: bool,
+    ffa: bool,
+}
+
+impl RosterContext {
+    const fn select(self) -> bool {
+        matches!(self.phase, Phase::Select)
+    }
+
+    const fn row_height(self) -> f32 {
+        if self.select() {
+            layout::SELECT_ROW_HEIGHT
+        } else {
+            layout::LIVE_ROW_HEIGHT
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PartyLinks {
+    top: bool,
+    bottom: bool,
+}
+
 pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> Div {
     let data = tracker.game();
-    let select = data.phase == Phase::Select;
-    let ffa = data.mode.is_ffa();
+    let ctx = RosterContext {
+        phase: data.phase,
+        career_mode: data.mode.career_mode(),
+        revealed: tracker.revealed(),
+        ffa: data.mode.is_ffa(),
+    };
 
     let mut heading = row().gap(px(14.)).child(bold(
-        if select { "Agent select" } else { "Live match" },
+        if ctx.select() {
+            "Agent select"
+        } else {
+            "Live match"
+        },
         23.,
         colors::TEXT_PRIMARY,
     ));
@@ -31,7 +69,7 @@ pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> D
     }
     heading = heading.child(label(data.mode.label(), 15., colors::TEXT_MUTED));
     if let Some([a, b]) = data.score {
-        if ffa {
+        if ctx.ffa {
             heading = heading
                 .child(bold(format!("{a} kills"), 16., colors::ACCENT_MINT).ml(px(6.)))
                 .child(label(format!("Leader {b}"), 13., colors::TEXT_MUTED));
@@ -48,28 +86,24 @@ pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> D
         .justify_between()
         .child(heading);
     if data.has_revealable_hidden() {
-        let revealed = tracker.revealed();
         bar = bar.child(
             button(
                 "reveal",
-                if revealed { "Revealed" } else { "Reveal" },
-                revealed,
+                if ctx.revealed { "Revealed" } else { "Reveal" },
+                ctx.revealed,
             )
             .on_click(cx.listener(|window, _, _, cx| window.dispatch(Action::ToggleReveal, cx))),
         );
     }
 
     let mut body = div().px(px(24.)).pb(px(16.)).child(bar);
-    if ffa {
+    if ctx.ffa {
         let players: Vec<_> = data.players.iter().collect();
         return body.child(render_section(
             "LOBBY",
             colors::ACCENT_MINT,
             &players,
-            data.phase,
-            data.mode.career_mode(),
-            tracker.revealed(),
-            true,
+            ctx,
             0,
         ));
     }
@@ -79,74 +113,68 @@ pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> D
         "YOUR TEAM",
         colors::ACCENT_MINT,
         &allies,
-        data.phase,
-        data.mode.career_mode(),
-        tracker.revealed(),
-        false,
+        ctx,
         0,
     ));
 
-    if select {
-        body = body.child(
-            div()
-                .mt(px(12.))
-                .child(
-                    row()
-                        .h(px(32.))
-                        .child(bold("OPPONENTS", 12., colors::ACCENT_RED)),
-                )
-                .child(
-                    row()
-                        .h(px(46.))
-                        .justify_center()
-                        .bg(rgb(colors::BG_CARD))
-                        .border_l(px(3.))
-                        .border_color(rgb(colors::BORDER_ENEMY))
-                        .child(label(
-                            "Opponents appear once the match loads.",
-                            13.,
-                            colors::TEXT_MUTED,
-                        )),
-                ),
-        );
+    if ctx.select() {
+        body = body.child(opponents_placeholder());
     } else {
         let enemies: Vec<_> = data.team(false).collect();
         body = body.child(div().mt(px(10.)).child(render_section(
             "OPPONENTS",
             colors::ACCENT_RED,
             &enemies,
-            data.phase,
-            data.mode.career_mode(),
-            tracker.revealed(),
-            false,
+            ctx,
             100,
         )));
     }
     body
 }
 
-#[allow(clippy::too_many_arguments)]
+fn opponents_placeholder() -> Div {
+    div()
+        .mt(px(12.))
+        .child(
+            row()
+                .h(px(32.))
+                .child(bold("OPPONENTS", 12., colors::ACCENT_RED)),
+        )
+        .child(
+            row()
+                .h(px(46.))
+                .justify_center()
+                .bg(rgb(colors::BG_CARD))
+                .border_l(px(3.))
+                .border_color(rgb(colors::BORDER_ENEMY))
+                .child(label(
+                    "Opponents appear once the match loads.",
+                    13.,
+                    colors::TEXT_MUTED,
+                )),
+        )
+}
+
 fn render_section(
     heading: &'static str,
     accent: u32,
     players: &[&Player],
-    phase: Phase,
-    career_mode: Mode,
-    revealed: bool,
-    ffa: bool,
+    ctx: RosterContext,
     id_offset: usize,
 ) -> Div {
-    let select = phase == Phase::Select;
     let mut title = row()
         .h(px(35.))
         .justify_between()
         .child(bold(heading, 12., accent))
         .child(label(
-            format!("{}   /   Last {HISTORY_LIMIT} matches", career_mode.label()),
+            format!(
+                "{}   /   Last {HISTORY_LIMIT} matches",
+                ctx.career_mode.label()
+            ),
             12.,
             colors::TEXT_SECONDARY,
         ));
-    if select && !ffa {
+    if ctx.select() && !ctx.ffa {
         let locked = players.iter().filter(|p| p.locked).count();
         title = title.child(label(
             format!("{locked} / {} locked", players.len()),
@@ -155,7 +183,7 @@ fn render_section(
         ));
     }
 
-    let mut block = div().flex_shrink_0().child(title).child(columns(ffa));
+    let mut block = div().flex_shrink_0().child(title).child(columns(ctx.ffa));
     if players.is_empty() {
         return block.child(
             row()
@@ -171,23 +199,17 @@ fn render_section(
     }
 
     for (i, player) in players.iter().enumerate() {
-        let joins_top =
-            !ffa && player.party.is_some() && i > 0 && players[i - 1].party == player.party;
-        let joins_bottom = !ffa
-            && player.party.is_some()
-            && i + 1 < players.len()
-            && players[i + 1].party == player.party;
-        block = block.child(player_row(
-            player,
-            i,
-            id_offset + i,
-            select,
-            ffa,
-            career_mode,
-            revealed,
-            joins_top,
-            joins_bottom,
-        ));
+        let links = PartyLinks {
+            top: !ctx.ffa
+                && player.party.is_some()
+                && i > 0
+                && players[i - 1].party == player.party,
+            bottom: !ctx.ffa
+                && player.party.is_some()
+                && i + 1 < players.len()
+                && players[i + 1].party == player.party,
+        };
+        block = block.child(player_row(player, i, id_offset + i, ctx, links));
     }
     block
 }
@@ -217,56 +239,27 @@ fn columns(ffa: bool) -> Div {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn player_row(
     p: &Player,
-    i: usize,
+    row_index: usize,
     click_id: usize,
-    select: bool,
-    ffa: bool,
-    mode: Mode,
-    revealed: bool,
-    joins_top: bool,
-    joins_bottom: bool,
+    ctx: RosterContext,
+    links: PartyLinks,
 ) -> Div {
-    let height = if select {
-        layout::SELECT_ROW_HEIGHT
-    } else {
-        layout::LIVE_ROW_HEIGHT
-    };
-    let mut line = row()
-        .h(px(height))
-        .pl(px(if ffa { 6. } else { 4. }))
-        .pr(px(8.))
-        .bg(rgb(if p.local {
-            colors::ROW_LOCAL
-        } else if i.is_multiple_of(2) {
-            colors::ROW_EVEN
-        } else {
-            colors::ROW_ODD
-        }))
-        .border_l(px(3.))
-        .border_color(rgb(if p.local {
-            colors::ACCENT_MINT
-        } else if ffa {
-            colors::BORDER_SUBTLE
-        } else if p.teammate {
-            colors::BORDER_ALLY
-        } else {
-            colors::BORDER_ENEMY
-        }));
+    let height = ctx.row_height();
+    let mut line = table_row(height, row_index, p.local, p.teammate, ctx.ffa);
 
-    if !ffa {
+    if !ctx.ffa {
         let bracket: AnyElement = match p.party {
-            Some(id) => vectors::party_bracket(party_color(id), joins_top, joins_bottom, height)
+            Some(id) => vectors::party_bracket(party_color(id), links.top, links.bottom, height)
                 .into_any_element(),
             None => div().w(px(16.)).flex_shrink_0().into_any_element(),
         };
         line = line.child(bracket);
     }
 
-    let (name, tag) = display_name(p, revealed);
-    let name_color = if (p.hidden && !revealed) || p.riot_id.is_none() {
+    let (name, tag) = display_name(p, ctx.revealed);
+    let name_color = if (p.hidden && !ctx.revealed) || p.riot_id.is_none() {
         colors::TEXT_SECONDARY
     } else if p.local {
         colors::ACCENT_MINT
@@ -278,10 +271,10 @@ fn player_row(
 
     let (agent_text, agent_color) = if p.agent.is_empty() {
         (
-            if select { "Picking…" } else { "—" }.to_owned(),
+            if ctx.select() { "Picking…" } else { "—" }.to_owned(),
             colors::TEXT_MUTED,
         )
-    } else if select && !p.locked {
+    } else if ctx.select() && !p.locked {
         (p.agent.clone(), colors::ACCENT_GOLD)
     } else {
         (p.agent.clone(), colors::TEXT_SECONDARY)
@@ -294,8 +287,8 @@ fn player_row(
                 .flex_shrink_0()
                 .child(assets::agent_portrait(
                     &p.agent,
-                    if select { 45. } else { 39. },
-                    p.local || (!ffa && p.teammate),
+                    if ctx.select() { 45. } else { 39. },
+                    p.local || (!ctx.ffa && p.teammate),
                 )),
         )
         .child(player_link(
@@ -305,7 +298,7 @@ fn player_row(
             name,
             tag,
             name_color,
-            p.tracker_url(revealed),
+            p.tracker_url(ctx.revealed),
         ))
         .child(
             label(agent_text, 13., agent_color)
@@ -316,12 +309,11 @@ fn player_row(
 
     let status_message = match p.stats {
         Stats::Ready(c) => {
-            let hs = c.hs.map_or_else(|| "—".into(), |h| format!("{h}%"));
             for value in [
                 format!("{:.2}", c.kd),
                 format!("{}%", c.win),
                 c.acs.to_string(),
-                hs,
+                format_hs(c.hs),
                 c.games.to_string(),
             ] {
                 line = line.child(stat_cell().child(bold(value, 14., colors::TEXT_PRIMARY)));
@@ -329,7 +321,7 @@ fn player_row(
             None
         }
         Stats::Loading => Some("Loading career …".to_owned()),
-        Stats::Empty => Some(format!("No recent {} matches", mode.label())),
+        Stats::Empty => Some(format!("No recent {} matches", ctx.career_mode.label())),
         Stats::Unavailable => Some("Career unavailable".to_owned()),
     };
     if let Some(message) = status_message {

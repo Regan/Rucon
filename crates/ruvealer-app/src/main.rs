@@ -20,7 +20,7 @@ fn main() {
     };
     let source = RiotSource::start();
     let tracker = Tracker::new(preview);
-    let initial_height = layout::window_height(tracker.tab(), tracker.game().phase);
+    let initial_height = layout::window_height(&tracker);
 
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)

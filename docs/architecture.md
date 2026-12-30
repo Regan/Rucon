@@ -42,6 +42,7 @@ flowchart TD
 | `dto/` | Anti-Corruption Layer for Riot payloads (`presence`, `live`, `match_data`, `mmr`). |
 | `storage/` | Disk persistence adapters for `Catalog` (`valorant-api.com` metadata) and `MatchCacheStorage` (immutable completed match summaries). |
 | `services/names.rs` | Shared `NameDirectory` deduplicating `/name-service/v2/players` lookups across both live matches and match history. |
+| `services/ranks.rs` | Shared `RankDirectory` caching `/mmr/v1/players` & active season metadata across live careers and Match History scoreboards. |
 | `services/careers.rs` | 3-stage priority worker pool (`Ranks -> Match IDs -> Round-Robin Match Details`) with mid-match pinning and 429 backoff. |
 | `services/history.rs` | On-demand personal match history loader and full post-game scoreboard builder. |
 | `services/session.rs` | `LiveSession` orchestrator with `CoreCache` (zero remote `core-game` re-polling once loaded) and FFA Deathmatch handling. |

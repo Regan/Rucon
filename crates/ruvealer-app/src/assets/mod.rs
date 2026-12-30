@@ -10,39 +10,29 @@ use std::sync::{Arc, OnceLock};
 const AGENT_ASSETS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/agents.rs"));
 const RANK_ASSETS: &[(u8, &[u8])] = include!(concat!(env!("OUT_DIR"), "/ranks.rs"));
 
-fn agent_image(name: &str) -> Option<Arc<Image>> {
-    static CACHE: OnceLock<Vec<OnceLock<Arc<Image>>>> = OnceLock::new();
-    let key = name.trim().to_ascii_lowercase().replace('/', "");
-    let idx = AGENT_ASSETS
-        .binary_search_by_key(&key.as_str(), |a| a.0)
-        .ok()?;
-    let cache = CACHE.get_or_init(|| AGENT_ASSETS.iter().map(|_| OnceLock::new()).collect());
+fn decode_cached<K: Ord>(
+    assets: &[(K, &[u8])],
+    cache: &OnceLock<Vec<OnceLock<Arc<Image>>>>,
+    key: &K,
+) -> Option<Arc<Image>> {
+    let idx = assets.binary_search_by_key(&key, |(k, _)| k).ok()?;
+    let slots = cache.get_or_init(|| assets.iter().map(|_| OnceLock::new()).collect());
     Some(
-        cache[idx]
-            .get_or_init(|| {
-                Arc::new(Image::from_bytes(
-                    ImageFormat::Png,
-                    AGENT_ASSETS[idx].1.to_vec(),
-                ))
-            })
+        slots[idx]
+            .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, assets[idx].1.to_vec())))
             .clone(),
     )
 }
 
+fn agent_image(name: &str) -> Option<Arc<Image>> {
+    static CACHE: OnceLock<Vec<OnceLock<Arc<Image>>>> = OnceLock::new();
+    let key = name.trim().to_ascii_lowercase().replace('/', "");
+    decode_cached(AGENT_ASSETS, &CACHE, &key.as_str())
+}
+
 fn rank_image(tier: u8) -> Option<Arc<Image>> {
     static CACHE: OnceLock<Vec<OnceLock<Arc<Image>>>> = OnceLock::new();
-    let idx = RANK_ASSETS.binary_search_by_key(&tier, |r| r.0).ok()?;
-    let cache = CACHE.get_or_init(|| RANK_ASSETS.iter().map(|_| OnceLock::new()).collect());
-    Some(
-        cache[idx]
-            .get_or_init(|| {
-                Arc::new(Image::from_bytes(
-                    ImageFormat::Png,
-                    RANK_ASSETS[idx].1.to_vec(),
-                ))
-            })
-            .clone(),
-    )
+    decode_cached(RANK_ASSETS, &CACHE, &tier)
 }
 
 pub(crate) fn agent_portrait(name: &str, side: f32, ally: bool) -> Div {

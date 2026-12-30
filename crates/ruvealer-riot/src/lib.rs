@@ -15,9 +15,9 @@ use error::RiotError;
 use ruvealer_core::{Connection, HistoryState, Match, MatchSource, Update};
 use services::LiveSession;
 use std::{
+    collections::VecDeque,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
     thread,
@@ -25,10 +25,15 @@ use std::{
 };
 use transport::RiotClient;
 
+enum SourceCmd {
+    RefreshHistory,
+    HydrateMatchRanks(String),
+}
+
 /// Supervised background adapter streaming live match and history snapshots.
 pub struct RiotSource {
     rx: Receiver<Update>,
-    history_flag: Arc<AtomicBool>,
+    commands: Arc<Mutex<VecDeque<SourceCmd>>>,
     wake_tx: Arc<Mutex<Option<Sender<()>>>>,
 }
 
@@ -37,21 +42,28 @@ impl RiotSource {
     /// The thread exits cleanly once `RiotSource` is dropped.
     pub fn start() -> Self {
         let (tx, rx) = channel();
-        let history_flag = Arc::new(AtomicBool::new(false));
+        let commands = Arc::new(Mutex::new(VecDeque::new()));
         let wake_tx = Arc::new(Mutex::new(None));
-        let (flag, wake_slot) = (history_flag.clone(), wake_tx.clone());
+        let (cmd_queue, wake_slot) = (commands.clone(), wake_tx.clone());
         let paths = AppPaths::from_env();
         let cfg = RiotConfig::default();
 
         thread::Builder::new()
             .name("riot-session".into())
-            .spawn(move || supervise(&tx, &flag, &wake_slot, paths, cfg))
+            .spawn(move || supervise(&tx, &cmd_queue, &wake_slot, paths, cfg))
             .expect("failed to start Riot session thread");
 
         Self {
             rx,
-            history_flag,
+            commands,
             wake_tx,
+        }
+    }
+
+    fn enqueue(&self, cmd: SourceCmd) {
+        self.commands.lock().unwrap().push_back(cmd);
+        if let Some(wake) = self.wake_tx.lock().unwrap().as_ref() {
+            let _ = wake.send(());
         }
     }
 }
@@ -62,10 +74,11 @@ impl MatchSource for RiotSource {
     }
 
     fn request_history(&mut self) {
-        self.history_flag.store(true, Ordering::SeqCst);
-        if let Some(wake) = self.wake_tx.lock().unwrap().as_ref() {
-            let _ = wake.send(());
-        }
+        self.enqueue(SourceCmd::RefreshHistory);
+    }
+
+    fn request_match_ranks(&mut self, match_id: &str) {
+        self.enqueue(SourceCmd::HydrateMatchRanks(match_id.to_owned()));
     }
 }
 
@@ -102,7 +115,7 @@ impl SnapshotSink<'_> {
 
 fn supervise(
     tx: &Sender<Update>,
-    history_flag: &AtomicBool,
+    commands: &Mutex<VecDeque<SourceCmd>>,
     wake_slot: &Mutex<Option<Sender<()>>>,
     paths: AppPaths,
     cfg: RiotConfig,
@@ -131,8 +144,11 @@ fn supervise(
         let mut consecutive_failures = 0u32;
 
         loop {
-            if history_flag.swap(false, Ordering::SeqCst) {
-                session.request_history();
+            while let Some(cmd) = commands.lock().unwrap().pop_front() {
+                match cmd {
+                    SourceCmd::RefreshHistory => session.request_history(),
+                    SourceCmd::HydrateMatchRanks(id) => session.request_match_ranks(id),
+                }
             }
             match session.tick() {
                 Ok((game, delay)) => {
