@@ -6,6 +6,7 @@ use std::{env, path::PathBuf, time::Duration};
 #[derive(Clone, Debug)]
 pub(crate) struct AppPaths {
     pub(crate) lockfile: PathBuf,
+    pub(crate) valorant_config: PathBuf,
     pub(crate) catalog_cache: PathBuf,
     pub(crate) match_cache: PathBuf,
 }
@@ -15,6 +16,7 @@ impl AppPaths {
         let local_app_data = PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default());
         Self {
             lockfile: local_app_data.join("Riot Games/Riot Client/Config/lockfile"),
+            valorant_config: local_app_data.join("VALORANT/Saved/Config"),
             catalog_cache: local_app_data.join("Ruvealer/catalog.json"),
             match_cache: local_app_data.join("Ruvealer/matches.json"),
         }

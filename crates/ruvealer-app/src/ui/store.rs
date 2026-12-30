@@ -43,16 +43,20 @@ impl AppStore {
                 };
                 let alive = this.update(cx, |store, cx| {
                     let changed = store.tracker.receive(update);
-                    let effect = if store.tracker.previewing() {
+                    let mode_effect = store.overlay.on_display_mode(store.tracker.display_mode());
+                    store.apply_overlay_effect(mode_effect, cx);
+                    let game_effect = if store.tracker.previewing() {
                         OverlayEffect::None
                     } else {
                         store
                             .overlay
                             .on_game_update(store.tracker.game().phase, store.tracker.game().score)
                     };
-                    let overlay_changed = effect != OverlayEffect::None;
-                    store.apply_overlay_effect(effect, cx);
-                    if changed || overlay_changed {
+                    store.apply_overlay_effect(game_effect, cx);
+                    if changed
+                        || mode_effect != OverlayEffect::None
+                        || game_effect != OverlayEffect::None
+                    {
                         cx.notify();
                     }
                 });

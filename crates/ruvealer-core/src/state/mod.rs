@@ -9,7 +9,7 @@ pub use overlay::{OverlayEffect, OverlayState};
 
 use crate::{
     domain::{HistoryState, Match, Phase},
-    ports::{Connection, Update},
+    ports::{Connection, DisplayMode, Update},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +70,14 @@ impl Tracker {
 
     pub const fn connection(&self) -> &Connection {
         &self.current.connection
+    }
+
+    pub const fn display_mode(&self) -> DisplayMode {
+        if self.preview.is_some() {
+            DisplayMode::Unknown
+        } else {
+            self.current.display_mode
+        }
     }
 
     pub const fn revealed(&self) -> bool {

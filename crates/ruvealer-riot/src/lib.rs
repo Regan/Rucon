@@ -12,7 +12,9 @@ mod transport;
 
 use config::{AppPaths, RiotConfig};
 use error::RiotError;
-use ruvealer_core::{Connection, HistoryState, Match, MatchCommands, MatchEvents, Update};
+use ruvealer_core::{
+    Connection, DisplayMode, HistoryState, Match, MatchCommands, MatchEvents, Update,
+};
 use services::LiveSession;
 use std::{
     collections::VecDeque,
@@ -23,6 +25,7 @@ use std::{
     thread,
     time::Duration,
 };
+use storage::DisplayModeWatcher;
 use transport::RiotClient;
 
 enum SourceCmd {
@@ -118,6 +121,13 @@ impl SnapshotSink<'_> {
             .map(|u| u.history.clone())
             .unwrap_or_default()
     }
+
+    fn last_display_mode(&self) -> DisplayMode {
+        self.last
+            .as_ref()
+            .map(|u| u.display_mode)
+            .unwrap_or_default()
+    }
 }
 
 fn supervise(
@@ -128,6 +138,7 @@ fn supervise(
     cfg: RiotConfig,
 ) {
     let mut sink = SnapshotSink { tx, last: None };
+    let mut offline_display = DisplayModeWatcher::new(&paths.valorant_config, None);
     loop {
         let client = match RiotClient::connect(&paths, &cfg) {
             Ok(client) => Arc::new(client),
@@ -136,6 +147,7 @@ fn supervise(
                     game: Match::default(),
                     connection: err.to_connection(),
                     history: HistoryState::Idle,
+                    display_mode: offline_display.poll(),
                 };
                 if !sink.send(update) {
                     return;
@@ -164,6 +176,7 @@ fn supervise(
                         game,
                         connection: Connection::Connected,
                         history: session.history_state(),
+                        display_mode: session.display_mode(),
                     };
                     if !sink.send(update) {
                         return;
@@ -180,6 +193,7 @@ fn supervise(
                         game: Match::default(),
                         connection: err.to_connection(),
                         history: HistoryState::Idle,
+                        display_mode: offline_display.poll(),
                     });
                     break;
                 }
@@ -190,6 +204,7 @@ fn supervise(
                             game: sink.last_game(),
                             connection: err.to_connection(),
                             history: sink.last_history(),
+                            display_mode: sink.last_display_mode(),
                         };
                         if !sink.send(update) {
                             return;

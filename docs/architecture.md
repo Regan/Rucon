@@ -30,7 +30,7 @@ flowchart TD
 | `domain/party.rs` | Pure union-find party clustering and team display ordering (`assign_parties`). |
 | `domain/match_state.rs` | `Phase`, `Mode` (including FFA/career queue mapping), `Stats`, `Player`, and `Match`. |
 | `domain/history.rs` | `Outcome`, `ScoreboardPlayer`, `HistoryEntry`, and `HistoryState`. |
-| `ports/mod.rs` | CQRS `MatchEvents` (blocking snapshot stream) & `MatchCommands` (non-blocking requests) ports, `Connection`, and immutable `Update` snapshots. |
+| `ports/mod.rs` | CQRS `MatchEvents` (blocking snapshot stream) & `MatchCommands` (non-blocking requests) ports, `Connection`, `DisplayMode`, and immutable `Update` snapshots. |
 | `state/` | `Tracker` MVU reducer (`Action`), `OverlayState` auto-show & hotkey toggle machine (`OverlayEffect`), and offline preview fixtures. |
 
 ### `crates/ruvealer-riot`
@@ -40,7 +40,7 @@ flowchart TD
 | `error.rs` | Structured `RiotError` enum mapping cleanly to domain `Connection` status. |
 | `transport/` | `Lockfile` parser, `RiotClient` (local self-signed TLS + remote platform TLS + transparent token rotation), and shared `with_rate_limit_retry` backoff. |
 | `dto/` | Anti-Corruption Layer for Riot payloads (`presence`, `live`, `match_data`, `mmr`). |
-| `storage/` | Disk persistence adapters for `Catalog` (instant warm disk load + 3-way parallel `valorant-api.com` refresh) and `MatchCacheStorage` (immutable completed match summaries). |
+| `storage/` | Disk adapters for `Catalog` (instant warm disk load + 3-way parallel `valorant-api.com` refresh), `DisplayModeWatcher` (`GameUserSettings.ini` Exclusive Fullscreen detection), and `MatchCacheStorage` (immutable completed match summaries). |
 | `services/names.rs` | Shared `NameDirectory` deduplicating `/name-service/v2/players` lookups across both live matches and match history. |
 | `services/ranks.rs` | Shared `RankDirectory` caching `/mmr/v1/players` & active season metadata (single-flight `/content-service/v3/content`) across live careers and Match History scoreboards. |
 | `services/careers.rs` | 4-worker priority pool (`Ranks -> Match IDs -> Round-Robin Match Details`) with serialized detail pacing, mid-match pinning, and 429 backoff. |

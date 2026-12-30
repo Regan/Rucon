@@ -12,10 +12,12 @@ use crate::{
         careers::CareerService, history::MatchHistoryService, names::NameDirectory,
         ranks::RankDirectory,
     },
-    storage::{Catalog, MatchCacheStorage},
+    storage::{Catalog, DisplayModeWatcher, MatchCacheStorage},
     transport::RiotClient,
 };
-use ruvealer_core::{HistoryState, Match, Mode, Phase, Player, RankTier, assign_parties};
+use ruvealer_core::{
+    DisplayMode, HistoryState, Match, Mode, Phase, Player, RankTier, assign_parties,
+};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
@@ -81,6 +83,7 @@ pub(crate) struct LiveSession {
     names: Arc<NameDirectory>,
     careers: CareerService,
     history: MatchHistoryService,
+    display_mode: DisplayModeWatcher,
     catalog: Arc<RwLock<Catalog>>,
     catalog_at: Instant,
     party: (String, HashSet<String>),
@@ -147,6 +150,11 @@ impl LiveSession {
             wake,
         );
 
+        let display_mode = DisplayModeWatcher::new(
+            &paths.valorant_config,
+            Some((&client.puuid, &client.region)),
+        );
+
         Self {
             client,
             paths,
@@ -154,6 +162,7 @@ impl LiveSession {
             names,
             careers,
             history,
+            display_mode,
             catalog,
             catalog_at: Instant::now(),
             party: Default::default(),
@@ -175,6 +184,10 @@ impl LiveSession {
 
     pub(crate) fn history_state(&self) -> HistoryState {
         self.history.state()
+    }
+
+    pub(crate) fn display_mode(&mut self) -> DisplayMode {
+        self.display_mode.poll()
     }
 
     /// Refreshes remote state when due, then assembles the domain `Match` snapshot.

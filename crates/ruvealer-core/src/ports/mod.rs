@@ -22,6 +22,27 @@ pub struct Update {
     pub game: Match,
     pub connection: Connection,
     pub history: HistoryState,
+    pub display_mode: DisplayMode,
+}
+
+/// VALORANT's configured Windows display mode read from local video settings.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayMode {
+    #[default]
+    Unknown,
+    /// Dedicated Direct3D fullscreen; Windows hides external topmost windows.
+    ExclusiveFullscreen,
+    /// Borderless windowed fullscreen; supports external always-on-top overlays.
+    WindowedFullscreen,
+    /// Standard window; supports external always-on-top overlays.
+    Windowed,
+}
+
+impl DisplayMode {
+    /// Returns `true` unless Exclusive Fullscreen is explicitly detected.
+    pub const fn supports_overlay(self) -> bool {
+        !matches!(self, Self::ExclusiveFullscreen)
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

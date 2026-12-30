@@ -11,5 +11,5 @@ pub use domain::{
     Player, RankDivision, RankTier, RiotId, ScoreboardPlayer, Stats, assign_parties, per_round,
     percent, summarize,
 };
-pub use ports::{Connection, MatchCommands, MatchEvents, Update};
+pub use ports::{Connection, DisplayMode, MatchCommands, MatchEvents, Update};
 pub use state::{Action, OverlayEffect, OverlayState, Preview, Tab, Tracker};

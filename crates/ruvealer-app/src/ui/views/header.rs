@@ -44,38 +44,68 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
         }),
     );
 
-    let overlay_label: SharedString = match store.hotkey_label() {
-        Some(hk) => format!("Overlay ({hk})").into(),
-        None => "Overlay".into(),
-    };
-    let overlay_tip = match store.hotkey_label() {
-        Some(hk) => format!(
-            "Toggle always-on-top roster overlay ({hk}). Use Windowed Fullscreen in VALORANT."
-        ),
-        None => "Toggle always-on-top roster overlay. Use Windowed Fullscreen in VALORANT.".into(),
-    };
-    let overlay_btn = button("toggle-overlay", overlay_label, overlay.visible())
-        .tooltip(move |_, cx| tooltip_view("In-Game Overlay", overlay_tip.clone(), cx))
-        .on_click(cx.listener(|window, _, _, cx| window.toggle_overlay(cx)));
+    let overlay_controls: AnyElement = if overlay.supported() {
+        let overlay_label: SharedString = match store.hotkey_label() {
+            Some(hk) => format!("Overlay ({hk})").into(),
+            None => "Overlay".into(),
+        };
+        let overlay_tip = match store.hotkey_label() {
+            Some(hk) => format!(
+                "Toggle always-on-top roster overlay ({hk}). Requires Windowed Fullscreen in VALORANT."
+            ),
+            None => {
+                "Toggle always-on-top roster overlay. Requires Windowed Fullscreen in VALORANT."
+                    .into()
+            }
+        };
+        let overlay_btn = button("toggle-overlay", overlay_label, overlay.visible())
+            .tooltip(move |_, cx| tooltip_view("In-Game Overlay", overlay_tip.clone(), cx))
+            .on_click(cx.listener(|window, _, _, cx| window.toggle_overlay(cx)));
 
-    let auto_enabled = overlay.auto_enabled();
-    let auto_btn = button(
-        "toggle-auto-overlay",
-        if auto_enabled {
-            "Auto: On"
-        } else {
-            "Auto: Off"
-        },
-        auto_enabled,
-    )
-    .tooltip(|_, cx| {
-        tooltip_view(
-            "Auto-Show Overlay",
-            "Automatically show overlay in Agent Select & match loading screen.",
-            cx,
+        let auto_enabled = overlay.auto_enabled();
+        let auto_btn = button(
+            "toggle-auto-overlay",
+            if auto_enabled {
+                "Auto: On"
+            } else {
+                "Auto: Off"
+            },
+            auto_enabled,
         )
-    })
-    .on_click(cx.listener(|window, _, _, cx| window.toggle_auto_overlay(cx)));
+        .tooltip(|_, cx| {
+            tooltip_view(
+                "Auto-Show Overlay",
+                "Automatically show overlay in Agent Select & match loading screen.",
+                cx,
+            )
+        })
+        .on_click(cx.listener(|window, _, _, cx| window.toggle_auto_overlay(cx)));
+
+        row()
+            .gap(px(6.))
+            .child(overlay_btn)
+            .child(auto_btn)
+            .into_any_element()
+    } else {
+        row()
+            .id("overlay-disabled")
+            .justify_center()
+            .h(px(30.))
+            .px(px(12.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(rgb(colors::WARN_BORDER))
+            .bg(rgb(colors::WARN_BG))
+            .tooltip(|_, cx| {
+                tooltip_view(
+                    "Overlay Disabled — Exclusive Fullscreen",
+                    "Windows hides external overlays over Exclusive Fullscreen. Switch VALORANT to Windowed Fullscreen (Settings → Video → General).",
+                    cx,
+                )
+            })
+            .child(bold("Overlay off", 12., colors::ACCENT_GOLD))
+            .into_any_element()
+    };
 
     row()
         .h(px(layout::HEADER_HEIGHT))
@@ -107,14 +137,11 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
                 ),
         )
         .child(
-            row()
-                .gap(px(12.))
-                .child(row().gap(px(6.)).child(overlay_btn).child(auto_btn))
-                .child(
-                    row()
-                        .gap(px(8.))
-                        .child(div().size(px(7.)).rounded_full().bg(rgb(dot_color)))
-                        .child(label(status, 13., colors::TEXT_SECONDARY)),
-                ),
+            row().gap(px(12.)).child(overlay_controls).child(
+                row()
+                    .gap(px(8.))
+                    .child(div().size(px(7.)).rounded_full().bg(rgb(dot_color)))
+                    .child(label(status, 13., colors::TEXT_SECONDARY)),
+            ),
         )
 }

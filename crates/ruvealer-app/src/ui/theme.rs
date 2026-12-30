@@ -7,6 +7,8 @@ pub(crate) mod colors {
     pub(crate) const BG_SURFACE: u32 = 0x141f2b;
     pub(crate) const BG_CARD: u32 = 0x121c26;
     pub(crate) const BG_TOOLTIP: u32 = 0x1b2836;
+    pub(crate) const WARN_BG: u32 = 0x261f16;
+    pub(crate) const WARN_BORDER: u32 = 0x5c4424;
     pub(crate) const OVERLAY_BG: u32 = 0x0c131cef;
     pub(crate) const OVERLAY_HEADER_BG: u32 = 0x141f2bf5;
     pub(crate) const ROW_EVEN: u32 = 0x17232f;
@@ -54,6 +56,7 @@ pub(crate) mod layout {
     pub(crate) const OVERLAY_HEADER_HEIGHT: f32 = 46.;
 
     pub(crate) const HEADER_HEIGHT: f32 = 60.;
+    pub(crate) const BANNER_HEIGHT: f32 = 38.;
     pub(crate) const HEADING_HEIGHT: f32 = 56.;
     pub(crate) const TABLE_HEADER_HEIGHT: f32 = 31.;
     pub(crate) const SELECT_ROW_HEIGHT: f32 = 54.;
@@ -61,7 +64,12 @@ pub(crate) mod layout {
 
     /// Computes a snug window height tailored to the current view and item count.
     pub(crate) fn window_height(tracker: &Tracker) -> f32 {
-        match tracker.tab() {
+        let banner = if tracker.display_mode().supports_overlay() {
+            0.
+        } else {
+            BANNER_HEIGHT
+        };
+        let base = match tracker.tab() {
             Tab::Live => match tracker.game().phase {
                 Phase::Waiting => 500.,
                 Phase::Select => 564.,
@@ -86,35 +94,38 @@ pub(crate) mod layout {
                 {
                     if entry.mode.is_ffa() {
                         let rows = entry.players.len().max(1) as f32;
-                        return (HEADER_HEIGHT
+                        (HEADER_HEIGHT
                             + HEADING_HEIGHT
                             + 34.
                             + TABLE_HEADER_HEIGHT
                             + rows * LIVE_ROW_HEIGHT
                             + 24.)
-                            .clamp(460., 760.);
-                    }
-                    return 724.;
-                }
-                let count = tracker.history().entries().len();
-                if count == 0 {
-                    380.
-                } else {
-                    let loading_extra = if tracker.history().is_loading() {
-                        40.
+                            .clamp(460., 760.)
                     } else {
-                        0.
-                    };
-                    (HEADER_HEIGHT
-                        + HEADING_HEIGHT
-                        + count as f32 * 64.
-                        + count.saturating_sub(1) as f32 * 6.
-                        + loading_extra
-                        + 28.)
-                        .clamp(380., 760.)
+                        724.
+                    }
+                } else {
+                    let count = tracker.history().entries().len();
+                    if count == 0 {
+                        380.
+                    } else {
+                        let loading_extra = if tracker.history().is_loading() {
+                            40.
+                        } else {
+                            0.
+                        };
+                        (HEADER_HEIGHT
+                            + HEADING_HEIGHT
+                            + count as f32 * 64.
+                            + count.saturating_sub(1) as f32 * 6.
+                            + loading_extra
+                            + 28.)
+                            .clamp(380., 760.)
+                    }
                 }
             }
-        }
+        };
+        (base + banner).min(780.)
     }
 
     /// Computes a snug centered overlay size for the current live/select/waiting phase.

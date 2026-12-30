@@ -1,6 +1,7 @@
 //! Root GPUI window observing `AppStore` for dynamic auto-sizing and view dispatch.
 
 use crate::ui::{
+    components::{bold, label, row},
     store::AppStore,
     theme::{colors, layout},
     views,
@@ -78,7 +79,7 @@ impl Render for TrackerWindow {
             Tab::History => views::history::render(tracker, cx),
         };
 
-        div()
+        let mut root = div()
             .size_full()
             .flex()
             .flex_col()
@@ -86,14 +87,37 @@ impl Render for TrackerWindow {
             .text_color(rgb(colors::TEXT_SECONDARY))
             .font_family("Segoe UI")
             .text_size(px(14.))
-            .child(views::header::render(store, cx))
-            .child(
-                div()
-                    .id("main")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(content),
-            )
+            .child(views::header::render(store, cx));
+
+        if !tracker.display_mode().supports_overlay() {
+            root = root.child(fullscreen_advice_banner());
+        }
+
+        root.child(
+            div()
+                .id("main")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(content),
+        )
     }
+}
+
+fn fullscreen_advice_banner() -> Div {
+    row()
+        .h(px(layout::BANNER_HEIGHT))
+        .flex_shrink_0()
+        .px(px(24.))
+        .gap(px(10.))
+        .bg(rgb(colors::WARN_BG))
+        .border_b_1()
+        .border_color(rgb(colors::WARN_BORDER))
+        .child(div().size(px(7.)).rounded_full().bg(rgb(colors::ACCENT_GOLD)))
+        .child(bold("Overlay disabled:", 12., colors::ACCENT_GOLD))
+        .child(label(
+            "VALORANT is in Exclusive Fullscreen. Switch to Windowed Fullscreen (Video → General → Display Mode) to enable.",
+            12.,
+            colors::TEXT_PRIMARY,
+        ))
 }

@@ -1,6 +1,6 @@
 //! Pure overlay visibility state machine (zero IO / UI dependencies).
 
-use crate::domain::Phase;
+use crate::{domain::Phase, ports::DisplayMode};
 
 /// Side effect the presentation layer should apply after an overlay state transition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,11 +12,13 @@ pub enum OverlayEffect {
     Hide,
 }
 
-/// Coordinates automatic overlay pop-ups (Agent Select + Match Loading screen)
-/// and manual global hotkey toggles. The overlay never auto-closes on its own.
+/// Coordinates automatic overlay pop-ups (Agent Select + Match Loading screen),
+/// Exclusive Fullscreen gating, and manual global hotkey toggles.
+/// The overlay never auto-closes on its own except when Exclusive Fullscreen is detected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OverlayState {
     auto_enabled: bool,
+    supported: bool,
     visible: bool,
     last_phase: Phase,
 }
@@ -31,6 +33,7 @@ impl OverlayState {
     pub const fn new() -> Self {
         Self {
             auto_enabled: true,
+            supported: true,
             visible: false,
             last_phase: Phase::Waiting,
         }
@@ -40,17 +43,38 @@ impl OverlayState {
         self.auto_enabled
     }
 
+    /// Returns `false` when VALORANT is configured for Exclusive Fullscreen.
+    pub const fn supported(&self) -> bool {
+        self.supported
+    }
+
     pub const fn visible(&self) -> bool {
         self.visible
     }
 
+    /// Updates whether the current VALORANT display mode supports an external overlay.
+    /// Immediately closes any open overlay if Exclusive Fullscreen is detected.
+    pub fn on_display_mode(&mut self, mode: DisplayMode) -> OverlayEffect {
+        let supported = mode.supports_overlay();
+        if self.supported == supported {
+            return OverlayEffect::None;
+        }
+        self.supported = supported;
+        if !supported && self.visible {
+            self.visible = false;
+            OverlayEffect::Hide
+        } else {
+            OverlayEffect::None
+        }
+    }
+
     /// Evaluates a match snapshot update and opens the overlay automatically when
-    /// entering Agent Select or the match loading screen (if `auto_enabled`).
+    /// entering Agent Select or the match loading screen (if supported and `auto_enabled`).
     pub fn on_game_update(&mut self, phase: Phase, score: Option<[u16; 2]>) -> OverlayEffect {
         let prev_phase = self.last_phase;
         self.last_phase = phase;
 
-        if !self.auto_enabled || phase == prev_phase {
+        if !self.supported || !self.auto_enabled || phase == prev_phase {
             return OverlayEffect::None;
         }
 
@@ -71,13 +95,16 @@ impl OverlayState {
     }
 
     /// Toggles the overlay from the global hotkey or header button.
+    /// No-op when Exclusive Fullscreen is active (unless closing an already visible window).
     pub fn toggle_manual(&mut self) -> OverlayEffect {
         if self.visible {
             self.visible = false;
             OverlayEffect::Hide
-        } else {
+        } else if self.supported {
             self.visible = true;
             OverlayEffect::Show
+        } else {
+            OverlayEffect::None
         }
     }
 
@@ -105,6 +132,7 @@ mod tests {
     fn auto_shows_in_select_and_loading_screen_and_never_auto_closes() {
         let mut s = OverlayState::new();
         assert!(s.auto_enabled());
+        assert!(s.supported());
         assert!(!s.visible());
 
         // Enter Agent Select -> auto-show.
@@ -156,5 +184,31 @@ mod tests {
         assert!(s.visible());
         assert_eq!(s.toggle_manual(), OverlayEffect::Hide);
         assert!(!s.visible());
+    }
+
+    #[test]
+    fn exclusive_fullscreen_disables_and_hides_overlay_until_windowed_fullscreen() {
+        let mut s = OverlayState::new();
+        assert_eq!(s.toggle_manual(), OverlayEffect::Show);
+        assert!(s.visible());
+
+        // Switching VALORANT to Exclusive Fullscreen immediately hides and blocks overlay.
+        assert_eq!(
+            s.on_display_mode(DisplayMode::ExclusiveFullscreen),
+            OverlayEffect::Hide
+        );
+        assert!(!s.supported());
+        assert!(!s.visible());
+        assert_eq!(s.toggle_manual(), OverlayEffect::None);
+        assert_eq!(s.on_game_update(Phase::Select, None), OverlayEffect::None);
+
+        // Switching back to Windowed Fullscreen re-enables both manual and auto overlay.
+        assert_eq!(
+            s.on_display_mode(DisplayMode::WindowedFullscreen),
+            OverlayEffect::None
+        );
+        assert!(s.supported());
+        assert_eq!(s.toggle_manual(), OverlayEffect::Show);
+        assert!(s.visible());
     }
 }
