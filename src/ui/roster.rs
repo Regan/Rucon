@@ -56,7 +56,7 @@ impl TrackerWindow {
 
     fn team(&self, ally: bool) -> Div {
         let data = self.tracker.game();
-        let players = data.team(ally);
+        let players: Vec<_> = data.team(ally).collect();
         let career = data.mode.career_mode();
         let mut title = row()
             .h(px(35.))
@@ -72,15 +72,15 @@ impl TrackerWindow {
                 MID,
             ));
         if data.phase == Phase::Select && ally {
-            let count = players.clone().filter(|p| p.locked).count();
-            let total = players.clone().count();
+            let count = players.iter().filter(|p| p.locked).count();
+            let total = players.len();
             title = title.child(label(format!("{count} / {total} locked"), 12., MID));
         }
         let mut block = div()
             .flex_shrink_0()
             .child(title)
             .child(table::columns());
-        if players.clone().next().is_none() {
+        if players.is_empty() {
             return block.child(
                 row()
                     .h(px(78.))
@@ -89,13 +89,21 @@ impl TrackerWindow {
                     .child(label("Waiting for players ...", 14., MID)),
             );
         }
-        for (i, player) in players.enumerate() {
+        for (i, player) in players.iter().enumerate() {
+            let joins_top = player.party.is_some()
+                && i > 0
+                && players[i - 1].party == player.party;
+            let joins_bottom = player.party.is_some()
+                && i + 1 < players.len()
+                && players[i + 1].party == player.party;
             block = block.child(table::player(
                 player,
                 i,
                 data.phase == Phase::Select,
                 career,
                 self.tracker.revealed(),
+                joins_top,
+                joins_bottom,
             ));
         }
         block

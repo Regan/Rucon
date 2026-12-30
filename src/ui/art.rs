@@ -148,3 +148,35 @@ pub(super) fn badge(color: u32) -> impl IntoElement {
     .w(px(16.))
     .h(px(18.))
 }
+
+/// Vertical bracket connecting adjacent players queued in the same party.
+pub(super) fn party_bracket(color: u32, top: bool, bottom: bool, height: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |b, _, w, _| {
+            let mid = height * 0.5;
+            let x = 6.0;
+            let y0 = if top { 0.0 } else { mid };
+            let y1 = if bottom { height } else { mid };
+            if y1 > y0 {
+                draw(w, b, &[(x, y0), (x, y1)], 2.5, color);
+            }
+            draw(w, b, &[(x, mid), (13.0, mid)], 2.5, color);
+            draw(
+                w,
+                b,
+                &[
+                    (x - 1.25, mid - 1.25),
+                    (x + 1.25, mid - 1.25),
+                    (x + 1.25, mid + 1.25),
+                    (x - 1.25, mid + 1.25),
+                ],
+                0.,
+                color,
+            );
+        },
+    )
+    .w(px(16.))
+    .h(px(height))
+    .flex_shrink_0()
+}

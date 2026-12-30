@@ -34,10 +34,16 @@ struct Seasons {
 }
 
 #[derive(Default)]
+struct CachedMatch {
+    games: HashMap<String, Game>,
+    parties: HashMap<String, String>,
+}
+
+#[derive(Default)]
 struct Store {
     stats: HashMap<(String, Mode), (Stats, Instant)>,
     ranks: HashMap<String, (Ranks, Instant)>,
-    matches: HashMap<String, HashMap<String, Game>>,
+    matches: HashMap<String, CachedMatch>,
     seasons: Option<Arc<Seasons>>,
 }
 
@@ -85,6 +91,27 @@ impl Careers {
             let _ = self.jobs.send(key.clone());
         }
         (store.stats[&key].0, ranks)
+    }
+
+    /// Returns index pairs within `candidates` that shared a non-empty `partyId`
+    /// in any recently fetched match.
+    pub(crate) fn shared_party_pairs(&self, candidates: &[&str]) -> Vec<(usize, usize)> {
+        let store = self.store.lock().unwrap();
+        let mut pairs = Vec::new();
+        for i in 0..candidates.len() {
+            for j in (i + 1)..candidates.len() {
+                let linked = store.matches.values().any(|m| {
+                    matches!(
+                        (m.parties.get(candidates[i]), m.parties.get(candidates[j])),
+                        (Some(a), Some(b)) if a == b
+                    )
+                });
+                if linked {
+                    pairs.push((i, j));
+                }
+            }
+        }
+        pairs
     }
 }
 
@@ -156,22 +183,22 @@ fn history(riot: &Riot, store: &Mutex<Store>, puuid: &str, mode: Mode) -> Result
             .unwrap()
             .matches
             .get(&entry.match_id)
-            .map(|m| m.get(puuid).copied());
+            .map(|m| m.games.get(puuid).copied());
         let game = match cached {
             Some(game) => game,
             None => {
-                let lines = match riot.pd(&format!("/match-details/v1/matches/{}", entry.match_id)) {
+                let parsed = match riot.pd(&format!("/match-details/v1/matches/{}", entry.match_id)) {
                     Ok(details) => parse_details(details),
                     // Removed or unavailable matches are skipped.
-                    Err(Error::NotFound) => HashMap::new(),
+                    Err(Error::NotFound) => CachedMatch::default(),
                     Err(e) => return Err(e),
                 };
-                let game = lines.get(puuid).copied();
+                let game = parsed.games.get(puuid).copied();
                 let mut store = store.lock().unwrap();
                 if store.matches.len() > 2000 {
                     store.matches.clear();
                 }
-                store.matches.insert(entry.match_id.clone(), lines);
+                store.matches.insert(entry.match_id.clone(), parsed);
                 game
             }
         };
@@ -195,6 +222,8 @@ struct DetailPlayer {
     subject: String,
     #[serde(default)]
     team_id: String,
+    #[serde(default)]
+    party_id: String,
     stats: Option<DetailStats>,
 }
 
@@ -235,13 +264,19 @@ struct DetailDamage {
     headshots: u32,
 }
 
-fn parse_details(d: Details) -> HashMap<String, Game> {
+fn parse_details(d: Details) -> CachedMatch {
     let won: HashSet<_> = d
         .teams
         .iter()
         .flatten()
         .filter(|t| t.won)
         .map(|t| t.team_id.as_str())
+        .collect();
+    let parties: HashMap<String, String> = d
+        .players
+        .iter()
+        .filter(|p| !p.party_id.is_empty())
+        .map(|p| (p.subject.clone(), p.party_id.clone()))
         .collect();
     let mut games: HashMap<String, Game> = d
         .players
@@ -273,7 +308,7 @@ fn parse_details(d: Details) -> HashMap<String, Game> {
             }
         }
     }
-    games
+    CachedMatch { games, parties }
 }
 
 #[derive(Deserialize)]
@@ -408,11 +443,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn match_details_produce_per_player_lines() {
+    fn match_details_produce_per_player_lines_and_parties() {
         let d: Details = serde_json::from_str(
             r#"{"players":[
-                {"subject":"a","teamId":"Blue","stats":{"score":4200,"roundsPlayed":20,"kills":18,"deaths":12,"assists":3}},
-                {"subject":"b","teamId":"Red","stats":{"score":3000,"roundsPlayed":20,"kills":10,"deaths":15}},
+                {"subject":"a","teamId":"Blue","partyId":"p1","stats":{"score":4200,"roundsPlayed":20,"kills":18,"deaths":12,"assists":3}},
+                {"subject":"b","teamId":"Red","partyId":"p2","stats":{"score":3000,"roundsPlayed":20,"kills":10,"deaths":15}},
                 {"subject":"coach","teamId":"Red","stats":null}],
                "teams":[{"teamId":"Blue","won":true,"roundsWon":13},{"teamId":"Red","won":false}],
                "roundResults":[{"playerStats":[{"subject":"a","damage":[{"receiver":"b","damage":150,"legshots":0,"bodyshots":1,"headshots":2}]},
@@ -420,10 +455,13 @@ mod tests {
                                {"playerStats":null}]}"#,
         )
         .unwrap();
-        let lines = parse_details(d);
-        assert_eq!(lines.len(), 2);
-        let a = lines["a"];
-        assert!(a.won && !lines["b"].won);
+        let parsed = parse_details(d);
+        assert_eq!(parsed.games.len(), 2);
+        assert_eq!(parsed.parties.get("a").map(String::as_str), Some("p1"));
+        assert_eq!(parsed.parties.get("b").map(String::as_str), Some("p2"));
+        assert!(!parsed.parties.contains_key("coach"));
+        let a = parsed.games["a"];
+        assert!(a.won && !parsed.games["b"].won);
         assert_eq!((a.kills, a.rounds, a.headshots, a.bodyshots), (18, 20, 2, 1));
     }
 

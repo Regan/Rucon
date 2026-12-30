@@ -189,6 +189,7 @@ pub(crate) struct Session {
     catalog_at: Instant,
     names: HashMap<String, Option<String>>,
     party: (String, HashSet<String>),
+    presence_parties: HashMap<String, String>,
     pregame: Option<String>,
     core: Option<(String, Instant, Roster)>,
     roster: Roster,
@@ -206,6 +207,7 @@ impl Session {
             catalog_at: Instant::now(),
             names: HashMap::new(),
             party: Default::default(),
+            presence_parties: HashMap::new(),
             pregame: None,
             core: None,
             roster: Roster::default(),
@@ -226,22 +228,38 @@ impl Session {
         ))
     }
 
-    fn presence(&self) -> Result<Option<Presence>> {
+    fn presence(&mut self) -> Result<Option<Presence>> {
         let v: Value = match self.riot.local("/chat/v4/presences") {
             Ok(v) => v,
             Err(Error::NotFound) => return Ok(None),
             Err(Error::Http(_)) => return Err(Error::ClientClosed),
             Err(e) => return Err(e),
         };
-        Ok(v.get("presences")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .find(|p| {
-                p.get("puuid").and_then(Value::as_str) == Some(self.riot.puuid.as_str())
-                    && p.get("product").and_then(Value::as_str) == Some("valorant")
-            })
-            .and_then(|p| parse_presence(p.get("private")?.as_str()?)))
+        let mut own = None;
+        let mut parties = HashMap::new();
+        for entry in v.get("presences").and_then(Value::as_array).into_iter().flatten() {
+            if entry.get("product").and_then(Value::as_str) != Some("valorant") {
+                continue;
+            }
+            let Some(puuid) = entry.get("puuid").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(parsed) = entry
+                .get("private")
+                .and_then(Value::as_str)
+                .and_then(parse_presence)
+            else {
+                continue;
+            };
+            if !parsed.party.is_empty() {
+                parties.insert(puuid.to_owned(), parsed.party.clone());
+            }
+            if puuid == self.riot.puuid {
+                own = Some(parsed);
+            }
+        }
+        self.presence_parties = parties;
+        Ok(own)
     }
 
     fn fetch(&mut self) -> Result<Duration> {
@@ -456,16 +474,42 @@ impl Session {
 
     fn build(&self) -> Match {
         let r = &self.roster;
-        let mut raw: Vec<_> = r.players.iter().collect();
-        // Your team first, you at the top, so its statistics are fetched first.
-        raw.sort_by_key(|p| (!p.teammate, p.puuid != self.riot.puuid));
-        let players = raw
-            .into_iter()
-            .map(|p| {
+        let mut next_group = 0u8;
+        let mut players = Vec::with_capacity(r.players.len());
+        for ally in [true, false] {
+            let team_raw: Vec<_> = r.players.iter().filter(|p| p.teammate == ally).collect();
+            let puuids: Vec<_> = team_raw.iter().map(|p| p.puuid.as_str()).collect();
+            let history_pairs = if r.mode == Mode::Deathmatch {
+                Vec::new()
+            } else {
+                self.careers.shared_party_pairs(&puuids)
+            };
+            let local_party = if ally && r.mode != Mode::Deathmatch {
+                &self.party.1
+            } else {
+                static EMPTY: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+                EMPTY.get_or_init(HashSet::new)
+            };
+            let (order, groups) = if r.mode == Mode::Deathmatch {
+                let mut order: Vec<usize> = (0..team_raw.len()).collect();
+                order.sort_by_key(|&i| team_raw[i].puuid != self.riot.puuid);
+                (order, vec![None; team_raw.len()])
+            } else {
+                assign_parties(
+                    &puuids,
+                    &self.riot.puuid,
+                    local_party,
+                    &self.presence_parties,
+                    &history_pairs,
+                    &mut next_group,
+                )
+            };
+            for idx in order {
+                let p = team_raw[idx];
                 let local = p.puuid == self.riot.puuid;
                 let hidden = self.hidden(p);
                 let (stats, ranks) = self.careers.get(&p.puuid, r.mode);
-                Player {
+                players.push(Player {
                     puuid: p.puuid.clone(),
                     name: self
                         .names
@@ -477,12 +521,13 @@ impl Session {
                     teammate: p.teammate,
                     locked: p.locked,
                     hidden,
+                    party: groups[idx],
                     rank: ranks.rank.or(p.tier),
                     peak: ranks.peak,
                     stats,
-                }
-            })
-            .collect();
+                });
+            }
+        }
         Match {
             phase: r.phase,
             mode: r.mode,
@@ -491,6 +536,117 @@ impl Session {
             players,
         }
     }
+}
+
+/// Groups players on a single team who are queued together, assigning shared
+/// group IDs for parties of 2+ and returning a display order that keeps each
+/// party adjacent (with the local player's group first).
+fn assign_parties(
+    puuids: &[&str],
+    local_puuid: &str,
+    local_party: &HashSet<String>,
+    presence_parties: &HashMap<String, String>,
+    history_pairs: &[(usize, usize)],
+    next_group: &mut u8,
+) -> (Vec<usize>, Vec<Option<u8>>) {
+    let n = puuids.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    let find_root = |parent: &mut [usize], mut x: usize| {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    };
+    let union = |parent: &mut [usize], a: usize, b: usize| {
+        let ra = find_root(parent, a);
+        let rb = find_root(parent, b);
+        if ra != rb {
+            if ra < rb {
+                parent[rb] = ra;
+            } else {
+                parent[ra] = rb;
+            }
+        }
+    };
+
+    // Local party membership from /parties/v1/parties is authoritative.
+    let local_auth = local_party.contains(local_puuid);
+    let in_local_party: Vec<bool> = puuids
+        .iter()
+        .map(|id| local_auth && local_party.contains(*id))
+        .collect();
+    if let Some(first) = in_local_party.iter().position(|&b| b) {
+        for (i, &member) in in_local_party.iter().enumerate().skip(first + 1) {
+            if member {
+                union(&mut parent, first, i);
+            }
+        }
+    }
+
+    // Live presence partyId (e.g. friends in the match).
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if in_local_party[i] != in_local_party[j] {
+                continue;
+            }
+            if let (Some(a), Some(b)) = (
+                presence_parties.get(puuids[i]),
+                presence_parties.get(puuids[j]),
+            ) && !a.is_empty()
+                && a == b
+            {
+                union(&mut parent, i, j);
+            }
+        }
+    }
+
+    // Recent match-details partyId for players outside our authoritative party.
+    for &(i, j) in history_pairs {
+        if i < n && j < n && !in_local_party[i] && !in_local_party[j] {
+            union(&mut parent, i, j);
+        }
+    }
+
+    // Collect connected components and assign IDs only to groups of 2+.
+    let mut members_by_root: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..n {
+        let root = find_root(&mut parent, i);
+        members_by_root.entry(root).or_default().push(i);
+    }
+
+    let mut components: Vec<Vec<usize>> = members_by_root.into_values().collect();
+    for comp in &mut components {
+        comp.sort_by_key(|&i| (puuids[i] != local_puuid, i));
+    }
+    // Order: local player's group first, then other parties (largest first), then solos.
+    components.sort_by_key(|comp| {
+        let has_local = comp.iter().any(|&i| puuids[i] == local_puuid);
+        let is_party = comp.len() >= 2;
+        (
+            !has_local,
+            !is_party,
+            std::cmp::Reverse(comp.len()),
+            comp[0],
+        )
+    });
+
+    let mut groups = vec![None; n];
+    let mut order = Vec::with_capacity(n);
+    for comp in components {
+        let id = if comp.len() >= 2 {
+            let id = *next_group;
+            *next_group = next_group.wrapping_add(1);
+            Some(id)
+        } else {
+            None
+        };
+        for idx in comp {
+            groups[idx] = id;
+            order.push(idx);
+        }
+    }
+    (order, groups)
 }
 
 #[cfg(test)]
@@ -520,5 +676,41 @@ mod tests {
         let p = parse_presence(&nested).unwrap();
         assert_eq!((p.state.as_str(), p.party.as_str(), p.score), ("PREGAME", "p2", None));
         assert!(parse_presence("not base64!").is_none());
+    }
+
+    #[test]
+    fn party_grouping_sorts_stacks_and_respects_authoritative_local_party() {
+        let puuids = ["solo1", "friend", "duo_a", "me", "duo_b"];
+        let local_party: HashSet<String> = ["me".into(), "friend".into()].into();
+        let presence = HashMap::new();
+        // History says friend once queued with solo1, and duo_a queued with duo_b.
+        let history = [(1, 0), (2, 4)];
+        let mut next = 0;
+        let (order, groups) =
+            assign_parties(&puuids, "me", &local_party, &presence, &history, &mut next);
+        let ordered_puuids: Vec<_> = order.iter().map(|&i| puuids[i]).collect();
+        let ordered_groups: Vec<_> = order.iter().map(|&i| groups[i]).collect();
+        // Local duo comes first (me at index 0), then the other duo, then solo1 (not merged).
+        assert_eq!(ordered_puuids, ["me", "friend", "duo_a", "duo_b", "solo1"]);
+        assert_eq!(ordered_groups, [Some(0), Some(0), Some(1), Some(1), None]);
+        assert_eq!(next, 2);
+    }
+
+    #[test]
+    fn live_presence_links_opponents_and_keeps_solos_ungrouped() {
+        let puuids = ["e0", "e1", "e2", "e3", "e4"];
+        let local_party = HashSet::new();
+        let presence: HashMap<String, String> = [
+            ("e1".into(), "party-x".into()),
+            ("e4".into(), "party-x".into()),
+        ]
+        .into();
+        let mut next = 2;
+        let (order, groups) =
+            assign_parties(&puuids, "me", &local_party, &presence, &[], &mut next);
+        let ordered_puuids: Vec<_> = order.iter().map(|&i| puuids[i]).collect();
+        let ordered_groups: Vec<_> = order.iter().map(|&i| groups[i]).collect();
+        assert_eq!(ordered_puuids, ["e1", "e4", "e0", "e2", "e3"]);
+        assert_eq!(ordered_groups, [Some(2), Some(2), None, None, None]);
     }
 }

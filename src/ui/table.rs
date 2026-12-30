@@ -10,6 +10,11 @@ use ruvealer_core::{Mode, Player, Stats};
 const PLAYER_WIDTH: f32 = 190.;
 const AGENT_WIDTH: f32 = 86.;
 const RANK_WIDTH: f32 = 129.;
+const PARTY_COLORS: [u32; 5] = [MINT, GOLD, 0xb59aff, 0xff7ea8, 0x70dcea];
+
+fn party_color(id: u8) -> u32 {
+    PARTY_COLORS[usize::from(id) % PARTY_COLORS.len()]
+}
 
 fn rank(tier: Option<u8>) -> Div {
     let Some(t) = tier.filter(|t| (3..=27).contains(t)) else {
@@ -42,7 +47,7 @@ fn cell() -> Div {
 }
 
 pub(super) fn columns() -> Div {
-    let mut bar = row().h(px(31.)).pl(px(61.)).pr(px(8.)).bg(rgb(BAR));
+    let mut bar = row().h(px(31.)).pl(px(75.)).pr(px(8.)).bg(rgb(BAR));
     for (title, w) in [
         ("PLAYER", PLAYER_WIDTH),
         ("AGENT", AGENT_WIDTH),
@@ -103,10 +108,24 @@ fn agent_cell(p: &Player, select: bool) -> Div {
     label(text, 13., color).w(px(AGENT_WIDTH)).truncate()
 }
 
-pub(super) fn player(p: &Player, i: usize, select: bool, mode: Mode, revealed: bool) -> Div {
+pub(super) fn player(
+    p: &Player,
+    i: usize,
+    select: bool,
+    mode: Mode,
+    revealed: bool,
+    joins_top: bool,
+    joins_bottom: bool,
+) -> Div {
+    let height = if select { 54. } else { 44. };
+    let bracket: AnyElement = match p.party {
+        Some(id) => art::party_bracket(party_color(id), joins_top, joins_bottom, height)
+            .into_any_element(),
+        None => div().w(px(16.)).flex_shrink_0().into_any_element(),
+    };
     let mut line = row()
-        .h(px(if select { 54. } else { 44. }))
-        .pl(px(6.))
+        .h(px(height))
+        .pl(px(4.))
         .pr(px(8.))
         .bg(rgb(if p.local {
             0x193436
@@ -123,6 +142,7 @@ pub(super) fn player(p: &Player, i: usize, select: bool, mode: Mode, revealed: b
         } else {
             0x753644
         }))
+        .child(bracket)
         .child(
             row()
                 .w(px(52.))
