@@ -62,8 +62,10 @@ pub(crate) mod layout {
     pub(crate) const TABLE_HEADER_HEIGHT: f32 = 31.;
     pub(crate) const SELECT_ROW_HEIGHT: f32 = 54.;
     pub(crate) const LIVE_ROW_HEIGHT: f32 = 44.;
-    pub(crate) const HISTORY_CARD_HEIGHT: f32 = 64.;
-    pub(crate) const HISTORY_CARD_GAP: f32 = 6.;
+    pub(crate) const HISTORY_VISIBLE_ROWS: usize = 10;
+    pub(crate) const HISTORY_CARD_HEIGHT: f32 = 56.;
+    pub(crate) const HISTORY_CARD_GAP: f32 = 4.;
+    pub(crate) const HISTORY_BOTTOM_PAD: f32 = 20.;
     pub(crate) const TEAM_HEADER_PAD_LEFT: f32 = 81.;
     pub(crate) const FFA_HEADER_PAD_LEFT: f32 = 67.;
 
@@ -73,12 +75,17 @@ pub(crate) mod layout {
             .clamp(min_h, max_h)
     }
 
+    pub(crate) fn history_list_height(count: usize) -> f32 {
+        let rows = count.min(HISTORY_VISIBLE_ROWS);
+        rows as f32 * HISTORY_CARD_HEIGHT + rows.saturating_sub(1) as f32 * HISTORY_CARD_GAP
+    }
+
     /// Computes a snug window height tailored to the current view and item count.
     pub(crate) fn window_height(tracker: &Tracker) -> f32 {
-        let banner = if tracker.display_mode().supports_overlay() {
-            0.
-        } else {
+        let banner = if tracker.show_display_warning() {
             BANNER_HEIGHT
+        } else {
+            0.
         };
         let top_chrome = HEADER_HEIGHT + HEADING_HEIGHT;
         let base = match tracker.tab() {
@@ -103,22 +110,8 @@ pub(crate) mod layout {
                         724.
                     }
                 } else {
-                    let count = tracker.history().entries().len();
-                    if count == 0 {
-                        380.
-                    } else {
-                        let loading_extra = if tracker.history().is_loading() {
-                            40.
-                        } else {
-                            0.
-                        };
-                        (top_chrome
-                            + count as f32 * HISTORY_CARD_HEIGHT
-                            + count.saturating_sub(1) as f32 * HISTORY_CARD_GAP
-                            + loading_extra
-                            + 28.)
-                            .clamp(380., 760.)
-                    }
+                    let list = history_list_height(tracker.history().entries().len());
+                    (top_chrome + list + HISTORY_BOTTOM_PAD).max(380.)
                 }
             }
         };

@@ -24,12 +24,14 @@ pub enum Action {
     SetTab(Tab),
     OpenMatch(String),
     CloseMatch,
+    DismissDisplayWarning,
 }
 
 #[derive(Default)]
 pub struct Tracker {
     current: Update,
     roster_revision: u64,
+    display_warning_dismissed: bool,
     tab: Tab,
     selected_match: Option<String>,
 }
@@ -61,6 +63,11 @@ impl Tracker {
     }
 
     #[must_use]
+    pub const fn show_display_warning(&self) -> bool {
+        !self.display_mode().supports_overlay() && !self.display_warning_dismissed
+    }
+
+    #[must_use]
     pub const fn tab(&self) -> Tab {
         self.tab
     }
@@ -84,6 +91,7 @@ impl Tracker {
                 self.selected_match = Some(match_id);
             }
             Action::CloseMatch => self.selected_match = None,
+            Action::DismissDisplayWarning => self.display_warning_dismissed = true,
         }
     }
 
@@ -94,6 +102,9 @@ impl Tracker {
         }
         if self.current.game != next.game {
             self.roster_revision = self.roster_revision.wrapping_add(1);
+        }
+        if self.current.display_mode != next.display_mode {
+            self.display_warning_dismissed = false;
         }
         self.current = next;
         true

@@ -1,4 +1,4 @@
-use super::scoreboard::build_entry;
+use super::{fill_rr_changes, scoreboard::build_entry};
 use crate::{
     config::RiotConfig,
     dto::match_data::MatchDetailsResponse,
@@ -6,7 +6,7 @@ use crate::{
     repositories::{MatchProvider, MatchRepository},
     storage::{CachedMatch, Catalog},
 };
-use rucon_core::{Mode, Outcome, summarize};
+use rucon_core::{HistoryEntry, Mode, Outcome, summarize};
 use std::{
     sync::{
         Arc,
@@ -16,6 +16,58 @@ use std::{
 };
 
 struct Fixture(AtomicUsize);
+
+fn history_card(id: &str, mode: Mode) -> Arc<HistoryEntry> {
+    Arc::new(HistoryEntry {
+        match_id: id.into(),
+        mode,
+        local_rr: Some(52),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn rr_changes_match_ids_across_promotions_and_distinguish_zero_from_unknown() {
+    let mut cards =
+        ["win", "loss", "draw", "missing", "absent"].map(|id| history_card(id, Mode::Competitive));
+    let updates = serde_json::from_str(r#"{
+        "Subject":"me", "Matches":[
+            {"MatchID":"draw","RankedRatingEarned":0},
+            {"MatchID":"loss","RankedRatingEarned":-14},
+            {"MatchID":"missing"},
+            {"MatchID":"win","RankedRatingBeforeUpdate":92,"RankedRatingAfterUpdate":12,"RankedRatingEarned":20}
+        ]
+    }"#).unwrap();
+    assert!(fill_rr_changes(&mut cards, "me", || Ok(updates)));
+    assert_eq!(
+        cards.each_ref().map(|e| e.local_rr_change),
+        [Some(20), Some(-14), Some(0), None, None]
+    );
+    assert!(cards.iter().all(|e| e.local_rr == Some(52)));
+}
+
+#[test]
+fn rr_lookup_skips_cached_and_unranked_matches_and_tolerates_unavailable_data() {
+    let mut cards = [
+        history_card("cached", Mode::Competitive),
+        history_card("casual", Mode::Swiftplay),
+        history_card("new", Mode::Competitive),
+    ];
+    Arc::make_mut(&mut cards[0]).local_rr_change = Some(-12);
+    assert!(!fill_rr_changes(&mut cards[..2], "me", || panic!(
+        "unnecessary lookup"
+    )));
+    let original = cards.clone();
+    assert!(!fill_rr_changes(&mut cards, "me", || Err(
+        RiotError::NotFound
+    )));
+    let other = serde_json::from_str(
+        r#"{"Subject":"other","Matches":[{"MatchID":"new","RankedRatingEarned":10}]}"#,
+    )
+    .unwrap();
+    assert!(!fill_rr_changes(&mut cards, "me", || Ok(other)));
+    assert_eq!(cards, original);
+}
 
 impl MatchProvider for Fixture {
     fn fetch(&self, id: &str) -> Result<MatchDetailsResponse> {

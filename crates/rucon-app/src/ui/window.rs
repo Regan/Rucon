@@ -1,7 +1,7 @@
 //! Root GPUI window observing `AppStore` for dynamic auto-sizing and view dispatch.
 
 use crate::ui::{
-    components::{bold, label, resize_height_if_needed, row},
+    components::{bold, label, resize_height_if_needed, row, tooltip_view},
     store::AppStore,
     theme::{colors, layout},
     views,
@@ -12,6 +12,7 @@ use rucon_core::{Action, DisplayMode, Phase, Tab, Tracker};
 pub(crate) struct TrackerWindow {
     store: Entity<AppStore>,
     sized_height: u32,
+    history_scroll: ScrollHandle,
 }
 
 impl TrackerWindow {
@@ -30,6 +31,7 @@ impl TrackerWindow {
         Self {
             store,
             sized_height: initial_height,
+            history_scroll: ScrollHandle::new(),
         }
     }
 
@@ -72,7 +74,7 @@ impl Render for TrackerWindow {
                     views::roster::render(tracker)
                 }
             }
-            Tab::History => views::history::render(tracker, cx),
+            Tab::History => views::history::render(tracker, &self.history_scroll, cx),
         };
 
         let mut root = div()
@@ -85,8 +87,8 @@ impl Render for TrackerWindow {
             .text_size(px(14.))
             .child(views::header::render(store, cx));
 
-        if !tracker.display_mode().supports_overlay() {
-            root = root.child(display_mode_advice_banner(tracker.display_mode()));
+        if tracker.show_display_warning() {
+            root = root.child(display_mode_advice_banner(tracker.display_mode(), cx));
         }
 
         root.child(
@@ -100,7 +102,7 @@ impl Render for TrackerWindow {
     }
 }
 
-fn display_mode_advice_banner(mode: DisplayMode) -> Div {
+fn display_mode_advice_banner(mode: DisplayMode, cx: &Context<TrackerWindow>) -> Div {
     let message = format!(
         "VALORANT is in {} mode. Choose Windowed Fullscreen in Settings → Video → General → Display Mode.",
         mode.label()
@@ -120,5 +122,36 @@ fn display_mode_advice_banner(mode: DisplayMode) -> Div {
                 .bg(rgb(colors::ACCENT_GOLD)),
         )
         .child(bold("Overlay disabled", 12., colors::ACCENT_GOLD))
-        .child(label(message, 12., colors::TEXT_PRIMARY))
+        .child(
+            label(message, 12., colors::TEXT_PRIMARY)
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+        )
+        .child(
+            row()
+                .id("dismiss-display-warning")
+                .role(Role::Button)
+                .aria_label("Dismiss overlay warning")
+                .focusable()
+                .tab_index(0)
+                .size(px(26.))
+                .flex_shrink_0()
+                .justify_center()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(colors::WARN_BORDER)))
+                .focus_visible(|s| s.bg(rgb(colors::WARN_BORDER)))
+                .tooltip(|_, cx| {
+                    tooltip_view(
+                        "Dismiss warning",
+                        "Hide this message until the display mode changes.",
+                        cx,
+                    )
+                })
+                .on_click(cx.listener(|window, _, _, cx| {
+                    window.dispatch(Action::DismissDisplayWarning, cx);
+                }))
+                .child(bold("✕", 13., colors::ACCENT_GOLD)),
+        )
 }

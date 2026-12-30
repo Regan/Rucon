@@ -74,9 +74,16 @@ The sample can be smaller while results load or if a player has fewer eligible m
 
 ## Match history
 
-Open **Match History** and select a VALORANT match to see its scoreboard, including kills, deaths, assists and average damage per round. **Refresh** checks up to 12 of your most recent matches across queues. Rucon keeps up to 30 scoreboards [on disk](docs/architecture.md#local-storage).
+Open **Match History** to see up to 10 matches at a time. Scroll down for older matches. **Refresh** checks up to 12 of your most recent matches across queues. Rucon keeps up to 30 scoreboards [on disk](docs/architecture.md#local-storage).
 
-The scoreboard shows the account level recorded for that match when available. It can differ from the player’s current level.
+For Competitive matches, look under the score for your **RR change**. Green **+18 RR** means you gained 18 points. Red **-14 RR** means you lost 14. Rucon shows **0 RR** when your rating stayed the same and leaves the change blank if VALORANT has no result for that match. The RR beside your rank shows your current rating.
+
+Click a match to see kills, deaths, assists and average damage per round. The scoreboard shows the account level recorded for that match when available. It can differ from the player’s current level. Click **Back** to return to the same place in the list.
+
+<details>
+  <summary><b>Recent matches</b></summary>
+  <img src="docs/images/history.png" alt="Ten recent Competitive matches with RR gains and losses under each score" width="100%" />
+</details>
 
 <details>
   <summary><b>Match History scoreboard</b></summary>
@@ -167,7 +174,9 @@ Check the top right of the desktop window. You can keep the live roster open in 
 | What you see | What to do |
 |---|---|
 | **Auto-show overlay** switched off | Click **Overlay** or use the shortcut shown on the button. Turn the switch on to open the roster automatically at the next agent select or match loading screen. |
-| **Overlay off** with an amber banner | VALORANT is running in **Fullscreen** or **Windowed**. In **Settings → Video → General**, set **Display Mode** to **Windowed Fullscreen**. Rucon detects the change and restores the controls automatically. |
+| **Overlay off** | VALORANT is running in **Fullscreen** or **Windowed**. In **Settings → Video → General**, set **Display Mode** to **Windowed Fullscreen**. Rucon detects the change and restores the controls automatically. |
+
+Click **×** at the right end of the amber banner to dismiss the warning. The **Overlay off** indicator stays visible. Changing tabs or joining a match keeps the banner dismissed. It can return when the display mode changes or you restart Rucon.
 
 <details>
   <summary><b>Auto-show switched off · manual controls available</b></summary>

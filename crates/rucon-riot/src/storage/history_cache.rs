@@ -93,6 +93,8 @@ struct DiskEntry {
     local_rank: Option<u8>,
     #[serde(default)]
     local_rr: Option<u16>,
+    #[serde(default)]
+    local_rr_change: Option<i32>,
     players: Vec<DiskPlayer>,
 }
 
@@ -159,6 +161,7 @@ impl From<&HistoryEntry> for DiskEntry {
             local_hs: e.local_hs,
             local_rank: e.local_rank.map(RankTier::as_u8),
             local_rr: e.local_rr,
+            local_rr_change: e.local_rr_change,
             players: e.players.iter().map(DiskPlayer::from).collect(),
         }
     }
@@ -179,6 +182,7 @@ impl From<DiskEntry> for HistoryEntry {
             local_hs: e.local_hs,
             local_rank: e.local_rank.and_then(RankTier::from_tier),
             local_rr: e.local_rr,
+            local_rr_change: e.local_rr_change,
             players: e.players.into_iter().map(ScoreboardPlayer::from).collect(),
         }
     }
@@ -235,6 +239,18 @@ mod tests {
     }
 
     #[test]
+    fn history_from_before_rr_changes_loads_without_inventing_a_delta() {
+        let stored: DiskEntry = serde_json::from_str(
+            r#"{"id":"m","map":"Bind","mode":2,"started_ms":10,"outcome":1,"score":[13,8],
+                "local_agent":"Sage","local_kda":[12,15,8],"local_acs":162,"local_rr":55,"players":[]}"#,
+        )
+        .unwrap();
+        let entry = HistoryEntry::from(stored);
+        assert_eq!(entry.local_rr, Some(55));
+        assert_eq!(entry.local_rr_change, None);
+    }
+
+    #[test]
     fn round_trips_match_history_entries_and_enforces_recency_cap() {
         let path = std::env::temp_dir().join(format!(
             "rucon_history_cache_test_{}.json",
@@ -255,6 +271,7 @@ mod tests {
             local_hs: Some(31),
             local_rank: RankTier::from_tier(19),
             local_rr: Some(55),
+            local_rr_change: Some(17),
             players: vec![ScoreboardPlayer {
                 puuid: "me".into(),
                 riot_id: RiotId::parse("Ace#001"),

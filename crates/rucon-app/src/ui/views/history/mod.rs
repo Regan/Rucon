@@ -7,7 +7,7 @@ use crate::{
     assets::vectors,
     ui::{
         TrackerWindow,
-        components::{button, tooltip_view},
+        components::{bold, button, tooltip_view},
         theme::colors,
     },
 };
@@ -15,13 +15,26 @@ use gpui::{prelude::*, *};
 use rucon_core::{Outcome, Tracker};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> Div {
+pub(in crate::ui) fn render(
+    tracker: &Tracker,
+    scroll: &ScrollHandle,
+    cx: &Context<TrackerWindow>,
+) -> Div {
     if let Some(id) = tracker.selected_match()
         && let Some(entry) = tracker.history().find(id)
     {
         return scoreboard::render_detail(entry, cx);
     }
-    list::render_list(tracker, cx)
+    list::render_list(tracker, scroll, cx)
+}
+
+fn rr_change(delta: i32) -> Div {
+    let (text, color) = match delta.cmp(&0) {
+        std::cmp::Ordering::Greater => (format!("+{delta} RR"), colors::ACCENT_MINT),
+        std::cmp::Ordering::Less => (format!("{delta} RR"), colors::ACCENT_RED),
+        std::cmp::Ordering::Equal => ("0 RR".to_owned(), colors::TEXT_SECONDARY),
+    };
+    bold(text, 12., color)
 }
 
 pub(super) const fn outcome_style(outcome: Outcome, verbose: bool) -> (&'static str, u32) {

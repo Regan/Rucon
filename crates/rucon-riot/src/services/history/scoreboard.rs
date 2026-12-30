@@ -145,6 +145,7 @@ pub(super) fn build_entry(
         local_hs: local.hs,
         local_rank: local.rank,
         local_rr: None,
+        local_rr_change: None,
         players,
     })
 }

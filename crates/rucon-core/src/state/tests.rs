@@ -14,6 +14,34 @@ fn update(phase: Phase) -> Update {
 }
 
 #[test]
+fn dismissing_the_display_warning_lasts_until_the_display_mode_changes() {
+    let mut tracker = Tracker::default();
+    let mut next = update(Phase::Select);
+    next.display_mode = DisplayMode::Fullscreen;
+    tracker.receive(next.clone());
+    assert!(tracker.show_display_warning());
+    let before = tracker.roster_revision();
+    tracker.dispatch(Action::DismissDisplayWarning);
+    assert!(!tracker.show_display_warning());
+    assert!(!tracker.display_mode().supports_overlay());
+    assert_eq!(tracker.roster_revision(), before);
+    tracker.dispatch(Action::SetTab(Tab::History));
+    next.game.phase = Phase::Live;
+    tracker.receive(next.clone());
+    assert!(!tracker.show_display_warning());
+    next.display_mode = DisplayMode::Windowed;
+    tracker.receive(next.clone());
+    assert!(tracker.show_display_warning());
+    tracker.dispatch(Action::DismissDisplayWarning);
+    next.display_mode = DisplayMode::WindowedFullscreen;
+    tracker.receive(next.clone());
+    assert!(!tracker.show_display_warning());
+    next.display_mode = DisplayMode::Windowed;
+    tracker.receive(next);
+    assert!(tracker.show_display_warning());
+}
+
+#[test]
 fn identical_updates_do_not_redraw() {
     let mut tracker = Tracker::default();
     assert!(tracker.receive(update(Phase::Live)));

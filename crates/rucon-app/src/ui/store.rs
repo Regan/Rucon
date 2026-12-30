@@ -227,7 +227,10 @@ mod tests {
         AppContext, Entity, KeyUpEvent, Keystroke, Modifiers, Task, TestAppContext,
         VisualTestContext, WindowHandle, point, px, size,
     };
-    use rucon_core::{MatchCommands, OverlayState, Tracker};
+    use rucon_core::{
+        Action, DisplayMode, HistoryEntry, HistoryState, MatchCommands, OverlayState, Tab, Tracker,
+        Update,
+    };
 
     struct NoCommands;
     impl MatchCommands for NoCommands {}
@@ -249,6 +252,95 @@ mod tests {
             TrackerWindow::new(store.clone(), height as u32, window, cx)
         });
         (store, main)
+    }
+
+    #[gpui::test]
+    fn history_shows_ten_rows_and_keeps_its_scroll_position_after_back(cx: &mut TestAppContext) {
+        let (store, main) = open_tracker(cx);
+        let mut view = VisualTestContext::from_window(main.into(), cx);
+        let entries = (1..=12)
+            .map(|i| {
+                HistoryEntry {
+                    match_id: i.to_string(),
+                    ..Default::default()
+                }
+                .into()
+            })
+            .collect::<Vec<_>>();
+        let height = store.update(cx, |s, cx| {
+            s.tracker.receive(Update {
+                history: HistoryState::Loading(entries[..10].to_vec()).into(),
+                ..Default::default()
+            });
+            s.dispatch(Action::SetTab(Tab::History), cx);
+            let height = layout::window_height(s.tracker());
+            s.tracker.receive(Update {
+                history: HistoryState::Ready(entries).into(),
+                ..Default::default()
+            });
+            assert_eq!(layout::window_height(s.tracker()), height);
+            height
+        });
+        view.simulate_resize(size(px(layout::WINDOW_WIDTH), px(height)));
+        view.run_until_parked();
+        let last_row = point(px(130.), px(height - layout::HISTORY_BOTTOM_PAD - 4.));
+        let back = point(
+            px(54.),
+            px(layout::HEADER_HEIGHT + layout::HEADING_HEIGHT / 2.),
+        );
+        for expected in ["10", "12", "12"] {
+            view.simulate_click(last_row, Modifiers::default());
+            store.read_with(cx, |s, _| {
+                assert_eq!(s.tracker().selected_match(), Some(expected));
+            });
+            view.simulate_click(back, Modifiers::default());
+            store.read_with(cx, |s, _| assert_eq!(s.tracker().selected_match(), None));
+            if expected == "10" {
+                view.simulate_event(gpui::ScrollEvent {
+                    position: last_row,
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-500.))),
+                    modifiers: Modifiers::default(),
+                    touch_phase: gpui::TouchPhase::Moved,
+                    source: gpui::ScrollSource::Pointer,
+                });
+                view.run_until_parked();
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn clicking_warning_close_reclaims_height_without_enabling_the_overlay(
+        cx: &mut TestAppContext,
+    ) {
+        let (store, main) = open_tracker(cx);
+        let mut view = VisualTestContext::from_window(main.into(), cx);
+        let initial = store.read_with(cx, |s, _| layout::window_height(s.tracker()));
+        store.update(cx, |s, cx| {
+            s.tracker.receive(Update {
+                display_mode: DisplayMode::Windowed,
+                ..Default::default()
+            });
+            s.overlay.on_display_mode(s.tracker.display_mode());
+            cx.notify();
+        });
+        view.run_until_parked();
+        store.read_with(cx, |s, _| {
+            assert_eq!(
+                layout::window_height(s.tracker()),
+                initial + layout::BANNER_HEIGHT
+            );
+        });
+        let close = point(
+            px(layout::WINDOW_WIDTH - 37.),
+            px(layout::HEADER_HEIGHT + layout::BANNER_HEIGHT / 2.),
+        );
+        view.simulate_click(close, Modifiers::default());
+        store.read_with(cx, |s, _| {
+            assert!(!s.tracker.show_display_warning());
+            assert!(!s.overlay.supported());
+            assert_eq!(layout::window_height(s.tracker()), initial);
+        });
+        assert_eq!(cx.windows(), vec![main.into()]);
     }
 
     #[gpui::test]

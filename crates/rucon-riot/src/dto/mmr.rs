@@ -95,6 +95,21 @@ pub(crate) struct LatestCompetitiveUpdate {
     pub(crate) ranked_rating_after_update: u32,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct CompetitiveUpdates {
+    pub(crate) subject: String,
+    pub(crate) matches: Vec<CompetitiveUpdate>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct CompetitiveUpdate {
+    #[serde(rename = "MatchID")]
+    pub(crate) match_id: String,
+    pub(crate) ranked_rating_earned: Option<i32>,
+}
+
 impl MmrResponse {
     /// Summarizes current rank, RR, and lifetime normalized peak rank.
     /// Players with no ranked placements in the current act explicitly resolve to `RankTier::UNRATED`.

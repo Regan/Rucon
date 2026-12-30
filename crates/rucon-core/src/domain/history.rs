@@ -57,6 +57,8 @@ pub struct HistoryEntry {
     pub local_hs: Option<u8>,
     pub local_rank: Option<RankTier>,
     pub local_rr: Option<u16>,
+    /// Signed competitive RR awarded for this match, independent of current RR.
+    pub local_rr_change: Option<i32>,
     pub players: Vec<ScoreboardPlayer>,
 }
 

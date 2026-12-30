@@ -113,6 +113,10 @@ Career requests carry a generation number. Late results from a superseded reques
 
 The [history service](../crates/rucon-riot/src/services/history/mod.rs) loads cached scoreboards for the active account when the session starts. Opening **Match History** from an idle or error state requests a list. **Refresh** requests it again. The service asks for the latest 12 matches across queues and publishes available scoreboards as it goes. Selecting a match queues missing rank and RR lookups for that scoreboard.
 
+The [history list](../crates/rucon-app/src/ui/views/history/list.rs) displays up to 10 rows at a time. The heading and refresh control stay fixed while the cards scroll. The desktop window holds the scroll position so opening a scoreboard and going back preserves the selected row’s position. Scrolling uses the matches already loaded and makes no additional requests.
+
+When Competitive entries lack an RR change, the history worker makes at most one [competitive updates](https://valapidocs.techchrism.me/endpoint/competitive-updates) request for the signed-in player after loading the cards. It checks the account ID and joins `RankedRatingEarned` to the matching `MatchID`. This keeps gains and losses accurate across rank changes. The cache stores this signed value separately from current RR. Older cache entries load with no change recorded. A failed lookup leaves the cards usable.
+
 | | Live roster | Personal match history |
 |---|---|---|
 | Scope | Each player in the current lobby | Signed-in player |
@@ -148,6 +152,7 @@ The desktop and overlay use the [same roster renderer](../crates/rucon-app/src/u
 | Press the registered shortcut or click Overlay | Toggle visibility. Closing the popup leaves the main window open. |
 | Turn off **Auto-show overlay** | Suppress automatic opening on phase changes. Keep the current popup state, manual button and shortcut. |
 | Detect Fullscreen or Windowed | Close the popup and unregister the shortcut. |
+| Dismiss the display warning | Hide the banner and reclaim its height. The **Overlay off** indicator and shortcut restrictions remain in effect. The tracker resets dismissal on a display mode change. |
 | Detect Windowed Fullscreen | Enable the controls and attempt hotkey registration. An unknown display mode also permits the overlay. |
 
 The connected session checks for display mode changes on a 400 ms schedule using [DisplayModeWatcher](../crates/rucon-riot/src/storage/display_mode.rs). The [hotkey handler](../crates/rucon-app/src/hotkey.rs) tries Alt+R, Alt+T, Alt+Shift+R and F9 in order. The header shows the registered shortcut when available.
@@ -183,7 +188,7 @@ Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log time
 | [`domain/match_state.rs`](../crates/rucon-core/src/domain/match_state.rs) | `Phase`, `Mode` (including FFA & career queue mapping), `Stats`, `Player`, and `Match`. |
 | [`domain/history.rs`](../crates/rucon-core/src/domain/history.rs) | `Outcome`, `ScoreboardPlayer`, `HistoryEntry` (`tracker_url`), and `HistoryState`. |
 | [`ports/mod.rs`](../crates/rucon-core/src/ports/mod.rs) | `MatchEvents` (blocking snapshot stream) & `MatchCommands` (non-blocking requests), `Connection`, `DisplayMode`, and `Update`. |
-| [`state/mod.rs`](../crates/rucon-core/src/state/mod.rs) | `Tracker` state transitions (`Action::SetTab`, `OpenMatch`, `CloseMatch`) with snapshot diffing. |
+| [`state/mod.rs`](../crates/rucon-core/src/state/mod.rs) | `Tracker` state transitions (`Action::SetTab`, `OpenMatch`, `CloseMatch`, `DismissDisplayWarning`) with snapshot diffing. |
 | [`state/overlay.rs`](../crates/rucon-core/src/state/overlay.rs) | Pure `OverlayState` auto-show, Windowed Fullscreen gating, and manual toggle state machine (`OverlayEffect`). |
 
 ### rucon-riot

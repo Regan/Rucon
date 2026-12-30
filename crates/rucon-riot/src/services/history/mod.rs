@@ -7,14 +7,17 @@ mod tests;
 
 use crate::{
     config::RiotConfig,
-    dto::{match_data::MatchHistoryResponse, mmr::RankSummary},
+    dto::{
+        match_data::MatchHistoryResponse,
+        mmr::{CompetitiveUpdates, RankSummary},
+    },
     error::RiotError,
     repositories::MatchRepository,
     services::{names::NameDirectory, ranks::RankDirectory},
     storage::{Catalog, HistoryCacheStorage},
     transport::{RiotClient, with_rate_limit_retry},
 };
-use rucon_core::{HistoryEntry, HistoryState, RankTier};
+use rucon_core::{HistoryEntry, HistoryState, Mode, RankTier};
 use scoreboard::{apply_rank_summary, build_entry, set_player_rank};
 use std::{
     collections::{HashMap, VecDeque},
@@ -220,6 +223,7 @@ fn fetch_all(
     let catalog = shared.catalog.read().unwrap().clone();
     let mut entries = Vec::with_capacity(ids.len());
     let mut cache_dirty = false;
+    let mut interrupted = false;
 
     for id in ids {
         if shared.commands.lock().unwrap().closed {
@@ -254,32 +258,86 @@ fn fetch_all(
                 }
             }
             Err(RiotError::NotFound) => continue,
-            Err(RiotError::RateLimited(_)) => {
-                if entries.is_empty() {
-                    publish_state(
-                        shared,
-                        HistoryState::Error("Rate limited by Riot — try again shortly".into()),
-                        wake,
-                    );
-                    return;
-                }
-                break;
-            }
             Err(e) => {
                 if entries.is_empty() {
-                    publish_state(shared, HistoryState::Error(e.to_string()), wake);
+                    let message = match e {
+                        RiotError::RateLimited(_) => {
+                            "Rate limited by Riot — try again shortly".into()
+                        }
+                        other => other.to_string(),
+                    };
+                    publish_state(shared, HistoryState::Error(message), wake);
                     return;
                 }
+                interrupted = true;
                 break;
             }
         }
     }
 
+    // Cards are already visible. Only request the local player's missing changes,
+    // once per refresh, and never follow a failed detail request with more traffic.
+    if !interrupted
+        && !shared.commands.lock().unwrap().closed
+        && fill_rr_changes(&mut entries, &client.puuid, || {
+            client.pd(&format!(
+                "/mmr/v1/players/{}/competitiveupdates?startIndex=0&endIndex={}&queue=competitive",
+                client.puuid, cfg.history_list_limit
+            ))
+        })
+    {
+        let mut cache = shared.cache.lock().unwrap();
+        for entry in &entries {
+            if entry.local_rr_change.is_some()
+                && let Some(stored) = cache.get_mut(&entry.match_id)
+            {
+                *stored = Arc::clone(entry);
+            }
+        }
+        cache_dirty = true;
+    }
     publish_state(shared, HistoryState::Ready(entries), wake);
     if cache_dirty {
         let snapshot = shared.cache.lock().unwrap().clone();
         shared.storage.save(&snapshot);
     }
+}
+
+fn fill_rr_changes(
+    entries: &mut [Arc<HistoryEntry>],
+    subject: &str,
+    fetch: impl FnOnce() -> Result<CompetitiveUpdates, RiotError>,
+) -> bool {
+    let mut missing = entries
+        .iter_mut()
+        .filter(|entry| {
+            entry.mode == Mode::Competitive
+                && entry.local_rr_change.is_none()
+                && !entry.match_id.is_empty()
+        })
+        .peekable();
+    if missing.peek().is_none() {
+        return false;
+    }
+    let Ok(updates) = fetch() else {
+        return false;
+    };
+    if updates.subject != subject {
+        return false;
+    }
+    let mut changed = false;
+    for entry in missing {
+        if let Some(delta) = updates
+            .matches
+            .iter()
+            .find(|update| update.match_id == entry.match_id)
+            .and_then(|update| update.ranked_rating_earned)
+        {
+            Arc::make_mut(entry).local_rr_change = Some(delta);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Fills missing ranks and current RR concurrently across scoped worker threads

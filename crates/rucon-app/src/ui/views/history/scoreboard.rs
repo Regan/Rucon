@@ -38,6 +38,9 @@ pub(super) fn render_detail(entry: &HistoryEntry, cx: &Context<TrackerWindow>) -
             .child(label("–", 15., colors::TEXT_SECONDARY))
             .child(bold(entry.score[1].to_string(), 20., colors::ACCENT_RED));
     }
+    if let Some(delta) = entry.local_rr_change {
+        heading = heading.child(super::rr_change(delta));
+    }
     let when = format_time_ago(entry.started_ms);
     if !when.is_empty() {
         heading = heading.child(label(when, 13., colors::TEXT_MUTED).ml(px(6.)));

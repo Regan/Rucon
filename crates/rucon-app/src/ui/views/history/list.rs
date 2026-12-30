@@ -12,7 +12,11 @@ use crate::{
 use gpui::{prelude::*, *};
 use rucon_core::{Action, Connection, HistoryEntry, HistoryState, Tracker};
 
-pub(super) fn render_list(tracker: &Tracker, cx: &Context<TrackerWindow>) -> Div {
+pub(super) fn render_list(
+    tracker: &Tracker,
+    scroll: &ScrollHandle,
+    cx: &Context<TrackerWindow>,
+) -> Div {
     let state = tracker.history();
     let loading = state.is_loading();
     let entries = state.entries();
@@ -31,20 +35,31 @@ pub(super) fn render_list(tracker: &Tracker, cx: &Context<TrackerWindow>) -> Div
 
     let heading = row()
         .h(px(layout::HEADING_HEIGHT))
+        .flex_shrink_0()
         .justify_between()
         .child(
             row()
                 .gap(px(14.))
                 .child(bold("Match history", 23., colors::TEXT_PRIMARY))
                 .child(label(
-                    "Click a match to inspect the scoreboard",
+                    if entries.len() > layout::HISTORY_VISIBLE_ROWS {
+                        "Scroll for older matches · Click a match to see its scoreboard"
+                    } else {
+                        "Click a match to inspect the scoreboard"
+                    },
                     13.,
                     colors::TEXT_MUTED,
                 )),
         )
         .child(refresh);
 
-    let mut body = div().px(px(24.)).pb(px(20.)).child(heading);
+    let body = div()
+        .h_full()
+        .flex()
+        .flex_col()
+        .px(px(24.))
+        .pb(px(layout::HISTORY_BOTTOM_PAD))
+        .child(heading);
 
     if entries.is_empty() {
         let message = if matches!(
@@ -71,19 +86,19 @@ pub(super) fn render_list(tracker: &Tracker, cx: &Context<TrackerWindow>) -> Div
         );
     }
 
-    let mut list = div().flex().flex_col().gap(px(layout::HISTORY_CARD_GAP));
+    let mut list = div()
+        .id("history-list")
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .h(px(layout::history_list_height(entries.len())))
+        .gap(px(layout::HISTORY_CARD_GAP))
+        .overflow_y_scroll()
+        .track_scroll(scroll);
     for (i, entry) in entries.iter().enumerate() {
         list = list.child(history_card(entry, i, cx));
     }
-    body = body.child(list);
-    if loading {
-        body = body.child(row().h(px(40.)).justify_center().child(label(
-            "Loading more matches …",
-            12.,
-            colors::TEXT_MUTED,
-        )));
-    }
-    body
+    body.child(list)
 }
 
 fn history_card(entry: &HistoryEntry, i: usize, cx: &Context<TrackerWindow>) -> Stateful<Div> {
@@ -113,6 +128,7 @@ fn history_card(entry: &HistoryEntry, i: usize, cx: &Context<TrackerWindow>) -> 
     let mut card = row()
         .id(("history-match", i))
         .h(px(layout::HISTORY_CARD_HEIGHT))
+        .flex_shrink_0()
         .pl(px(12.))
         .pr(px(16.))
         .bg(rgb(if i.is_multiple_of(2) {
@@ -152,7 +168,17 @@ fn history_card(entry: &HistoryEntry, i: usize, cx: &Context<TrackerWindow>) -> 
                         .child(label(when, 11., colors::TEXT_MUTED)),
                 ),
         )
-        .child(score_el)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(2.))
+                .child(score_el)
+                .when_some(entry.local_rr_change, |score, delta| {
+                    score.child(super::rr_change(delta))
+                }),
+        )
         .child(
             div()
                 .w(px(124.))
