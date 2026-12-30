@@ -1,22 +1,35 @@
-# Ruvealer 0.3
+# Ruvealer 0.4
 
-Run **Ruvealer.exe**. This Windows build is a standalone Rust and GPUI application. It does not launch a web browser, require a companion app, read session credentials, monitor the clipboard or capture windows.
+Lightweight VALORANT live match tracker built with Rust and GPUI.
 
-## What works
+## What it does
 
-- VALORANT game-log detection for the menu, agent selection, a live match and return to the menu. It reads new lines from `%LOCALAPPDATA%\VALORANT\Saved\Logs\ShooterGame.log`. Map, completed rounds and Swiftplay are displayed when the log gives a recognizable marker.
-- **Preview** shows fictional players. Select **Agent select** for teammates only or **Live match** for both teams. **Career** shows recent statistics. Click the mode button to change the filter. A real game phase change closes the preview.
-- Thirty agent portraits are embedded in the executable. No runtime image requests are made.
-- Local history calculations filter by queue, order newest first, and use at most 20 matches per player. K/D, ACS and HS% use totals. Unlabeled summaries stay separate under Legacy.
+- Connects directly to the running Riot Client local API (`%LOCALAPPDATA%\Riot Games\Riot Client\Config\lockfile`) instead of scraping game logs.
+- Detects menus, agent select (`pregame`), and live matches (`core-game`), including map, queue, and live round score from presence data.
+- Displays career statistics (current rank, peak rank, K/D, Win %, ACS, HS %, and games from up to 10 recent matches) for the current game mode.
+  - During **Agent select**, shows teammates' career stats for the current queue along with agent pick/lock state.
+  - During a **Live match**, shows both teams' career stats and the live round score. (Riot's API does not expose live per-player in-match K/D/A, so no empty scoreboard tab is shown.)
+- Player names are clickable and open each player's [Tracker.gg](https://tracker.gg/valorant) profile in your default browser.
+- Agent portraits are embedded in the executable; agent/map UUID metadata is fetched from [valorant-api.com](https://valorant-api.com) and cached locally.
 
-## Current limit
+## Build and test
 
-Automatic live player names, ranks and online match history are not connected. The game log contains match transitions and round markers, but it does not supply a complete roster. Player data stays unavailable when no real records are present.
+```powershell
+cargo build --release
+cargo test --workspace
+```
 
-## Source and testing
+Optional preview flags for inspecting the UI without a live match:
 
-Build with `cargo build --release --locked` and run tests with `cargo test --release --locked`. For log replay, set `RUVEALER_REPLAY` to a completed local match log and run `cargo test --release replay -- --ignored --nocapture`.
+```powershell
+cargo run -- --select
+cargo run -- --preview
+```
 
-The native data model retains support for local JSON test records at `%LOCALAPPDATA%\Ruvealer-match.json` and `%LOCALAPPDATA%\Ruvealer-profiles.json`. The game does not generate these files. See the fixtures in src/feed.rs. No automatic network retrieval or external adapter is included.
+Live API smoke test while Riot Client / VALORANT is running:
+
+```powershell
+cargo test -p ruvealer-riot live_probe -- --ignored --nocapture
+```
 
 Agent artwork © Riot Games, sourced through the public [VALORANT-API agent catalog](https://valorant-api.com/v1/agents?isPlayableCharacter=true). Ruvealer is an independent project and is not endorsed by Riot Games.

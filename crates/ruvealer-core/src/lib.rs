@@ -1,30 +1,32 @@
-//! Match rules and application state. This crate has no IO or UI dependencies.
+//! Match model and application state. This crate has no IO or UI dependencies.
 
 mod history;
 mod model;
-mod roster;
 mod tracker;
 
-pub use history::{Game, HISTORY_LIMIT, Profile, Profiles};
-pub use model::{Career, Match, Mode, Phase, Player, TEAM_SIZE};
-pub use roster::{MatchState, Snapshot};
-pub use tracker::{Action, Panel, Preview, StatView, Tracker};
+pub use history::{Game, HISTORY_LIMIT, normalize_tier, summarize};
+pub use model::{Career, Match, Mode, Phase, Player, Stats};
+pub use tracker::{Preview, Tracker};
 
 /// A source supplies complete replacements, never deltas to an earlier roster.
 pub trait MatchSource {
-    /// Return None if the last update is still current. An empty match clears it.
+    /// Return None if the last update is still current.
     fn poll(&mut self) -> Option<Update>;
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Update {
     pub game: Match,
-    pub status: SourceStatus,
+    pub connection: Connection,
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
-pub struct SourceStatus {
-    pub log_found: bool,
-    pub has_snapshot: bool,
-    pub bad_profiles: bool,
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum Connection {
+    /// The Riot Client lockfile is missing.
+    #[default]
+    ClientClosed,
+    /// The Riot Client is running but VALORANT has not been launched.
+    GameClosed,
+    Connected,
+    Error(String),
 }

@@ -4,7 +4,7 @@ mod ui;
 
 use gpui::{prelude::*, *};
 use ruvealer_core::{Preview, Tracker};
-use ruvealer_local::LocalMatchSource;
+use ruvealer_riot::RiotSource;
 use ui::TrackerWindow;
 
 fn main() {
@@ -17,11 +17,11 @@ fn main() {
         Some("--select") => Some(Preview::Select),
         _ => None,
     };
-    let source = LocalMatchSource::local();
+    let source = RiotSource::start();
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
-            let bounds = Bounds::centered(None, size(px(980.), px(720.)), cx);
+            let bounds = Bounds::centered(None, size(px(1000.), px(720.)), cx);
             cx.open_window(
                 WindowOptions {
                     titlebar: Some(TitlebarOptions {
@@ -29,7 +29,7 @@ fn main() {
                         ..Default::default()
                     }),
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(830.), px(490.))),
+                    window_min_size: Some(size(px(860.), px(490.))),
                     ..Default::default()
                 },
                 move |_, cx| {

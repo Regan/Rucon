@@ -1,173 +1,59 @@
 use super::Preview;
-use crate::{Career, HISTORY_LIMIT, Match, Mode, Phase, Player, TEAM_SIZE};
+use crate::{Career, Match, Mode, Phase, Player, Stats};
 
-// These fictional records only enter the UI through an explicit preview action.
+// Fictional players, only shown with the --preview or --select flags.
 pub(super) fn sample(preview: Preview) -> Match {
     let phase = match preview {
         Preview::Select => Phase::Select,
         Preview::Live => Phase::Live,
     };
-    let mut players = Vec::with_capacity(if phase == Phase::Select {
-        TEAM_SIZE
-    } else {
-        2 * TEAM_SIZE
-    });
     let rows = [
-        (
-            "Kestrel#007",
-            "Jett",
-            22,
-            [17, 11, 3],
-            1.24,
-            57,
-            250,
-            31,
-            72,
-            24,
-        ),
-        (
-            "Orbit#SUN",
-            "Omen",
-            21,
-            [14, 12, 6],
-            1.12,
-            51,
-            221,
-            24,
-            48,
-            23,
-        ),
-        (
-            "Nova#321",
-            "Sova",
-            20,
-            [12, 13, 8],
-            1.02,
-            49,
-            204,
-            21,
-            56,
-            22,
-        ),
-        ("", "Sage", 0, [9, 11, 10], 0., 0, 0, 0, 0, 0),
-        (
-            "Halcyon#NXT",
-            "Cypher",
-            22,
-            [10, 9, 4],
-            1.08,
-            54,
-            216,
-            27,
-            38,
-            23,
-        ),
-        (
-            "Solstice#003",
-            "Raze",
-            23,
-            [18, 10, 2],
-            1.32,
-            61,
-            271,
-            25,
-            78,
-            24,
-        ),
-        (
-            "Pine#122",
-            "Breach",
-            20,
-            [12, 14, 7],
-            1.01,
-            50,
-            210,
-            23,
-            54,
-            21,
-        ),
-        (
-            "Muse#HEY",
-            "Clove",
-            21,
-            [10, 13, 3],
-            0.97,
-            46,
-            198,
-            19,
-            26,
-            23,
-        ),
-        (
-            "Koi#WAV",
-            "Killjoy",
-            19,
-            [9, 12, 2],
-            0.92,
-            47,
-            189,
-            28,
-            91,
-            21,
-        ),
-        (
-            "Ember#101",
-            "Fade",
-            22,
-            [7, 13, 6],
-            1.11,
-            53,
-            231,
-            26,
-            42,
-            24,
-        ),
+        ("Kestrel#007", "Jett", 22, 24, 1.24, 60, 250, 31),
+        ("Orbit#SUN", "Omen", 21, 23, 1.12, 50, 221, 24),
+        ("Nova#321", "Sova", 20, 22, 1.02, 50, 204, 21),
+        ("", "Sage", 19, 21, 0.98, 50, 196, 22),
+        ("Halcyon#NXT", "Cypher", 22, 23, 1.08, 40, 216, 27),
+        ("Solstice#003", "Raze", 23, 24, 1.32, 70, 271, 25),
+        ("Pine#122", "Breach", 20, 21, 1.01, 50, 210, 23),
+        ("Muse#HEY", "Clove", 21, 23, 0.97, 40, 198, 19),
+        ("Koi#WAV", "Killjoy", 0, 0, 0., 0, 0, 0),
+        ("Ember#101", "Fade", 22, 24, 1.11, 60, 231, 26),
     ];
-    for (i, (name, agent, rank, kda, kd, win, acs, hs, games, peak)) in rows.into_iter().enumerate()
-    {
-        if i >= TEAM_SIZE && phase == Phase::Select {
-            break;
-        }
-        players.push(Player {
-            name: name.into(),
-            agent: agent.into(),
-            rank: (rank > 0).then_some(rank),
-            teammate: i < TEAM_SIZE,
-            local: i == 0,
-            locked: i != 2 && i != 4,
-            kda: (phase == Phase::Live).then_some(kda),
-            career: Mode::QUEUES
-                .into_iter()
-                .enumerate()
-                .filter(|_| games > 0)
-                .map(|(j, mode)| {
-                    let count = if j == 0 {
-                        HISTORY_LIMIT
-                    } else {
-                        (8 + (i + j) % 13) as u16
-                    };
-                    let wins =
-                        (f32::from(count) * ((win as f32 + (j as f32 * 1.7)) / 100.)).round();
-                    Career {
-                        mode,
-                        rank: Some(rank),
-                        kd: kd + 0.03 * j as f32,
-                        win: (100. * wins / f32::from(count)).round() as u8,
-                        acs: acs + 4 * j as u16,
-                        hs: hs + j as u8,
-                        games: count,
-                        peak: Some(peak),
-                    }
-                })
-                .collect(),
-        });
-    }
+    let players = rows
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| phase == Phase::Live || *i < 5)
+        .map(|(i, (name, agent, rank, peak, kd, win, acs, hs))| {
+            let hidden = name.is_empty();
+            Player {
+                puuid: format!("sample-{i}"),
+                name: name.into(),
+                agent: agent.into(),
+                local: i == 0,
+                teammate: i < 5,
+                locked: i != 2 && i != 4,
+                hidden,
+                rank: Some(rank),
+                peak: (peak > 0).then_some(peak),
+                stats: if win == 0 {
+                    Stats::Empty
+                } else {
+                    Stats::Ready(Career {
+                        games: 10,
+                        win,
+                        kd,
+                        acs,
+                        hs,
+                    })
+                },
+            }
+        })
+        .collect();
     Match {
         phase,
         mode: Mode::Competitive,
         map: "Ascent".into(),
-        players,
         score: (phase == Phase::Live).then_some([8, 6]),
-        ..Match::default()
+        players,
     }
 }

@@ -1,5 +1,3 @@
-pub const TEAM_SIZE: usize = 5;
-
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     #[default]
@@ -8,106 +6,162 @@ pub enum Phase {
     Live,
 }
 
-#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+/// Queues known to the VALORANT match history API.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Mode {
     #[default]
     Unknown,
+    Custom,
     Competitive,
-    Swiftplay,
     Unrated,
+    Swiftplay,
     SpikeRush,
-    TeamDeathmatch,
     Deathmatch,
+    TeamDeathmatch,
+    Escalation,
+    Replication,
     Premier,
-    Legacy,
 }
 
 impl Mode {
-    pub const QUEUES: [Mode; 7] = [
-        Self::Competitive,
-        Self::Swiftplay,
-        Self::Unrated,
-        Self::SpikeRush,
-        Self::TeamDeathmatch,
-        Self::Deathmatch,
-        Self::Premier,
-    ];
+    pub fn from_queue(queue: &str) -> Self {
+        match queue.trim().to_ascii_lowercase().as_str() {
+            "competitive" => Self::Competitive,
+            "unrated" => Self::Unrated,
+            "swiftplay" => Self::Swiftplay,
+            "spikerush" => Self::SpikeRush,
+            "deathmatch" => Self::Deathmatch,
+            "hurm" => Self::TeamDeathmatch,
+            "ggteam" => Self::Escalation,
+            "onefa" => Self::Replication,
+            "premier" => Self::Premier,
+            "" | "custom" => Self::Custom,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Queue id used by the match history endpoint.
+    pub fn queue(self) -> &'static str {
+        match self.career_mode() {
+            Self::Unrated => "unrated",
+            Self::Swiftplay => "swiftplay",
+            Self::SpikeRush => "spikerush",
+            Self::Deathmatch => "deathmatch",
+            Self::TeamDeathmatch => "hurm",
+            Self::Escalation => "ggteam",
+            Self::Replication => "onefa",
+            Self::Premier => "premier",
+            _ => "competitive",
+        }
+    }
+
+    /// Custom games and unrecognised queues have no history of their own, so
+    /// they use competitive career statistics.
+    pub fn career_mode(self) -> Self {
+        match self {
+            Self::Unknown | Self::Custom => Self::Competitive,
+            mode => mode,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
+            Self::Unknown => "Unknown queue",
+            Self::Custom => "Custom game",
             Self::Competitive => "Competitive",
-            Self::Swiftplay => "Swiftplay",
             Self::Unrated => "Unrated",
+            Self::Swiftplay => "Swiftplay",
             Self::SpikeRush => "Spike Rush",
-            Self::TeamDeathmatch => "Team DM",
             Self::Deathmatch => "Deathmatch",
+            Self::TeamDeathmatch => "Team Deathmatch",
+            Self::Escalation => "Escalation",
+            Self::Replication => "Replication",
             Self::Premier => "Premier",
-            Self::Unknown => "Select mode",
-            Self::Legacy => "Legacy",
         }
     }
 }
 
-#[derive(Default, Clone, PartialEq, Debug)]
+/// Totals over a player's most recent matches in a single queue.
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
 pub struct Career {
-    pub mode: Mode,
-    pub rank: Option<u8>,
-    pub kd: f32,
+    pub games: u16,
     pub win: u8,
+    pub kd: f32,
     pub acs: u16,
     pub hs: u8,
-    pub games: u16,
-    pub peak: Option<u8>,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+pub enum Stats {
+    #[default]
+    Loading,
+    Ready(Career),
+    /// The player has no recent matches in this queue.
+    Empty,
+    Unavailable,
 }
 
 #[derive(Default, Clone, PartialEq, Debug)]
 pub struct Player {
+    pub puuid: String,
+    /// Riot ID as `name#tag`. Empty until resolved or when hidden.
     pub name: String,
     pub agent: String,
     pub local: bool,
     pub teammate: bool,
     pub locked: bool,
+    pub hidden: bool,
     pub rank: Option<u8>,
-    pub kda: Option<[u16; 3]>,
-    pub career: Vec<Career>,
-}
-
-#[derive(PartialEq, Default, Debug)]
-pub struct Match {
-    pub mode: Mode,
-    pub phase: Phase,
-    pub completed: u16,
-    pub map: String,
-    pub score: Option<[u16; 2]>,
-    pub players: Vec<Player>,
+    pub peak: Option<u8>,
+    pub stats: Stats,
 }
 
 impl Player {
-    pub fn career_for(&self, mode: Mode) -> Option<&Career> {
-        self.career.iter().find(|entry| entry.mode == mode)
+    pub fn riot_id(&self) -> Option<(&str, &str)> {
+        if self.hidden {
+            return None;
+        }
+        self.name
+            .rsplit_once('#')
+            .filter(|(name, tag)| !name.trim().is_empty() && !tag.trim().is_empty())
     }
+
+    /// Tracker.gg profile for a visible Riot ID.
+    pub fn tracker_url(&self) -> Option<String> {
+        let (name, tag) = self.riot_id()?;
+        Some(format!(
+            "https://tracker.gg/valorant/profile/riot/{}%23{}/overview",
+            encode(name.trim()),
+            encode(tag.trim())
+        ))
+    }
+}
+
+fn encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[derive(Default, Clone, PartialEq, Debug)]
+pub struct Match {
+    pub phase: Phase,
+    pub mode: Mode,
+    pub map: String,
+    /// Live round score as [your team, opponents].
+    pub score: Option<[u16; 2]>,
+    pub players: Vec<Player>,
 }
 
 impl Match {
     pub fn team(&self, teammate: bool) -> impl Iterator<Item = &Player> + Clone {
         self.players.iter().filter(move |p| p.teammate == teammate)
-    }
-
-    /// Missing scoreboards are different from reported zeroes.
-    pub fn team_totals(&self, teammate: bool) -> Option<[u32; 3]> {
-        self.team(teammate)
-            .filter_map(|p| p.kda)
-            .map(|stats| stats.map(u32::from))
-            .reduce(|a, b| std::array::from_fn(|i| a[i] + b[i]))
-    }
-
-    pub fn available_modes(&self) -> impl Iterator<Item = Mode> {
-        let legacy = self
-            .players
-            .iter()
-            .any(|p| p.career_for(Mode::Legacy).is_some());
-        Mode::QUEUES
-            .into_iter()
-            .chain(legacy.then_some(Mode::Legacy))
     }
 }
 
@@ -116,22 +170,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scoreboard_ignores_missing_players_and_separates_teams() {
-        let mut game = Match::default();
-        assert_eq!(game.team_totals(true), None);
-        for (teammate, kda) in [
-            (true, Some([3, 0, 2])),
-            (false, Some([0, 0, 0])),
-            (true, None),
-            (true, Some([1, 1, 4])),
-        ] {
-            game.players.push(Player {
-                teammate,
-                kda,
-                ..Default::default()
-            });
-        }
-        assert_eq!(game.team_totals(true), Some([4, 1, 6]));
-        assert_eq!(game.team_totals(false), Some([0, 0, 0]));
+    fn tracker_links_encode_riot_ids_and_skip_hidden_players() {
+        let mut p = Player {
+            name: "Ace Of #EU1".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            p.tracker_url().unwrap(),
+            "https://tracker.gg/valorant/profile/riot/Ace%20Of%23EU1/overview"
+        );
+        p.name = "Ünï#ab".into();
+        assert!(p.tracker_url().unwrap().contains("%C3%9Cn%C3%AF%23ab"));
+        p.hidden = true;
+        assert!(p.tracker_url().is_none());
+        p.hidden = false;
+        p.name = "NoTag".into();
+        assert!(p.tracker_url().is_none());
+    }
+
+    #[test]
+    fn custom_games_use_competitive_history() {
+        assert_eq!(Mode::from_queue("").queue(), "competitive");
+        assert_eq!(Mode::from_queue("hurm"), Mode::TeamDeathmatch);
+        assert_eq!(Mode::from_queue("hurm").queue(), "hurm");
+        assert_eq!(Mode::from_queue("snowball").career_mode(), Mode::Competitive);
     }
 }

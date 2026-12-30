@@ -7,8 +7,11 @@ mod table;
 mod theme;
 
 use gpui::{prelude::*, *};
-use ruvealer_core::{Action, MatchSource, Panel, Tracker};
+use ruvealer_core::{MatchSource, Phase, Tracker};
+use std::time::Duration;
 use theme::{BG, MID};
+
+const UI_POLL: Duration = Duration::from_millis(250);
 
 pub(crate) struct TrackerWindow {
     tracker: Tracker,
@@ -19,32 +22,24 @@ pub(crate) struct TrackerWindow {
 impl TrackerWindow {
     pub(crate) fn new(
         tracker: Tracker,
-        mut source: impl MatchSource + Send + 'static,
+        mut source: impl MatchSource + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Network IO runs on the source's own thread; polling only drains a channel.
         let polling = cx.spawn(async move |this, cx| {
             loop {
-                // Only one poll can be in flight. File IO and parsing stay off the UI thread.
-                let (next, update) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let result = source.poll();
-                        (source, result)
-                    })
-                    .await;
-                source = next;
-
-                let Ok(delay) = this.update(cx, |window, cx| {
+                let update = source.poll();
+                let alive = this.update(cx, |window, cx| {
                     if let Some(update) = update
                         && window.tracker.receive(update)
                     {
                         cx.notify();
                     }
-                    window.tracker.poll_interval()
-                }) else {
+                });
+                if alive.is_err() {
                     break;
-                };
-                cx.background_executor().timer(delay).await;
+                }
+                cx.background_executor().timer(UI_POLL).await;
             }
         });
         Self {
@@ -52,25 +47,14 @@ impl TrackerWindow {
             _polling: polling,
         }
     }
-
-    fn on_action(
-        cx: &Context<Self>,
-        action: Action,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-        cx.listener(move |window, _, _, cx| {
-            window.tracker.dispatch(action);
-            cx.notify();
-        })
-    }
 }
 
 impl Render for TrackerWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match self.tracker.panel() {
-            Panel::Waiting => Self::waiting(),
-            Panel::Roster => self.roster(cx),
-            Panel::Modes => self.picker(cx),
-            Panel::Help => Self::help(cx),
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let content = if self.tracker.game().phase == Phase::Waiting {
+            self.waiting()
+        } else {
+            self.roster()
         };
         div()
             .size_full()
@@ -80,7 +64,7 @@ impl Render for TrackerWindow {
             .text_color(rgb(MID))
             .font_family("Segoe UI")
             .text_size(px(14.))
-            .child(self.header(cx))
+            .child(self.header())
             .child(
                 div()
                     .id("main")
@@ -89,6 +73,5 @@ impl Render for TrackerWindow {
                     .overflow_y_scroll()
                     .child(content),
             )
-            .child(self.footer(cx))
     }
 }
