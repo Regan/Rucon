@@ -1,48 +1,53 @@
-//! Live match data from the Riot Client's local API.
+//! Riot Client local & remote API adapter implementing `ruvealer_core::MatchSource`.
 //!
-//! The Riot Client writes a lockfile with a local port and password. That
-//! grants access to the local API (presence, tokens, session info), and the
-//! tokens it issues authorise the same remote VALORANT endpoints the game uses
-//! for pre-game, core-game, names, ranks and match history.
+//! Reads the Riot Client lockfile to authenticate against local (`127.0.0.1`)
+//! and authorized VALORANT shard endpoints (`glz`, `pd`, `shared`).
 
-mod careers;
-mod catalog;
-mod client;
-mod match_history;
-mod session;
+mod config;
+mod dto;
+mod error;
+mod services;
+mod storage;
+mod transport;
 
-use client::{Error, Riot};
+use config::{AppPaths, RiotConfig};
+use error::RiotError;
 use ruvealer_core::{Connection, HistoryState, Match, MatchSource, Update};
-use session::Session;
+use services::LiveSession;
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
     thread,
     time::Duration,
 };
+use transport::RiotClient;
 
-const RECONNECT: Duration = Duration::from_secs(3);
-
+/// Supervised background adapter streaming live match and history snapshots.
 pub struct RiotSource {
     rx: Receiver<Update>,
     history_flag: Arc<AtomicBool>,
-    wake_tx: Arc<std::sync::Mutex<Option<Sender<()>>>>,
+    wake_tx: Arc<Mutex<Option<Sender<()>>>>,
 }
 
 impl RiotSource {
-    /// Starts the polling thread. It stops when this value is dropped.
+    /// Spawns the background Riot session supervisor thread.
+    /// The thread exits cleanly once `RiotSource` is dropped.
     pub fn start() -> Self {
         let (tx, rx) = channel();
         let history_flag = Arc::new(AtomicBool::new(false));
-        let wake_tx = Arc::new(std::sync::Mutex::new(None));
+        let wake_tx = Arc::new(Mutex::new(None));
         let (flag, wake_slot) = (history_flag.clone(), wake_tx.clone());
+        let paths = AppPaths::from_env();
+        let cfg = RiotConfig::default();
+
         thread::Builder::new()
             .name("riot-session".into())
-            .spawn(move || run(&tx, &flag, &wake_slot))
-            .expect("failed to start the Riot session thread");
+            .spawn(move || supervise(&tx, &flag, &wake_slot, paths, cfg))
+            .expect("failed to start Riot session thread");
+
         Self {
             rx,
             history_flag,
@@ -64,13 +69,14 @@ impl MatchSource for RiotSource {
     }
 }
 
-struct Sink<'a> {
+struct SnapshotSink<'a> {
     tx: &'a Sender<Update>,
     last: Option<Update>,
 }
 
-impl Sink<'_> {
-    /// Returns false once the receiver is gone.
+impl SnapshotSink<'_> {
+    /// Publishes an update only when it differs from the previous snapshot.
+    /// Returns `false` once the receiver has been dropped.
     fn send(&mut self, update: Update) -> bool {
         if self.last.as_ref() == Some(&update) {
             return true;
@@ -80,8 +86,12 @@ impl Sink<'_> {
     }
 
     fn last_game(&self) -> Match {
-        self.last.as_ref().map(|u| u.game.clone()).unwrap_or_default()
+        self.last
+            .as_ref()
+            .map(|u| u.game.clone())
+            .unwrap_or_default()
     }
+
     fn last_history(&self) -> HistoryState {
         self.last
             .as_ref()
@@ -90,47 +100,43 @@ impl Sink<'_> {
     }
 }
 
-fn closed(e: &Error) -> Connection {
-    match e {
-        Error::ClientClosed => Connection::ClientClosed,
-        Error::GameClosed => Connection::GameClosed,
-        e => Connection::Error(e.to_string()),
-    }
-}
-
-fn run(
+fn supervise(
     tx: &Sender<Update>,
     history_flag: &AtomicBool,
-    wake_slot: &std::sync::Mutex<Option<Sender<()>>>,
+    wake_slot: &Mutex<Option<Sender<()>>>,
+    paths: AppPaths,
+    cfg: RiotConfig,
 ) {
-    let mut sink = Sink { tx, last: None };
+    let mut sink = SnapshotSink { tx, last: None };
     loop {
-        let riot = match Riot::connect() {
-            Ok(riot) => Arc::new(riot),
-            Err(e) => {
+        let client = match RiotClient::connect(&paths, &cfg) {
+            Ok(client) => Arc::new(client),
+            Err(err) => {
                 let update = Update {
                     game: Match::default(),
-                    connection: closed(&e),
+                    connection: err.to_connection(),
                     history: HistoryState::Idle,
                 };
                 if !sink.send(update) {
                     return;
                 }
-                thread::sleep(RECONNECT);
+                thread::sleep(cfg.reconnect_delay);
                 continue;
             }
         };
-        let (wake_tx, wake) = channel();
+
+        let (wake_tx, wake_rx) = channel();
         *wake_slot.lock().unwrap() = Some(wake_tx.clone());
-        let mut session = Session::new(riot, wake_tx);
-        let mut failures = 0u32;
+        let mut session = LiveSession::new(client, paths.clone(), cfg, wake_tx);
+        let mut consecutive_failures = 0u32;
+
         loop {
             if history_flag.swap(false, Ordering::SeqCst) {
                 session.request_history();
             }
             match session.tick() {
                 Ok((game, delay)) => {
-                    failures = 0;
+                    consecutive_failures = 0;
                     let update = Update {
                         game,
                         connection: Connection::Connected,
@@ -139,69 +145,72 @@ fn run(
                     if !sink.send(update) {
                         return;
                     }
-                    // Career / history workers wake the loop early so results appear promptly.
-                    if wake.recv_timeout(delay).is_ok() {
+                    if wake_rx.recv_timeout(delay).is_ok() {
                         thread::sleep(Duration::from_millis(120));
-                        while wake.try_recv().is_ok() {}
+                        while wake_rx.try_recv().is_ok() {}
                     }
                 }
-                Err(e @ (Error::ClientClosed | Error::GameClosed)) => {
+                Err(err @ (RiotError::ClientClosed | RiotError::GameClosed)) => {
                     sink.send(Update {
                         game: Match::default(),
-                        connection: closed(&e),
+                        connection: err.to_connection(),
                         history: HistoryState::Idle,
                     });
                     break;
                 }
-                Err(e) => {
-                    failures += 1;
-                    // Keep the last roster through brief outages.
-                    if failures >= 3 {
+                Err(err) => {
+                    consecutive_failures += 1;
+                    if consecutive_failures >= 3 {
                         let update = Update {
                             game: sink.last_game(),
-                            connection: closed(&e),
+                            connection: err.to_connection(),
                             history: sink.last_history(),
                         };
                         if !sink.send(update) {
                             return;
                         }
                     }
-                    if failures >= 20 {
+                    if consecutive_failures >= 20 {
                         break;
                     }
-                    let wait = match e {
-                        Error::RateLimited(wait) => wait.min(Duration::from_secs(30)),
-                        _ => RECONNECT,
+                    let wait = match err {
+                        RiotError::RateLimited(wait) => wait.min(Duration::from_secs(30)),
+                        _ => cfg.reconnect_delay,
                     };
                     thread::sleep(wait);
                 }
             }
         }
+
         *wake_slot.lock().unwrap() = None;
-        thread::sleep(RECONNECT);
+        thread::sleep(cfg.reconnect_delay);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ruvealer_core::Stats;
+    use std::time::Instant;
 
     /// Live smoke test against a running Riot Client / VALORANT instance.
     /// Run with: `cargo test -p ruvealer-riot live_probe -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn live_probe() {
-        let riot = match Riot::connect() {
-            Ok(r) => Arc::new(r),
+        let paths = AppPaths::from_env();
+        let cfg = RiotConfig::default();
+        let client = match RiotClient::connect(&paths, &cfg) {
+            Ok(c) => Arc::new(c),
             Err(e) => {
-                println!("Riot::connect() -> {e}");
+                println!("RiotClient::connect() -> {e}");
                 return;
             }
         };
-        println!("Connected: region={} shard={}", riot.region, riot.shard);
+        println!("Connected: region={} shard={}", client.region, client.shard);
         let (wake_tx, wake_rx) = channel();
-        let mut session = Session::new(riot, wake_tx);
-        let start = std::time::Instant::now();
+        let mut session = LiveSession::new(client, paths, cfg, wake_tx);
+        let start = Instant::now();
         match session.tick() {
             Ok((game, delay)) => {
                 println!(
@@ -220,22 +229,18 @@ mod tests {
                         let loading = g
                             .players
                             .iter()
-                            .filter(|p| p.stats == ruvealer_core::Stats::Loading)
+                            .filter(|p| p.stats == Stats::Loading)
                             .count();
                         let ready = g
                             .players
                             .iter()
-                            .filter(|p| matches!(p.stats, ruvealer_core::Stats::Ready(_)))
+                            .filter(|p| matches!(p.stats, Stats::Ready(_)))
                             .count();
-                        let empty = g
-                            .players
-                            .iter()
-                            .filter(|p| p.stats == ruvealer_core::Stats::Empty)
-                            .count();
+                        let empty = g.players.iter().filter(|p| p.stats == Stats::Empty).count();
                         let unavail = g
                             .players
                             .iter()
-                            .filter(|p| p.stats == ruvealer_core::Stats::Unavailable)
+                            .filter(|p| p.stats == Stats::Unavailable)
                             .count();
                         let ranked = g.players.iter().filter(|p| p.rank.is_some()).count();
                         println!(
@@ -249,7 +254,7 @@ mod tests {
                     }
                 }
             }
-            Err(e) => println!("Session::tick() -> {e}"),
+            Err(e) => println!("LiveSession::tick() -> {e}"),
         }
     }
 }

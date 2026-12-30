@@ -1,0 +1,100 @@
+//! Decoded base64 private payload from local `/chat/v4/presences`.
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::Value;
+
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Presence {
+    pub(crate) state: String,
+    pub(crate) queue: String,
+    pub(crate) map: String,
+    pub(crate) score: Option<[u16; 2]>,
+    pub(crate) party: String,
+    pub(crate) version: String,
+}
+
+impl Presence {
+    /// Decodes either the legacy flat presence JSON or newer nested presence JSON.
+    pub(crate) fn parse_base64(private: &str) -> Option<Self> {
+        let data: Value = serde_json::from_slice(&STANDARD.decode(private.trim()).ok()?).ok()?;
+        let score = number(&data, "partyOwnerMatchScoreAllyTeam")
+            .zip(number(&data, "partyOwnerMatchScoreEnemyTeam"))
+            .map(|(a, b)| [a, b]);
+        let map = {
+            let m = text(&data, "matchMap");
+            if m.is_empty() {
+                text(&data, "partyOwnerMatchMap")
+            } else {
+                m
+            }
+        };
+        Some(Self {
+            state: text(&data, "sessionLoopState").to_ascii_uppercase(),
+            queue: text(&data, "queueId"),
+            map,
+            score,
+            party: text(&data, "partyId"),
+            version: text(&data, "partyClientVersion"),
+        })
+    }
+}
+
+fn find<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    match v {
+        Value::Object(map) => map
+            .get(key)
+            .or_else(|| map.values().find_map(|child| find(child, key))),
+        Value::Array(items) => items.iter().find_map(|child| find(child, key)),
+        _ => None,
+    }
+}
+
+fn text(v: &Value, key: &str) -> String {
+    find(v, key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn number(v: &Value, key: &str) -> Option<u16> {
+    let v = find(v, key)?;
+    v.as_u64()
+        .or_else(|| v.as_str()?.trim().parse().ok())
+        .and_then(|n| u16::try_from(n).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_flat_and_nested_presence_formats() {
+        let flat = STANDARD.encode(
+            r#"{"isValid":true,"sessionLoopState":"INGAME","queueId":"competitive",
+                "matchMap":"/Game/Maps/Ascent/Ascent","partyOwnerMatchScoreAllyTeam":5,
+                "partyOwnerMatchScoreEnemyTeam":3,"partyId":"p1","partyClientVersion":"release-1"}"#,
+        );
+        assert_eq!(
+            Presence::parse_base64(&flat).unwrap(),
+            Presence {
+                state: "INGAME".into(),
+                queue: "competitive".into(),
+                map: "/Game/Maps/Ascent/Ascent".into(),
+                score: Some([5, 3]),
+                party: "p1".into(),
+                version: "release-1".into(),
+            }
+        );
+
+        let nested = STANDARD.encode(
+            r#"{"isValid":true,"matchPresenceData":{"sessionLoopState":"pregame"},
+                "partyPresenceData":{"partyId":"p2","partyOwnerMatchScoreAllyTeam":"0"}}"#,
+        );
+        let p = Presence::parse_base64(&nested).unwrap();
+        assert_eq!(
+            (p.state.as_str(), p.party.as_str(), p.score),
+            ("PREGAME", "p2", None)
+        );
+        assert!(Presence::parse_base64("not base64!").is_none());
+    }
+}

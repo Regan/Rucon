@@ -1,0 +1,86 @@
+use super::{Mode, RankTier, RiotId};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Outcome {
+    #[default]
+    Draw,
+    Win,
+    Loss,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ScoreboardPlayer {
+    pub puuid: String,
+    pub riot_id: Option<RiotId>,
+    pub agent: String,
+    pub local: bool,
+    pub teammate: bool,
+    /// Shared party color index for players who queued together (parties of 2+).
+    pub party: Option<u8>,
+    pub rank: Option<RankTier>,
+    pub kills: u16,
+    pub deaths: u16,
+    pub assists: u16,
+    pub acs: u16,
+    pub hs: Option<u8>,
+    pub adr: u16,
+}
+
+impl ScoreboardPlayer {
+    pub fn tracker_url(&self) -> Option<String> {
+        self.riot_id.as_ref().map(RiotId::tracker_url)
+    }
+
+    pub fn kd(&self) -> f32 {
+        f32::from(self.kills) / f32::from(self.deaths.max(1))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct HistoryEntry {
+    pub match_id: String,
+    pub map: String,
+    pub mode: Mode,
+    pub started_ms: u64,
+    pub outcome: Outcome,
+    /// Final score as `[your team, opponents]` (or `[your kills, leader kills]` in FFA).
+    pub score: [u16; 2],
+    pub local_agent: String,
+    pub local_kda: [u16; 3],
+    pub local_acs: u16,
+    pub local_hs: Option<u8>,
+    pub local_rank: Option<RankTier>,
+    pub players: Vec<ScoreboardPlayer>,
+}
+
+impl HistoryEntry {
+    pub fn team(&self, teammate: bool) -> impl Iterator<Item = &ScoreboardPlayer> {
+        self.players.iter().filter(move |p| p.teammate == teammate)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum HistoryState {
+    #[default]
+    Idle,
+    Loading(Vec<HistoryEntry>),
+    Ready(Vec<HistoryEntry>),
+    Error(String),
+}
+
+impl HistoryState {
+    pub fn entries(&self) -> &[HistoryEntry] {
+        match self {
+            Self::Loading(v) | Self::Ready(v) => v,
+            Self::Idle | Self::Error(_) => &[],
+        }
+    }
+
+    pub fn find(&self, match_id: &str) -> Option<&HistoryEntry> {
+        self.entries().iter().find(|e| e.match_id == match_id)
+    }
+
+    pub const fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading(_))
+    }
+}

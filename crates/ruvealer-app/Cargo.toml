@@ -1,0 +1,24 @@
+[package]
+name = "ruvealer-app"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "ruvealer"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+ruvealer-core.workspace = true
+ruvealer-riot.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+
+[build-dependencies]
+image.workspace = true

@@ -1,9 +1,0 @@
-pub(super) const BG: u32 = 0x0e151e;
-pub(super) const BAR: u32 = 0x141f2b;
-pub(super) const LINE: u32 = 0x263442;
-pub(super) const TEXT: u32 = 0xeff5fc;
-pub(super) const MID: u32 = 0xa5b6c8;
-pub(super) const MUTED: u32 = 0x8095aa;
-pub(super) const RED: u32 = 0xff5367;
-pub(super) const MINT: u32 = 0x55e6ca;
-pub(super) const GOLD: u32 = 0xffc96b;

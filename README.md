@@ -2,24 +2,33 @@
 
 Lightweight VALORANT live match tracker built with Rust and GPUI.
 
-## What it does
+## Features
 
-- Connects directly to the running Riot Client local API (`%LOCALAPPDATA%\Riot Games\Riot Client\Config\lockfile`) instead of scraping game logs.
-- Detects menus, agent select (`pregame`), and live matches (`core-game`), including map, queue, and live round score from presence data.
-- Displays career statistics (current rank with official VALORANT rank emblems and RR, peak rank, K/D, Win %, ACS, HS %, and games from up to 5 recent matches) for the current game mode.
-  - During **Agent select**, shows teammates' career stats for the current queue along with agent pick/lock state.
-  - During a **Live match**, shows both teams' career stats and the live round score. (Riot's API does not expose live per-player in-match K/D/A, so no empty scoreboard tab is shown.)
-- **Match History tab**: Loads your recent matches across all queues on demand and opens the full post-game scoreboard (ACS, K/D/A, K/D, HS%, ADR, ranks, party indicators, and clickable Tracker.gg links) when you click any match.
-- Groups players queued together in parties (from your active party, live presence, and recent match history) with color-coded Tracker.gg-style brackets.
-- Player names are clickable and open each player's [Tracker.gg](https://tracker.gg/valorant) profile in your default browser.
-- When any player in the lobby has a hidden (incognito) name, a **Reveal** button appears to unmask their Riot ID and make it clickable.
-- Agent portraits and rank emblems are embedded in the executable; agent/map UUID metadata is fetched from [valorant-api.com](https://valorant-api.com) and cached locally.
+- **Direct Riot local API integration**: Connects via the Riot Client lockfile (`%LOCALAPPDATA%\Riot Games\Riot Client\Config\lockfile`) with strictly read-only HTTP requests and `#![forbid(unsafe_code)]`.
+- **Zero mid-match remote polling**: Once loaded into a match, live round scores and match-end detection come exclusively from localhost `/chat/v4/presences`, with career stats pinned for the duration of the match.
+- **Live & Agent Select views**:
+  - **Agent select**: Displays teammates' career stats (last 5 matches in the current queue), official rank emblems + RR, peak rank, party brackets, and agent pick/lock state.
+  - **Live match**: Displays both teams' career stats, live round score, and party stacks.
+  - **Deathmatch (FFA)**: Displays a single unified `LOBBY` table, kill/leader counter, and each player's Competitive rank & career stats.
+- **Match History tab**: On-demand personal match history across all queues with clickable full post-game scoreboards (ACS, K/D/A, K/D, HS%, ADR, ranks, and party indicators).
+- **Clickable Tracker.gg links**: Hovering and clicking any visible player name opens their [Tracker.gg](https://tracker.gg/valorant) overview in your default browser.
+- **Party detection**: Connects premade teammates and opponents with color-coded Tracker.gg-style brackets using active party data, live presence, and cached match history.
+- **Embedded assets**: All 30 agent portraits and 26 official rank emblems are resized and embedded at build time with zero runtime image requests.
 
-## Build and test
+## Workspace Architecture
+
+See [docs/architecture.md](docs/architecture.md) for the full architectural overview:
+
+- `crates/ruvealer-core` — Pure domain models, value objects, hexagonal ports, and MVU application state (zero external dependencies).
+- `crates/ruvealer-riot` — Riot Client transport, Anti-Corruption Layer DTOs, disk caches, and background services.
+- `crates/ruvealer-app` — GPUI desktop binary (`ruvealer`), embedded assets, design tokens, and views.
+
+## Build and Test
 
 ```powershell
 cargo build --release
 cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 Optional preview flags for inspecting the UI without a live match:
