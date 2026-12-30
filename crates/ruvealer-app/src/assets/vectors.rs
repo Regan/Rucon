@@ -67,6 +67,47 @@ fn draw_dot(window: &mut Window, bounds: Bounds<Pixels>, cx: f32, cy: f32, r: f3
     draw(window, bounds, &points, 0., color);
 }
 
+/// Crisp external-link vector icon (open square with diagonal top-right arrow).
+///
+/// Drawn procedurally on a GPUI canvas to avoid broken Unicode arrow fallbacks
+/// in Windows bold system fonts.
+pub(crate) fn external_link(size: f32, color: u32) -> impl IntoElement {
+    let scale = size / 12.0;
+    let stroke = (1.35 * scale).max(1.1);
+    canvas(
+        |_, _, _| (),
+        move |b, _, w, _| {
+            let s = |x: f32, y: f32| (x * scale, y * scale);
+            // Open frame (left, bottom, partial top & right edges).
+            draw(
+                w,
+                b,
+                &[
+                    s(4.8, 2.2),
+                    s(2.0, 2.2),
+                    s(2.0, 10.0),
+                    s(9.8, 10.0),
+                    s(9.8, 7.2),
+                ],
+                stroke,
+                color,
+            );
+            // Diagonal arrow shaft.
+            draw(w, b, &[s(5.2, 6.8), s(9.8, 2.2)], stroke, color);
+            // Arrowhead chevron.
+            draw(
+                w,
+                b,
+                &[s(6.8, 2.0), s(10.0, 2.0), s(10.0, 5.2)],
+                stroke,
+                color,
+            );
+        },
+    )
+    .size(px(size))
+    .flex_shrink_0()
+}
+
 pub(crate) fn brand_mark() -> impl IntoElement {
     canvas(
         |_, _, _| (),

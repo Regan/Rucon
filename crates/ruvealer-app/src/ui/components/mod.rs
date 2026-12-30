@@ -7,7 +7,7 @@ pub(crate) use party_rail::{PartyCellData, party_cell, party_rails};
 pub(crate) use tooltip::{glossary_label, tooltip_view};
 
 use crate::{
-    assets,
+    assets::{self, vectors},
     ui::theme::{colors, layout, rank_color},
 };
 use gpui::{prelude::*, *};
@@ -248,12 +248,12 @@ pub(crate) fn player_link(
                     .group_hover(group.clone(), |s| s.text_color(rgb(colors::TEXT_SECONDARY))),
             )
             .child(
-                label("↗", 11., hover_name)
-                    .line_height(px(14.))
+                div()
                     .flex_shrink_0()
-                    .ml(px(1.))
+                    .ml(px(2.))
                     .opacity(0.)
-                    .group_hover(group, |s| s.opacity(0.85)),
+                    .group_hover(group, |s| s.opacity(0.9))
+                    .child(vectors::external_link(11., hover_name)),
             ),
     )
 }

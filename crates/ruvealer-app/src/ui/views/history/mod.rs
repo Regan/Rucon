@@ -3,10 +3,13 @@
 mod list;
 mod scoreboard;
 
-use crate::ui::{
-    TrackerWindow,
-    components::{button, tooltip_view},
-    theme::colors,
+use crate::{
+    assets::vectors,
+    ui::{
+        TrackerWindow,
+        components::{button, tooltip_view},
+        theme::colors,
+    },
 };
 use gpui::{prelude::*, *};
 use ruvealer_core::{Outcome, Tracker};
@@ -39,7 +42,9 @@ pub(super) fn open_match_button(
     compact: bool,
     stop_propagation: bool,
 ) -> Stateful<Div> {
-    let mut btn = button(id, "Open match ↗", false)
+    let mut btn = button(id, "Open match", false)
+        .gap(px(6.))
+        .child(vectors::external_link(12., colors::TEXT_SECONDARY))
         .tooltip(|_, cx| {
             tooltip_view(
                 "View Match on Tracker.gg",
