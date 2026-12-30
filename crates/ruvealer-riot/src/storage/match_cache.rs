@@ -152,12 +152,7 @@ impl MatchCacheStorage {
                 )
             })
             .collect();
-        if let Ok(json) = serde_json::to_vec(&disk) {
-            if let Some(dir) = self.path.parent() {
-                let _ = fs::create_dir_all(dir);
-            }
-            let _ = fs::write(&self.path, json);
-        }
+        super::write_json_atomic(&self.path, &disk);
     }
 }
 

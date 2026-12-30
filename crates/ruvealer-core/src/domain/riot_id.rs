@@ -1,4 +1,4 @@
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 /// Validated Riot ID (`GameName#TagLine`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -9,6 +9,7 @@ pub struct RiotId {
 
 impl RiotId {
     /// Constructs a validated `RiotId` from separate name and tag parts.
+    #[must_use]
     pub fn new(name: &str, tag: &str) -> Option<Self> {
         let name = name.trim();
         let tag = tag.trim();
@@ -22,20 +23,24 @@ impl RiotId {
     }
 
     /// Parses a combined `"Name#Tag"` string.
+    #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         let (name, tag) = raw.rsplit_once('#')?;
         Self::new(name, tag)
     }
 
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
+    #[must_use]
     pub fn tag(&self) -> &str {
         &self.tag
     }
 
     /// Tracker.gg profile overview URL for this Riot ID.
+    #[must_use]
     pub fn tracker_url(&self) -> String {
         format!(
             "https://tracker.gg/valorant/profile/riot/{}%23{}/overview",
@@ -57,7 +62,7 @@ pub(super) fn percent_encode(s: &str) -> String {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
             out.push(b as char);
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            let _ = write!(out, "%{b:02X}");
         }
     }
     out

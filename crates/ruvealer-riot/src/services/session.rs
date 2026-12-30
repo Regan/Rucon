@@ -134,13 +134,7 @@ impl LiveSession {
         let ranks = Arc::new(RankDirectory::default());
         let match_storage =
             MatchCacheStorage::new(paths.match_cache.clone(), cfg.max_cached_matches);
-        let careers = CareerService::new(
-            client.clone(),
-            ranks.clone(),
-            match_storage,
-            cfg,
-            wake.clone(),
-        );
+        let careers = CareerService::new(&client, ranks.clone(), match_storage, cfg, &wake);
         let history = MatchHistoryService::new(
             client.clone(),
             names.clone(),
@@ -209,34 +203,7 @@ impl LiveSession {
             Err(RiotError::Http(_)) => return Err(RiotError::ClientClosed),
             Err(e) => return Err(e),
         };
-        let mut own = None;
-        let mut parties = HashMap::new();
-        for entry in v
-            .get("presences")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if entry.get("product").and_then(Value::as_str) != Some("valorant") {
-                continue;
-            }
-            let Some(puuid) = entry.get("puuid").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(parsed) = entry
-                .get("private")
-                .and_then(Value::as_str)
-                .and_then(Presence::parse_base64)
-            else {
-                continue;
-            };
-            if !parsed.party.is_empty() {
-                parties.insert(puuid.to_owned(), parsed.party.clone());
-            }
-            if puuid == self.client.puuid {
-                own = Some(parsed);
-            }
-        }
+        let (own, parties) = parse_presences(&v, &self.client.puuid);
         self.presence_parties = parties;
         Ok(own)
     }
@@ -473,54 +440,7 @@ impl LiveSession {
         };
 
         for &ally in teams {
-            let team_raw: Vec<_> = r
-                .players
-                .iter()
-                .filter(|p| r.mode.is_ffa() || p.teammate == ally)
-                .collect();
-            let puuids: Vec<_> = team_raw.iter().map(|p| p.puuid.as_str()).collect();
-            let (order, groups) = if r.mode.is_ffa() {
-                let mut order: Vec<usize> = (0..team_raw.len()).collect();
-                order.sort_by_key(|&i| team_raw[i].puuid != self.client.puuid);
-                (order, vec![None; team_raw.len()])
-            } else {
-                let history_pairs = self.careers.shared_party_pairs(&puuids);
-                let local_party = if ally {
-                    &self.party.1
-                } else {
-                    static EMPTY: OnceLock<HashSet<String>> = OnceLock::new();
-                    EMPTY.get_or_init(HashSet::new)
-                };
-                assign_parties(
-                    &puuids,
-                    &self.client.puuid,
-                    local_party,
-                    &self.presence_parties,
-                    &history_pairs,
-                    &mut next_group,
-                )
-            };
-
-            for idx in order {
-                let p = team_raw[idx];
-                let local = p.puuid == self.client.puuid;
-                let hidden = self.is_hidden(p);
-                let (stats, ranks) = self.careers.get(&p.puuid, r.mode, &r.match_id);
-                players.push(Player {
-                    puuid: p.puuid.clone(),
-                    riot_id: self.names.get(&p.puuid),
-                    agent: p.agent.clone(),
-                    local,
-                    teammate: p.teammate,
-                    locked: p.locked,
-                    hidden,
-                    party: groups[idx],
-                    rank: ranks.rank.or(p.tier),
-                    rr: ranks.rr,
-                    peak: ranks.peak,
-                    stats,
-                });
-            }
+            self.append_team_players(ally, &mut next_group, &mut players);
         }
 
         Match {
@@ -531,6 +451,90 @@ impl LiveSession {
             players,
         }
     }
+
+    fn append_team_players(&self, ally: bool, next_group: &mut u8, out: &mut Vec<Player>) {
+        let r = &self.roster;
+        let team_raw: Vec<_> = r
+            .players
+            .iter()
+            .filter(|p| r.mode.is_ffa() || p.teammate == ally)
+            .collect();
+        let puuids: Vec<_> = team_raw.iter().map(|p| p.puuid.as_str()).collect();
+        let (order, groups) = if r.mode.is_ffa() {
+            let mut order: Vec<usize> = (0..team_raw.len()).collect();
+            order.sort_by_key(|&i| team_raw[i].puuid != self.client.puuid);
+            (order, vec![None; team_raw.len()])
+        } else {
+            let history_pairs = self.careers.shared_party_pairs(&puuids);
+            let local_party = if ally {
+                &self.party.1
+            } else {
+                static EMPTY: OnceLock<HashSet<String>> = OnceLock::new();
+                EMPTY.get_or_init(HashSet::new)
+            };
+            assign_parties(
+                &puuids,
+                &self.client.puuid,
+                local_party,
+                &self.presence_parties,
+                &history_pairs,
+                next_group,
+            )
+        };
+
+        for idx in order {
+            let p = team_raw[idx];
+            let local = p.puuid == self.client.puuid;
+            let hidden = self.is_hidden(p);
+            let (stats, ranks) = self.careers.get(&p.puuid, r.mode, &r.match_id);
+            out.push(Player {
+                puuid: p.puuid.clone(),
+                riot_id: self.names.get(&p.puuid),
+                agent: p.agent.clone(),
+                local,
+                teammate: p.teammate,
+                locked: p.locked,
+                hidden,
+                party: groups[idx],
+                rank: ranks.rank.or(p.tier),
+                rr: ranks.rr,
+                peak: ranks.peak,
+                stats,
+            });
+        }
+    }
+}
+
+fn parse_presences(v: &Value, local_puuid: &str) -> (Option<Presence>, HashMap<String, String>) {
+    let mut own = None;
+    let mut parties = HashMap::new();
+    for entry in v
+        .get("presences")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if entry.get("product").and_then(Value::as_str) != Some("valorant") {
+            continue;
+        }
+        let Some(puuid) = entry.get("puuid").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(parsed) = entry
+            .get("private")
+            .and_then(Value::as_str)
+            .and_then(Presence::parse_base64)
+        else {
+            continue;
+        };
+        if !parsed.party.is_empty() {
+            parties.insert(puuid.to_owned(), parsed.party.clone());
+        }
+        if puuid == local_puuid {
+            own = Some(parsed);
+        }
+    }
+    (own, parties)
 }
 
 #[cfg(test)]

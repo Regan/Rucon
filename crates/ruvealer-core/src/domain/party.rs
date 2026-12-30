@@ -1,40 +1,54 @@
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
+    hash::BuildHasher,
 };
+
+struct DisjointSet {
+    parent: Vec<usize>,
+}
+
+impl DisjointSet {
+    fn new(len: usize) -> Self {
+        Self {
+            parent: (0..len).collect(),
+        }
+    }
+
+    fn find(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            self.parent[x] = self.parent[self.parent[x]];
+            x = self.parent[x];
+        }
+        x
+    }
+
+    fn union(&mut self, a: usize, b: usize) {
+        let ra = self.find(a);
+        let rb = self.find(b);
+        if ra != rb {
+            if ra < rb {
+                self.parent[rb] = ra;
+            } else {
+                self.parent[ra] = rb;
+            }
+        }
+    }
+}
 
 /// Groups players on a single team who are queued together, assigning shared
 /// group IDs for parties of 2+ and returning a display order that keeps each
 /// party adjacent (with the local player's group first).
-pub fn assign_parties(
+pub fn assign_parties<S1: BuildHasher, S2: BuildHasher>(
     puuids: &[&str],
     local_puuid: &str,
-    local_party: &HashSet<String>,
-    presence_parties: &HashMap<String, String>,
+    local_party: &HashSet<String, S1>,
+    presence_parties: &HashMap<String, String, S2>,
     history_pairs: &[(usize, usize)],
     next_group: &mut u8,
 ) -> (Vec<usize>, Vec<Option<u8>>) {
     let n = puuids.len();
-    let mut parent: Vec<usize> = (0..n).collect();
-
-    let find_root = |parent: &mut [usize], mut x: usize| {
-        while parent[x] != x {
-            parent[x] = parent[parent[x]];
-            x = parent[x];
-        }
-        x
-    };
-    let union = |parent: &mut [usize], a: usize, b: usize| {
-        let ra = find_root(parent, a);
-        let rb = find_root(parent, b);
-        if ra != rb {
-            if ra < rb {
-                parent[rb] = ra;
-            } else {
-                parent[ra] = rb;
-            }
-        }
-    };
+    let mut dsu = DisjointSet::new(n);
 
     // Authoritative membership from /parties/v1/parties prevents stale history false merges.
     let local_auth = local_party.contains(local_puuid);
@@ -45,7 +59,7 @@ pub fn assign_parties(
     if let Some(first) = in_local_party.iter().position(|&b| b) {
         for (i, &member) in in_local_party.iter().enumerate().skip(first + 1) {
             if member {
-                union(&mut parent, first, i);
+                dsu.union(first, i);
             }
         }
     }
@@ -62,7 +76,7 @@ pub fn assign_parties(
             ) && !a.is_empty()
                 && a == b
             {
-                union(&mut parent, i, j);
+                dsu.union(i, j);
             }
         }
     }
@@ -70,13 +84,13 @@ pub fn assign_parties(
     // Recent match-details partyId for players outside our authoritative local party.
     for &(i, j) in history_pairs {
         if i < n && j < n && !in_local_party[i] && !in_local_party[j] {
-            union(&mut parent, i, j);
+            dsu.union(i, j);
         }
     }
 
     let mut members_by_root: HashMap<usize, Vec<usize>> = HashMap::new();
     for i in 0..n {
-        let root = find_root(&mut parent, i);
+        let root = dsu.find(i);
         members_by_root.entry(root).or_default().push(i);
     }
 

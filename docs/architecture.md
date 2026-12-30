@@ -43,8 +43,8 @@ flowchart TD
 | `storage/` | Disk adapters for `Catalog` (instant warm disk load + 3-way parallel `valorant-api.com` refresh), `DisplayModeWatcher` (`GameUserSettings.ini` Exclusive Fullscreen detection), and `MatchCacheStorage` (immutable completed match summaries). |
 | `services/names.rs` | Shared `NameDirectory` deduplicating `/name-service/v2/players` lookups across both live matches and match history. |
 | `services/ranks.rs` | Shared `RankDirectory` caching `/mmr/v1/players` & active season metadata (single-flight `/content-service/v3/content`) across live careers and Match History scoreboards. |
-| `services/careers.rs` | 4-worker priority pool (`Ranks -> Match IDs -> Round-Robin Match Details`) with serialized detail pacing, mid-match pinning, and 429 backoff. |
-| `services/history.rs` | On-demand personal match history loader, full post-game scoreboard builder, and 4-way parallel scoped rank hydration. |
+| `services/careers/` | 4-worker priority pool (`mod.rs`) and 3-stage blocking `SharedQueue` (`queue.rs`: `Ranks -> Match IDs -> Round-Robin Match Details`) with serialized detail pacing, mid-match pinning, and 429 backoff. |
+| `services/history/` | On-demand personal match history loader & 4-way parallel rank/RR hydration (`mod.rs`), plus pure DTO -> scoreboard translation (`scoreboard.rs`). |
 | `services/session.rs` | `LiveSession` orchestrator with `CoreCache` (zero remote `core-game` re-polling once loaded) and FFA Deathmatch handling. |
 | `lib.rs` | Supervised `RiotSource` adapter returning `(RiotEvents, RiotCommands)`. |
 
@@ -55,8 +55,8 @@ flowchart TD
 | `assets/` | Cached `OnceLock<Arc<Image>>` decoders and GPUI canvas vectors (`brand_mark`, `radar`, `party_rail`). |
 | `hotkey.rs` | Global overlay shortcut (`Alt+R` with fallback) via standard Win32 `RegisterHotKey` (`WM_HOTKEY`, zero hooks). |
 | `ui/theme.rs` | Semantic color tokens, rank & party palettes, and window/overlay/table layout metrics. |
-| `ui/components.rs` | Reusable GPUI widgets (`button`, `rank_badge`, `player_link`, `party_cell`, `glossary_label`, `stat_cell`). |
+| `ui/components/` | Modular GPUI widgets: core primitives & shared `table_header_bar`/`player_link` (`mod.rs`), styled tooltips & stat glossary (`tooltip.rs`), and multi-lane party brackets (`party_rail.rs`). |
 | `ui/store.rs` | Shared GPUI `AppStore` entity bridging `MatchEvents`, `MatchCommands`, and global hotkey events. |
-| `ui/window.rs` | `TrackerWindow` main view observing `AppStore` with phase/tab auto-height sizing. |
+| `ui/window.rs` | `TrackerWindow` main view observing `AppStore`, Exclusive Fullscreen advice banner, and auto-height sizing. |
 | `ui/overlay.rs` | `OverlayWindow` borderless always-on-top (`WindowKind::PopUp`, `focus: false`) centered roster overlay. |
-| `ui/views/` | Focused view modules: `header`, `waiting`, `roster` (shared by main window & overlay), and `history` (list & post-game scoreboard). |
+| `ui/views/` | Focused views: `header`, `waiting`, `roster` (shared by main window & overlay), and `history/` (`list`, `scoreboard`). |

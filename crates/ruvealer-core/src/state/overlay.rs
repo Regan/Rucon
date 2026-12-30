@@ -30,6 +30,7 @@ impl Default for OverlayState {
 }
 
 impl OverlayState {
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             auto_enabled: true,
@@ -39,15 +40,18 @@ impl OverlayState {
         }
     }
 
+    #[must_use]
     pub const fn auto_enabled(&self) -> bool {
         self.auto_enabled
     }
 
     /// Returns `false` when VALORANT is configured for Exclusive Fullscreen.
+    #[must_use]
     pub const fn supported(&self) -> bool {
         self.supported
     }
 
+    #[must_use]
     pub const fn visible(&self) -> bool {
         self.visible
     }

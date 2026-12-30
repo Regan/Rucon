@@ -28,10 +28,12 @@ pub struct ScoreboardPlayer {
 }
 
 impl ScoreboardPlayer {
+    #[must_use]
     pub fn tracker_url(&self) -> Option<String> {
         self.riot_id.as_ref().map(RiotId::tracker_url)
     }
 
+    #[must_use]
     pub fn kd(&self) -> f32 {
         f32::from(self.kills) / f32::from(self.deaths.max(1))
     }
@@ -61,6 +63,7 @@ impl HistoryEntry {
     }
 
     /// Tracker.gg match report URL for this match, if it has a non-empty ID.
+    #[must_use]
     pub fn tracker_url(&self) -> Option<String> {
         let id = self.match_id.trim();
         (!id.is_empty())
@@ -78,6 +81,7 @@ pub enum HistoryState {
 }
 
 impl HistoryState {
+    #[must_use]
     pub fn entries(&self) -> &[HistoryEntry] {
         match self {
             Self::Loading(v) | Self::Ready(v) => v,
@@ -85,10 +89,12 @@ impl HistoryState {
         }
     }
 
+    #[must_use]
     pub fn find(&self, match_id: &str) -> Option<&HistoryEntry> {
         self.entries().iter().find(|e| e.match_id == match_id)
     }
 
+    #[must_use]
     pub const fn is_loading(&self) -> bool {
         matches!(self, Self::Loading(_))
     }

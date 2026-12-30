@@ -91,12 +91,7 @@ impl Catalog {
         if catalog.agents.is_empty() {
             return None;
         }
-        if let Ok(json) = serde_json::to_vec(&catalog) {
-            if let Some(dir) = cache_path.parent() {
-                let _ = fs::create_dir_all(dir);
-            }
-            let _ = fs::write(cache_path, json);
-        }
+        super::write_json_atomic(cache_path, &catalog);
         Some(catalog)
     }
 

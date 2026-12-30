@@ -45,6 +45,7 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    #[must_use]
     pub fn new(preview: Option<Preview>) -> Self {
         Self {
             preview: preview.map(preview::sample_match),
@@ -54,24 +55,29 @@ impl Tracker {
     }
 
     /// A preview never overwrites the latest real match.
+    #[must_use]
     pub fn game(&self) -> &Match {
         self.preview.as_ref().unwrap_or(&self.current.game)
     }
 
+    #[must_use]
     pub fn history(&self) -> &HistoryState {
         self.preview_history
             .as_ref()
             .unwrap_or(&self.current.history)
     }
 
+    #[must_use]
     pub const fn previewing(&self) -> bool {
         self.preview.is_some()
     }
 
+    #[must_use]
     pub const fn connection(&self) -> &Connection {
         &self.current.connection
     }
 
+    #[must_use]
     pub const fn display_mode(&self) -> DisplayMode {
         if self.preview.is_some() {
             DisplayMode::Unknown
@@ -80,14 +86,17 @@ impl Tracker {
         }
     }
 
+    #[must_use]
     pub const fn revealed(&self) -> bool {
         self.revealed
     }
 
+    #[must_use]
     pub const fn tab(&self) -> Tab {
         self.tab
     }
 
+    #[must_use]
     pub fn selected_match(&self) -> Option<&str> {
         self.selected_match.as_deref()
     }

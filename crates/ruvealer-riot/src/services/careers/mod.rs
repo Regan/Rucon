@@ -1,10 +1,6 @@
 //! Background priority-scheduled career & MMR worker pool.
-//!
-//! Work executes in three priority stages to stay well inside Riot's rate limits:
-//! 1. Ranks & RR (`/mmr/v1/players`) for all lobby players (~0.5s).
-//! 2. Recent match ID lists (`/match-history/v1/history`) for all lobby players.
-//! 3. Match details (`/match-details/v1/matches`), round-robin one match per player
-//!    per pass, persisted to disk and deduplicated across shared matches.
+
+mod queue;
 
 use crate::{
     config::RiotConfig,
@@ -17,10 +13,11 @@ use crate::{
     storage::{CachedMatch, MatchCacheStorage},
     transport::{RiotClient, with_rate_limit_retry},
 };
+use queue::{DetailJob, Job, SharedQueue};
 use ruvealer_core::{Career, CompletedGame, HISTORY_LIMIT, Mode, Stats, summarize};
 use std::{
-    collections::{HashMap, VecDeque},
-    sync::{Arc, Condvar, Mutex, mpsc::Sender},
+    collections::HashMap,
+    sync::{Arc, Mutex, mpsc::Sender},
     thread,
     time::{Duration, Instant},
 };
@@ -66,96 +63,6 @@ impl Store {
     }
 }
 
-struct DetailJob {
-    puuid: String,
-    mode: Mode,
-    match_id: String,
-    detail_id: String,
-    pass: usize,
-    is_last: bool,
-}
-
-enum Job {
-    Rank(String, String),
-    History(String, Mode, String),
-    Detail(DetailJob),
-}
-
-struct PriorityQueue {
-    ranks: VecDeque<(String, String)>,
-    history: VecDeque<(String, Mode, String)>,
-    details: [VecDeque<DetailJob>; HISTORY_LIMIT],
-    closed: bool,
-}
-
-impl Default for PriorityQueue {
-    fn default() -> Self {
-        Self {
-            ranks: VecDeque::new(),
-            history: VecDeque::new(),
-            details: std::array::from_fn(|_| VecDeque::new()),
-            closed: false,
-        }
-    }
-}
-
-struct SharedQueue {
-    state: Mutex<PriorityQueue>,
-    ready: Condvar,
-}
-
-impl SharedQueue {
-    fn push_rank(&self, puuid: String, match_id: String) {
-        self.state
-            .lock()
-            .unwrap()
-            .ranks
-            .push_back((puuid, match_id));
-        self.ready.notify_one();
-    }
-
-    fn push_history(&self, puuid: String, mode: Mode, match_id: String) {
-        self.state
-            .lock()
-            .unwrap()
-            .history
-            .push_back((puuid, mode, match_id));
-        self.ready.notify_one();
-    }
-
-    fn push_detail(&self, job: DetailJob) {
-        let pass = job.pass.min(HISTORY_LIMIT - 1);
-        self.state.lock().unwrap().details[pass].push_back(job);
-        self.ready.notify_one();
-    }
-
-    fn pop(&self) -> Option<Job> {
-        let mut q = self.state.lock().unwrap();
-        loop {
-            if let Some((puuid, match_id)) = q.ranks.pop_front() {
-                return Some(Job::Rank(puuid, match_id));
-            }
-            if let Some((puuid, mode, match_id)) = q.history.pop_front() {
-                return Some(Job::History(puuid, mode, match_id));
-            }
-            for bucket in &mut q.details {
-                if let Some(job) = bucket.pop_front() {
-                    return Some(Job::Detail(job));
-                }
-            }
-            if q.closed {
-                return None;
-            }
-            q = self.ready.wait(q).unwrap();
-        }
-    }
-
-    fn close(&self) {
-        self.state.lock().unwrap().closed = true;
-        self.ready.notify_all();
-    }
-}
-
 pub(crate) struct CareerService {
     cfg: RiotConfig,
     ranks: Arc<RankDirectory>,
@@ -175,16 +82,13 @@ impl Drop for CareerService {
 
 impl CareerService {
     pub(crate) fn new(
-        client: Arc<RiotClient>,
+        client: &Arc<RiotClient>,
         ranks: Arc<RankDirectory>,
         storage: MatchCacheStorage,
         cfg: RiotConfig,
-        wake: Sender<()>,
+        wake: &Sender<()>,
     ) -> Self {
-        let queue = Arc::new(SharedQueue {
-            state: Mutex::new(PriorityQueue::default()),
-            ready: Condvar::new(),
-        });
+        let queue = Arc::new(SharedQueue::default());
         let store = Arc::new(Mutex::new(Store::new(storage)));
         let detail_lock = Arc::new(Mutex::new(()));
         for i in 0..cfg.career_workers {
@@ -283,7 +187,7 @@ fn worker(
                 let _ = ranks.fetch_and_store(client, &puuid, &match_id);
             }
             Job::History(puuid, mode, match_id) => {
-                handle_history(client, store, queue, puuid, mode, match_id);
+                handle_history(client, store, queue, cfg, puuid, mode, match_id);
             }
             Job::Detail(job) => {
                 handle_detail(client, store, detail_lock, cfg, job);
@@ -299,11 +203,12 @@ fn handle_history(
     client: &RiotClient,
     store: &Mutex<Store>,
     queue: &SharedQueue,
+    cfg: RiotConfig,
     puuid: String,
     mode: Mode,
     match_id: String,
 ) {
-    let list = with_rate_limit_retry(2, Duration::from_secs(8), || {
+    let list = with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, || {
         client.pd::<MatchHistoryResponse>(&format!(
             "/match-history/v1/history/{puuid}?startIndex=0&endIndex={HISTORY_LIMIT}&queue={}",
             mode.queue_id()
@@ -403,7 +308,7 @@ fn handle_detail(
 
         thread::sleep(cfg.detail_pace);
         let retries = usize::from(!has_stats);
-        match with_rate_limit_retry(retries, Duration::from_secs(8), || {
+        match with_rate_limit_retry(retries, cfg.retry_max_wait, || {
             client
                 .pd::<MatchDetailsResponse>(&format!("/match-details/v1/matches/{}", job.detail_id))
         }) {

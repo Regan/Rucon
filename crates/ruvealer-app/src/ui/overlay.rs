@@ -6,7 +6,7 @@
 use crate::{
     assets::vectors,
     ui::{
-        components::{bold, button, label, row},
+        components::{bold, button, label, resize_height_if_needed, row},
         store::AppStore,
         theme::{colors, layout},
         views::roster,
@@ -30,7 +30,7 @@ impl OverlayWindow {
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
         let close_store = store.clone();
         window.on_window_should_close(cx, move |_, cx| {
-            close_store.update(cx, |s, cx| s.on_overlay_closed_externally(cx));
+            close_store.update(cx, AppStore::on_overlay_closed_externally);
             true
         });
         Self {
@@ -45,12 +45,7 @@ impl Render for OverlayWindow {
         let store_ref = self.store.read(cx);
         let tracker = store_ref.tracker();
         let (_, target_height) = layout::overlay_size(tracker);
-        let key = target_height as u32;
-        if key != self.sized_height {
-            self.sized_height = key;
-            let width = window.viewport_size().width;
-            window.resize(size(width, px(target_height)));
-        }
+        resize_height_if_needed(window, &mut self.sized_height, target_height);
 
         let data = tracker.game();
         let phase = data.phase;
@@ -97,7 +92,7 @@ impl Render for OverlayWindow {
                 .h(px(26.))
                 .px(px(9.))
                 .on_click(move |_, _, cx| {
-                    dismiss_store.update(cx, |s, cx| s.dismiss_overlay(cx));
+                    dismiss_store.update(cx, AppStore::dismiss_overlay);
                 }),
         );
 

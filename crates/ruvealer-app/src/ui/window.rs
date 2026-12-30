@@ -1,7 +1,7 @@
 //! Root GPUI window observing `AppStore` for dynamic auto-sizing and view dispatch.
 
 use crate::ui::{
-    components::{bold, label, row},
+    components::{bold, label, resize_height_if_needed, row},
     store::AppStore,
     theme::{colors, layout},
     views,
@@ -24,7 +24,7 @@ impl TrackerWindow {
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
         let close_store = store.clone();
         window.on_window_should_close(cx, move |_, cx| {
-            close_store.update(cx, |s, cx| s.shutdown_overlay(cx));
+            close_store.update(cx, AppStore::shutdown_overlay);
             true
         });
         Self {
@@ -46,11 +46,11 @@ impl TrackerWindow {
     }
 
     pub(super) fn toggle_overlay(&self, cx: &mut Context<Self>) {
-        self.store.update(cx, |s, cx| s.toggle_overlay(cx));
+        self.store.update(cx, AppStore::toggle_overlay);
     }
 
     pub(super) fn toggle_auto_overlay(&self, cx: &mut Context<Self>) {
-        self.store.update(cx, |s, cx| s.toggle_auto_overlay(cx));
+        self.store.update(cx, AppStore::toggle_auto_overlay);
     }
 }
 
@@ -58,15 +58,11 @@ impl Render for TrackerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.read(cx);
         let tracker = store.tracker();
-        let target_height = layout::window_height(tracker);
-        let key = target_height as u32;
-        if key != self.sized_height {
-            self.sized_height = key;
-            if !window.is_maximized() && !window.is_fullscreen() {
-                let width = window.viewport_size().width;
-                window.resize(size(width, px(target_height)));
-            }
-        }
+        resize_height_if_needed(
+            window,
+            &mut self.sized_height,
+            layout::window_height(tracker),
+        );
 
         let content = match tracker.tab() {
             Tab::Live => {

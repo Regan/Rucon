@@ -23,7 +23,8 @@ impl RankTier {
     pub const UNRATED: Self = Self(0);
 
     /// Parses a modern competitive tier ID (`0` or `3..=27`).
-    pub fn from_tier(tier: u8) -> Option<Self> {
+    #[must_use]
+    pub const fn from_tier(tier: u8) -> Option<Self> {
         match tier {
             0 | 3..=27 => Some(Self(tier)),
             _ => None,
@@ -31,23 +32,31 @@ impl RankTier {
     }
 
     /// Parses a ranked tier (`3..=27`), remapping pre-Ascendant Immortal/Radiant tiers (21..=24).
-    pub fn from_ranked(tier: u8, before_ascendant: bool) -> Option<Self> {
-        let adjusted = if before_ascendant && (21..=24).contains(&tier) {
+    #[must_use]
+    pub const fn from_ranked(tier: u8, before_ascendant: bool) -> Option<Self> {
+        let adjusted = if before_ascendant && tier >= 21 && tier <= 24 {
             tier + 3
         } else {
             tier
         };
-        (3..=27).contains(&adjusted).then_some(Self(adjusted))
+        if adjusted >= 3 && adjusted <= 27 {
+            Some(Self(adjusted))
+        } else {
+            None
+        }
     }
 
+    #[must_use]
     pub const fn as_u8(self) -> u8 {
         self.0
     }
 
+    #[must_use]
     pub const fn is_ranked(self) -> bool {
         self.0 >= 3 && self.0 <= 27
     }
 
+    #[must_use]
     pub const fn division(self) -> RankDivision {
         if !self.is_ranked() {
             return RankDivision::Unrated;
@@ -66,6 +75,7 @@ impl RankTier {
     }
 
     /// Human-readable rank label (e.g. `"Unrated"`, `"Diamond 2"`, `"Radiant"`).
+    #[must_use]
     pub fn label(self) -> String {
         let base = match self.division() {
             RankDivision::Unrated => return "Unrated".into(),

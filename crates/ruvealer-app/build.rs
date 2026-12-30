@@ -1,5 +1,6 @@
 use std::{
     env, fs,
+    num::NonZero,
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
@@ -24,14 +25,17 @@ fn main() {
     embed_windows_icon(&assets_dir.join("icon.png"), &out_dir);
 }
 
-fn collect_agents(dir: &Path, out: &Path, jobs: &mut Vec<ResizeJob>) {
+fn png_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
     println!("cargo:rerun-if-changed={}", dir.display());
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().and_then(|v| v.to_str()) == Some("png"))
+}
+
+fn collect_agents(dir: &Path, out: &Path, jobs: &mut Vec<ResizeJob>) {
     let mut entries = Vec::new();
-    for file in fs::read_dir(dir).unwrap() {
-        let path = file.unwrap().path();
-        if path.extension().and_then(|v| v.to_str()) != Some("png") {
-            continue;
-        }
+    for path in png_files(dir) {
         let name = path.file_stem().unwrap().to_str().unwrap();
         assert!(name.bytes().all(|b| b.is_ascii_lowercase()));
         let dst = out.join(format!("agent_{name}.png"));
@@ -49,13 +53,8 @@ fn collect_agents(dir: &Path, out: &Path, jobs: &mut Vec<ResizeJob>) {
 }
 
 fn collect_ranks(dir: &Path, out: &Path, jobs: &mut Vec<ResizeJob>) {
-    println!("cargo:rerun-if-changed={}", dir.display());
     let mut entries = Vec::new();
-    for file in fs::read_dir(dir).unwrap() {
-        let path = file.unwrap().path();
-        if path.extension().and_then(|v| v.to_str()) != Some("png") {
-            continue;
-        }
+    for path in png_files(dir) {
         let name = path.file_stem().unwrap().to_str().unwrap();
         let tier = rank_tier(name).unwrap_or_else(|| panic!("unknown rank asset: {name}"));
         let dst = out.join(format!("rank_{name}.png"));
@@ -81,7 +80,7 @@ fn run_resize_jobs(jobs: &[ResizeJob]) {
         return;
     }
     let workers = thread::available_parallelism()
-        .map_or(4, |n| n.get())
+        .map_or(4, NonZero::get)
         .min(jobs.len());
     let next = AtomicUsize::new(0);
     thread::scope(|scope| {
@@ -110,8 +109,9 @@ fn embed_windows_icon(icon_png: &Path, out: &Path) {
         return;
     }
     let png = fs::read(icon_png).unwrap();
+    let png_len = u32::try_from(png.len()).expect("icon.png exceeds 4 GiB");
     let mut ico = vec![0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0];
-    ico.extend_from_slice(&(png.len() as u32).to_le_bytes());
+    ico.extend_from_slice(&png_len.to_le_bytes());
     ico.extend_from_slice(&22u32.to_le_bytes());
     ico.extend_from_slice(&png);
     fs::write(out.join("ruvealer.ico"), ico).unwrap();

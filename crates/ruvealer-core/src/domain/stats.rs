@@ -26,17 +26,22 @@ pub struct CompletedGame {
 }
 
 /// Rounded percentage clamped to `0..=100`.
+#[must_use]
 pub fn percent(part: u64, total: u64) -> u8 {
-    ((part * 100 + total / 2) / total.max(1)).min(100) as u8
+    let rounded = (part * 100 + total / 2) / total.max(1);
+    u8::try_from(rounded.min(100)).unwrap_or(100)
 }
 
 /// Rounded per-round average clamped to `u16::MAX`.
+#[must_use]
 pub fn per_round(total: u64, rounds: u64) -> u16 {
     let rounds = rounds.max(1);
-    ((total + rounds / 2) / rounds).min(u64::from(u16::MAX)) as u16
+    let rounded = (total + rounds / 2) / rounds;
+    u16::try_from(rounded).unwrap_or(u16::MAX)
 }
 
 /// Aggregates newest-first completed games. K/D, ACS, and HS% are weighted by totals.
+#[must_use]
 pub fn summarize(games: &[CompletedGame]) -> Option<Career> {
     let games: Vec<_> = games
         .iter()
@@ -51,9 +56,9 @@ pub fn summarize(games: &[CompletedGame]) -> Option<Career> {
     let headshots = sum(|g| g.headshots);
     let hits = headshots + sum(|g| g.bodyshots) + sum(|g| g.legshots);
     Some(Career {
-        games: games.len() as u16,
+        games: u16::try_from(games.len()).unwrap_or(u16::MAX),
         win: percent(sum(|g| u32::from(g.won)), games.len() as u64),
-        kd: kills as f32 / deaths.max(1) as f32,
+        kd: (kills as f64 / deaths.max(1) as f64) as f32,
         acs: per_round(sum(|g| g.score), rounds),
         hs: (hits > 0).then(|| percent(headshots, hits)),
     })

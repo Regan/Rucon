@@ -6,7 +6,7 @@ use crate::{
         TrackerWindow,
         components::{
             PartyCellData, bold, button, format_hs, glossary_label, label, party_cell, party_rails,
-            player_link, rank_badge, row, stat_cell, table_row,
+            player_link, rank_badge, row, stat_cell, table_header_bar, table_row,
         },
         theme::{colors, layout},
     },
@@ -222,41 +222,19 @@ fn render_section(
 }
 
 fn columns(ffa: bool, id_offset: usize) -> Div {
-    let left_pad = if ffa { 67. } else { 81. };
-    let mut bar = row()
-        .h(px(layout::TABLE_HEADER_HEIGHT))
-        .pl(px(left_pad))
-        .pr(px(8.))
-        .bg(rgb(colors::BG_SURFACE));
-    for (col_idx, (title, width)) in [
-        ("PLAYER", PLAYER_WIDTH),
-        ("AGENT", AGENT_WIDTH),
-        ("RANK", RANK_WIDTH),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        bar = bar.child(row().w(px(width)).child(glossary_label(
-            ("roster-col", id_offset + col_idx),
-            title,
-            11.,
-            colors::TEXT_SECONDARY,
-            true,
-        )));
-    }
-    for (col_idx, title) in ["K/D", "WIN %", "ACS", "HS %", "GAMES"]
-        .into_iter()
-        .enumerate()
-    {
-        bar = bar.child(stat_cell().child(glossary_label(
-            ("roster-stat", id_offset + col_idx),
-            title,
-            11.,
-            colors::TEXT_SECONDARY,
-            true,
-        )));
-    }
-    bar.child(row().pl(px(12.)).w(px(PEAK_WIDTH)).child(glossary_label(
+    table_header_bar(
+        ffa,
+        "roster-col",
+        "roster-stat",
+        id_offset,
+        &[
+            ("PLAYER", PLAYER_WIDTH),
+            ("AGENT", AGENT_WIDTH),
+            ("RANK", RANK_WIDTH),
+        ],
+        &["K/D", "WIN %", "ACS", "HS %", "GAMES"],
+    )
+    .child(row().pl(px(12.)).w(px(PEAK_WIDTH)).child(glossary_label(
         ("roster-peak", id_offset),
         "PEAK",
         11.,

@@ -77,7 +77,7 @@ impl AppStore {
                     if !pressed {
                         break;
                     }
-                    let alive = this.update(cx, |store, cx| store.toggle_overlay(cx));
+                    let alive = this.update(cx, AppStore::toggle_overlay);
                     if alive.is_err() {
                         break;
                     }

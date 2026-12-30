@@ -63,11 +63,7 @@ impl RiotClient {
 
         let sessions: Value = client
             .local("/product-session/v1/external-sessions")
-            .map_err(|e| match e {
-                RiotError::Http(_) => RiotError::ClientClosed,
-                RiotError::NotFound => RiotError::GameClosed,
-                other => other,
-            })?;
+            .map_err(map_local_session_err)?;
         let region = extract_deployment(&sessions).ok_or(RiotError::GameClosed)?;
         client.shard = region_to_shard(&region).to_owned();
         client.region = if region == "pbe" { "na".into() } else { region };
@@ -85,10 +81,12 @@ impl RiotClient {
     }
 
     pub(crate) fn game_running(&self) -> Result<bool> {
-        match self.local::<Value>("/product-session/v1/external-sessions") {
+        match self
+            .local::<Value>("/product-session/v1/external-sessions")
+            .map_err(map_local_session_err)
+        {
             Ok(sessions) => Ok(extract_deployment(&sessions).is_some()),
-            Err(RiotError::NotFound) => Ok(false),
-            Err(RiotError::Http(_)) => Err(RiotError::ClientClosed),
+            Err(RiotError::GameClosed) => Ok(false),
             Err(other) => Err(other),
         }
     }
@@ -141,11 +139,9 @@ impl RiotClient {
     }
 
     fn fetch_tokens(&self) -> Result<(Tokens, String)> {
-        let v: Value = self.local("/entitlements/v1/token").map_err(|e| match e {
-            RiotError::Http(_) => RiotError::ClientClosed,
-            RiotError::NotFound => RiotError::GameClosed,
-            other => other,
-        })?;
+        let v: Value = self
+            .local("/entitlements/v1/token")
+            .map_err(map_local_session_err)?;
         let field = |k: &str| {
             v.get(k)
                 .and_then(Value::as_str)
@@ -203,6 +199,15 @@ impl RiotClient {
             return decode_response(res, url);
         }
         unreachable!()
+    }
+}
+
+/// Maps local Riot Client endpoint errors to domain-meaningful closed states.
+fn map_local_session_err(err: RiotError) -> RiotError {
+    match err {
+        RiotError::Http(_) => RiotError::ClientClosed,
+        RiotError::NotFound => RiotError::GameClosed,
+        other => other,
     }
 }
 

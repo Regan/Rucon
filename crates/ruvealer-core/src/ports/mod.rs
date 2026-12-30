@@ -40,6 +40,7 @@ pub enum DisplayMode {
 
 impl DisplayMode {
     /// Returns `true` unless Exclusive Fullscreen is explicitly detected.
+    #[must_use]
     pub const fn supports_overlay(self) -> bool {
         !matches!(self, Self::ExclusiveFullscreen)
     }

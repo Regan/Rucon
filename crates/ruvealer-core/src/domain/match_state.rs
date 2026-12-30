@@ -26,6 +26,7 @@ pub enum Mode {
 }
 
 impl Mode {
+    #[must_use]
     pub fn from_queue(queue: &str) -> Self {
         match queue.trim().to_ascii_lowercase().as_str() {
             "competitive" => Self::Competitive,
@@ -43,12 +44,14 @@ impl Mode {
     }
 
     /// True for free-for-all modes with no allied/enemy team split.
+    #[must_use]
     pub const fn is_ffa(self) -> bool {
         matches!(self, Self::Deathmatch)
     }
 
     /// Queue used for career stats. Custom, Deathmatch (no meaningful round ACS/HS%),
     /// and unrecognised queues show Competitive career statistics.
+    #[must_use]
     pub const fn career_mode(self) -> Self {
         match self {
             Self::Unknown | Self::Custom | Self::Deathmatch => Self::Competitive,
@@ -57,6 +60,7 @@ impl Mode {
     }
 
     /// Queue parameter passed to Riot's match-history endpoint.
+    #[must_use]
     pub const fn queue_id(self) -> &'static str {
         match self.career_mode() {
             Self::Unrated => "unrated",
@@ -70,6 +74,7 @@ impl Mode {
         }
     }
 
+    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Unknown => "Unknown queue",
@@ -116,6 +121,7 @@ pub struct Player {
 
 impl Player {
     /// Returns the player's Riot ID if visible (or explicitly revealed).
+    #[must_use]
     pub fn visible_riot_id(&self, revealed: bool) -> Option<&RiotId> {
         if self.hidden && !revealed {
             return None;
@@ -123,6 +129,7 @@ impl Player {
         self.riot_id.as_ref()
     }
 
+    #[must_use]
     pub fn tracker_url(&self, revealed: bool) -> Option<String> {
         self.visible_riot_id(revealed).map(RiotId::tracker_url)
     }
@@ -144,6 +151,7 @@ impl Match {
     }
 
     /// True if any hidden player has a resolved Riot ID that can be revealed.
+    #[must_use]
     pub fn has_revealable_hidden(&self) -> bool {
         self.players.iter().any(|p| p.hidden && p.riot_id.is_some())
     }

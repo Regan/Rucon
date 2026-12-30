@@ -85,7 +85,7 @@ impl RiotSource {
 
         thread::Builder::new()
             .name("riot-session".into())
-            .spawn(move || supervise(&tx, &cmd_queue, &wake_slot, paths, cfg))
+            .spawn(move || supervise(&tx, &cmd_queue, &wake_slot, &paths, cfg))
             .expect("failed to start Riot session thread");
 
         (RiotEvents { rx }, RiotCommands { commands, wake_tx })
@@ -134,13 +134,13 @@ fn supervise(
     tx: &Sender<Update>,
     commands: &Mutex<VecDeque<SourceCmd>>,
     wake_slot: &Mutex<Option<Sender<()>>>,
-    paths: AppPaths,
+    paths: &AppPaths,
     cfg: RiotConfig,
 ) {
     let mut sink = SnapshotSink { tx, last: None };
     let mut offline_display = DisplayModeWatcher::new(&paths.valorant_config, None);
     loop {
-        let client = match RiotClient::connect(&paths, &cfg) {
+        let client = match RiotClient::connect(paths, &cfg) {
             Ok(client) => Arc::new(client),
             Err(err) => {
                 let update = Update {

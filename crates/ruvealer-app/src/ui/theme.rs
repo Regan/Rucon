@@ -58,9 +58,20 @@ pub(crate) mod layout {
     pub(crate) const HEADER_HEIGHT: f32 = 60.;
     pub(crate) const BANNER_HEIGHT: f32 = 38.;
     pub(crate) const HEADING_HEIGHT: f32 = 56.;
+    pub(crate) const SECTION_HEADER_HEIGHT: f32 = 35.;
     pub(crate) const TABLE_HEADER_HEIGHT: f32 = 31.;
     pub(crate) const SELECT_ROW_HEIGHT: f32 = 54.;
     pub(crate) const LIVE_ROW_HEIGHT: f32 = 44.;
+    pub(crate) const HISTORY_CARD_HEIGHT: f32 = 64.;
+    pub(crate) const HISTORY_CARD_GAP: f32 = 6.;
+    pub(crate) const TEAM_HEADER_PAD_LEFT: f32 = 81.;
+    pub(crate) const FFA_HEADER_PAD_LEFT: f32 = 67.;
+
+    fn ffa_height(top_chrome: f32, rows: usize, min_h: f32, max_h: f32) -> f32 {
+        let rows = rows.max(1) as f32;
+        (top_chrome + SECTION_HEADER_HEIGHT + TABLE_HEADER_HEIGHT + rows * LIVE_ROW_HEIGHT + 24.)
+            .clamp(min_h, max_h)
+    }
 
     /// Computes a snug window height tailored to the current view and item count.
     pub(crate) fn window_height(tracker: &Tracker) -> f32 {
@@ -69,20 +80,14 @@ pub(crate) mod layout {
         } else {
             BANNER_HEIGHT
         };
+        let top_chrome = HEADER_HEIGHT + HEADING_HEIGHT;
         let base = match tracker.tab() {
             Tab::Live => match tracker.game().phase {
                 Phase::Waiting => 500.,
                 Phase::Select => 564.,
                 Phase::Live => {
                     if tracker.game().mode.is_ffa() {
-                        let rows = tracker.game().players.len().max(1) as f32;
-                        (HEADER_HEIGHT
-                            + HEADING_HEIGHT
-                            + 35.
-                            + TABLE_HEADER_HEIGHT
-                            + rows * LIVE_ROW_HEIGHT
-                            + 24.)
-                            .clamp(460., 760.)
+                        ffa_height(top_chrome, tracker.game().players.len(), 460., 760.)
                     } else {
                         724.
                     }
@@ -93,14 +98,7 @@ pub(crate) mod layout {
                     && let Some(entry) = tracker.history().find(id)
                 {
                     if entry.mode.is_ffa() {
-                        let rows = entry.players.len().max(1) as f32;
-                        (HEADER_HEIGHT
-                            + HEADING_HEIGHT
-                            + 34.
-                            + TABLE_HEADER_HEIGHT
-                            + rows * LIVE_ROW_HEIGHT
-                            + 24.)
-                            .clamp(460., 760.)
+                        ffa_height(top_chrome, entry.players.len(), 460., 760.)
                     } else {
                         724.
                     }
@@ -114,10 +112,9 @@ pub(crate) mod layout {
                         } else {
                             0.
                         };
-                        (HEADER_HEIGHT
-                            + HEADING_HEIGHT
-                            + count as f32 * 64.
-                            + count.saturating_sub(1) as f32 * 6.
+                        (top_chrome
+                            + count as f32 * HISTORY_CARD_HEIGHT
+                            + count.saturating_sub(1) as f32 * HISTORY_CARD_GAP
                             + loading_extra
                             + 28.)
                             .clamp(380., 760.)
@@ -134,7 +131,7 @@ pub(crate) mod layout {
             Phase::Waiting => 190.,
             Phase::Select => {
                 OVERLAY_HEADER_HEIGHT
-                    + 35.
+                    + SECTION_HEADER_HEIGHT
                     + TABLE_HEADER_HEIGHT
                     + 5. * SELECT_ROW_HEIGHT
                     + 12.
@@ -144,16 +141,15 @@ pub(crate) mod layout {
             }
             Phase::Live => {
                 if tracker.game().mode.is_ffa() {
-                    let rows = tracker.game().players.len().max(1) as f32;
-                    (OVERLAY_HEADER_HEIGHT
-                        + 35.
-                        + TABLE_HEADER_HEIGHT
-                        + rows * LIVE_ROW_HEIGHT
-                        + 28.)
-                        .clamp(360., 720.)
+                    ffa_height(
+                        OVERLAY_HEADER_HEIGHT,
+                        tracker.game().players.len(),
+                        360.,
+                        720.,
+                    )
                 } else {
                     OVERLAY_HEADER_HEIGHT
-                        + (35. + TABLE_HEADER_HEIGHT + 5. * LIVE_ROW_HEIGHT) * 2.
+                        + (SECTION_HEADER_HEIGHT + TABLE_HEADER_HEIGHT + 5. * LIVE_ROW_HEIGHT) * 2.
                         + 10.
                         + 28.
                 }
