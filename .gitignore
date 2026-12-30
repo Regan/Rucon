@@ -4,6 +4,6 @@
 /.idea/
 /.vscode/
 *.pdb
-/Ruvealer-match.json
-/Ruvealer-profiles.json
+/Rucon-match.json
+/Rucon-profiles.json
 /ShooterGame*.log

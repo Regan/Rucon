@@ -4061,6 +4061,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "rucon"
+version = "0.4.0"
+dependencies = [
+ "global-hotkey",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "rucon-core",
+ "rucon-riot",
+]
+
+[[package]]
+name = "rucon-core"
+version = "0.4.0"
+
+[[package]]
+name = "rucon-riot"
+version = "0.4.0"
+dependencies = [
+ "base64 0.22.1",
+ "native-tls",
+ "rucon-core",
+ "serde",
+ "serde_json",
+ "tungstenite",
+ "ureq",
+]
+
+[[package]]
 name = "rustc-demangle"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4114,35 +4143,6 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
-
-[[package]]
-name = "ruvealer"
-version = "0.4.0"
-dependencies = [
- "global-hotkey",
- "gpui",
- "gpui_platform",
- "image",
- "ruvealer-core",
- "ruvealer-riot",
-]
-
-[[package]]
-name = "ruvealer-core"
-version = "0.4.0"
-
-[[package]]
-name = "ruvealer-riot"
-version = "0.4.0"
-dependencies = [
- "base64 0.22.1",
- "native-tls",
- "ruvealer-core",
- "serde",
- "serde_json",
- "tungstenite",
- "ureq",
-]
 
 [[package]]
 name = "ryu"

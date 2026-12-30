@@ -1,199 +1,161 @@
-# Ruvealer Architecture
+# Rucon architecture
 
-Ruvealer is a lightweight, GPU-accelerated Windows VALORANT companion app built in safe Rust (`#![forbid(unsafe_code)]`) and [GPUI](https://www.gpui.rs/). It is structured as a **three-crate Rust workspace** following **Hexagonal Architecture (Ports & Adapters)**, **CQRS event/command separation**, **Domain-Driven Value Objects**, an **Anti-Corruption Layer (ACL)** for external Riot API payloads, and a **Unidirectional State Machine (MVU)** for the desktop UI.
+[Back to the README](../README.md) · [Workspace](#workspace) · [Live updates](#live-updates) · [Career stats](#career-stats) · [Overlay](#overlay) · [Local storage](#local-storage) · [Module index](#module-index)
 
----
+Rucon is a Windows desktop application built with Rust and GPUI. The desktop window and overlay share a single match state. The Riot integration owns network and disk access. The core library defines what each update means and how it changes the interface.
 
-## Table of Contents
+## Workspace
 
-1. [Workspace Dependency & Hexagonal Architecture](#workspace-dependency--hexagonal-architecture)
-2. [Real-Time Concurrency & Event-Driven Data Flow](#real-time-concurrency--event-driven-data-flow)
-3. [3-Stage Rate-Limit-Aware Career Pipeline](#3-stage-rate-limit-aware-career-pipeline)
-4. [Overlay & Vanguard Safety Architecture](#overlay--vanguard-safety-architecture)
-5. [Persistence & Caching Strategy](#persistence--caching-strategy)
-6. [Crate & Module Breakdown](#crate--module-breakdown)
-7. [Key Architectural Decision Records (ADRs)](#key-architectural-decision-records-adrs)
+![Rucon workspace showing the GPUI application, core rules and Riot integration](images/architecture.png)
 
----
-
-## Workspace Dependency & Hexagonal Architecture
-
-![Ruvealer Hexagonal Workspace Architecture](images/architecture.png)
-
-Dependencies point strictly inward toward `ruvealer-core`:
-
-```mermaid
-flowchart LR
-    app["crates/ruvealer-app\n(GPUI Desktop Presentation & Assets)"]
-    riot["crates/ruvealer-riot\n(Riot API Adapter, WS Push & Disk Caches)"]
-    core["crates/ruvealer-core\n(Pure Domain, CQRS Ports & MVU State)"]
-
-    app --> core
-    app -. "main.rs wires RiotSource::start()" .-> riot
-    riot --> core
-```
-
-- **`crates/ruvealer-core`** has **zero external dependencies** (no IO, no HTTP, no JSON, no UI). Every domain invariant, party clustering solver, career aggregator, and overlay transition is unit-tested deterministically.
-- **`crates/ruvealer-riot`** depends only on `ruvealer-core` and implements the CQRS inbound/outbound ports (`MatchEvents` and `MatchCommands`). All Riot wire JSON schemas are strictly isolated inside `dto/` and translated into core domain value objects at the boundary.
-- **`crates/ruvealer-app`** is the composition root (`main.rs`), build-time embedded asset pipeline (`build.rs` + `assets/`), shared GPUI store (`ui/store.rs`), design token system (`ui/theme.rs`), modular UI primitives (`ui/components/`), main & overlay windows (`ui/window.rs`, `ui/overlay.rs`), and views (`ui/views/`).
-
----
-
-## Real-Time Concurrency & Event-Driven Data Flow
-
-![Real-Time Concurrency and Event-Driven Data Flow](images/data-flow.png)
-
-Ruvealer achieves sub-50ms responsiveness and zero idle UI polling without pulling in `tokio` or heavy async HTTP runtimes. Instead, it combines lightweight OS threads (`std::thread` + `std::thread::scope`) for network I/O with GPUI's native async executor for main-thread reactivity.
-
-### Thread Inventory
-
-| Thread | Crate | Responsibility & Blocking Behavior |
+| Directory | Cargo package | Workspace dependencies |
 |---|---|---|
-| **GPUI Main Thread** | `ruvealer-app` | Direct3D 11 rendering (`TrackerWindow` + `OverlayWindow`), Win32 `GetMessageW` loop (`WM_HOTKEY` for `Alt+R`), `AppStore` entity updates. Zero idle polling timers. |
-| `riot-session` | `ruvealer-riot` | Supervises `RiotClient::connect()` / `LiveSession`, publishes deduplicated snapshots via `SnapshotSink` (`mpsc::Sender<Update>`), wakes immediately on WS pushes, commands, or worker completions (60ms burst coalescing). |
-| `riot-local-ws` | `ruvealer-riot` | Connects to `wss://127.0.0.1:<port>/` (`tungstenite` + `native-tls`), subscribes to WAMP events `OnJsonApiEvent_chat_v4_presences` and `OnJsonApiEvent_product-session_v1_external-sessions`, wakes `riot-session` in `<50ms`. |
-| `riot-warmup` | `ruvealer-riot` | Short-lived startup thread running `std::thread::scope` to refresh `Catalog` (3-way parallel) and pre-warm `/content-service/v3/content` + local player rank/RR concurrently on connection. |
-| `riot-career-0..3` | `ruvealer-riot` | 4-worker pool pulling from the 3-stage priority `SharedQueue` (`Condvar`). Stages 1 & 2 run 4-way parallel; Stage 3 serializes behind `detail_lock`. |
-| `riot-history` | `ruvealer-riot` | Event-driven command thread loading Match History (`history.json` + new `/match-details`) and spawning 4 scoped threads (`std::thread::scope`) for parallel non-Competitive & RR rank hydration. |
+| [`crates/rucon-app`](../crates/rucon-app) | `rucon` | `rucon-core`, `rucon-riot` |
+| [`crates/rucon-riot`](../crates/rucon-riot) | `rucon-riot` | `rucon-core` |
+| [`crates/rucon-core`](../crates/rucon-core) | `rucon-core` | None |
 
-### Match Entry Critical Path
+The [workspace manifest](../Cargo.toml) defines the shared version, dependency versions and lints. All three crates inherit `unsafe_code = "forbid"`. The desktop package and its binary are both named `rucon`. Run `cargo build --release --locked -p rucon` to produce `target\release\rucon.exe`.
 
-When `riot-local-ws` pushes a transition into `PREGAME` or `INGAME`:
+[`main.rs`](../crates/rucon-app/src/main.rs) connects the two [core interfaces](../crates/rucon-core/src/ports/mod.rs) returned by `RiotSource::start()` to the GPUI store.
+
+- **MatchEvents** delivers complete snapshots containing the current match, connection status, personal history and display mode.
+- **MatchCommands** queues requests to refresh personal history or fill in missing ranks for a selected scoreboard.
+
+The core has no external dependencies. Run `cargo test -p rucon-core --locked` to test its rules without compiling GPUI or connecting to a running client.
+
+## Live updates
+
+![How the Riot session and background workers deliver snapshots to the two GPUI windows](images/data-flow.png)
+
+The diagrams illustrate the default configuration. Treat latency figures as illustrative. Actual timing depends on the client, cached data, network availability and rate limits.
+
+### From agent select to a rendered row
+
+1. A local WebSocket event marks the session for refresh. The session checks the current game phase and reads the relevant roster. Scheduled checks also run if no event arrives.
+2. The session starts career work while it resolves names and party information. Agent select supplies teammates. The live match can add opponents. Deathmatch uses a single lobby table.
+3. `SnapshotSink` skips identical updates. `RiotEvents::next_update` waits for a snapshot and drains queued updates to the latest one. GPUI runs the blocking wait on its background executor.
+4. [`AppStore`](../crates/rucon-app/src/ui/store.rs) passes the snapshot to `Tracker::receive` and evaluates the overlay and hotkey state. Both windows observe the same store. Worker completions can update individual rows as results become available.
 
 ```mermaid
 sequenceDiagram
-    participant Riot as Riot Client (127.0.0.1)
-    participant WS as riot-local-ws
-    participant Session as riot-session (LiveSession)
-    participant Workers as riot-career-0..3
-    participant UI as GPUI AppStore
-
-    Riot->>WS: WAMP OnJsonApiEvent_chat_v4_presences (<50ms)
-    WS->>Session: dirty = true + wake()
-    Session->>Riot: GET /pregame or /core-game (once per match)
-    Session->>Workers: prime(puuids, mode, match_id)
-    par Parallel Lobby Enrichment
-        Session->>Riot: GET /parties/v1/parties/{id}
-        Session->>Riot: PUT /name-service/v2/players
-        Workers->>Riot: 4× parallel GET /mmr/v1/players/{puuid}
+    participant Client as Riot Client
+    participant Session as LiveSession
+    participant Workers as Career workers
+    participant Store as AppStore
+    participant UI as Window and overlay
+    Client->>Session: Presence or session change
+    Session->>Workers: Request ranks and recent games
+    Session->>Store: Publish available roster
+    Store->>UI: Render current state
+    loop As more data arrives
+        Workers-->>Session: Notify session of new results
+        Session->>Store: Publish changed snapshot
+        Store->>UI: Refresh views
     end
-    Session->>UI: mpsc Update snapshot
-    UI->>UI: OverlayState::on_game_update() → Open OverlayWindow
 ```
 
----
+### Background work
 
-## 3-Stage Rate-Limit-Aware Career Pipeline
+| Worker | Responsibility |
+|---|---|
+| `riot-session` | Connects, supervises the session, handles commands and publishes updates. |
+| `riot-local-ws` | Listens for local presence and client session events. |
+| `riot-warmup` | Refreshes cached catalog data and prepares season and local rank information. |
+| `riot-career-0..3` | Shares a priority queue for ranks, recent match IDs and missing details. |
+| `riot-history` | Loads personal history and uses up to four scoped workers to fill in ranks for a scoreboard. |
 
-![3-Stage Rate-Limit-Aware Career Pipeline](images/career-pipeline.png)
+The [default configuration](../crates/rucon-riot/src/config.rs) sets a 1.5-second agent select check. With a connected WebSocket, the menu and live match fallback interval is 10 seconds. Without it, menu checks run every 2 seconds and live checks every 3 seconds. The session can wake sooner for events or commands. It reuses a matching live roster when possible.
 
-Riot's regional `pd` API enforces a strict rate limit on `/match-details/v1/matches/{id}` (~30–40 requests/minute), whereas `/mmr/v1/players/{puuid}` and `/match-history/v1/history/{puuid}` are significantly faster and less restricted. Naively fetching 5–10 matches sequentially per player causes players 7–10 to stall on HTTP 429 errors.
+### Preview behavior
 
-`CareerService` (`crates/ruvealer-riot/src/services/careers/`) solves this with three design mechanisms:
+`--select` and `--preview` supply fictional rosters and personal history from [preview.rs](../crates/rucon-core/src/state/preview.rs). The application still starts the normal event source. `Tracker` stores real updates separately while sample data is visible and clears the preview when the real phase changes. A sample roster never becomes a live roster.
 
-1. **Strict 3-Stage Priority (`SharedQueue`)**:
-   - **Stage 1 — Ranks & RR** (4 workers parallel): Fetches `/mmr/v1/players/{puuid}` for all 10 players first (~0.5s total) using a single-flight cached `SeasonIndex` (`/content-service/v3/content`, pre-warmed at startup).
-   - **Stage 2 — Match History IDs** (4 workers parallel): Fetches the newest `HISTORY_LIMIT = 5` queue-scoped match IDs per player, immediately resolving any player whose matches are already in `matches.json` (`0ms`).
-   - **Stage 3 — Round-Robin Match Details** (serialized via `detail_lock` with `60ms` pacing): Pulls one missing match per player per pass (`Pass 0` → `Pass 1` → … → `Pass 4`) so **every** player receives live stats after Pass 0, shared matches across premade stacks are fetched once, and any HTTP 429 backoff preserves partial `Stats::Ready` results cleanly.
-2. **Mid-Match Pinning (`CoreCache` + `is_stale`)**:
-   - Once loaded for a `match_id`, `CoreCache` suppresses all remote `/core-game` re-polling and `CareerService` pins loaded career entries until the next match begins. Live round scores and match-end transitions arrive exclusively via localhost WebSocket/presences.
-3. **Off-Lock Atomic Disk Saves**:
-   - Every 5 newly downloaded matches (and on `Drop`), `CareerService` clones a snapshot under `Store`, releases both `Store` and `detail_lock`, and writes `matches.json` via `write_json_atomic` (`*.tmp` → `fs::rename`) so UI snapshot assembly and HTTP fetches never block on disk I/O.
+## Career stats
 
----
+![The three career queue priorities for rank, recent match IDs and match details](images/career-pipeline.png)
 
-## Overlay & Vanguard Safety Architecture
+The [career queue](../crates/rucon-riot/src/services/careers/queue.rs) gives pending rank lookups priority over history lists, then processes missing match details in passes across players. A player with five missing matches need not finish loading before another player gets a first result.
 
-Ruvealer is designed to be **100% read-only and Vanguard-safe**:
+1. **Rank** comes from the shared rank directory. Current RR and peak rank are independent of the recent match sample.
+2. **Recent games** come from the selected career queue. The worker requests up to `HISTORY_LIMIT` IDs, currently five. [Mode::career_mode](../crates/rucon-core/src/domain/match_state.rs) maps custom games, Deathmatch and unknown queues to Competitive.
+3. **Details** come from the shared match cache when possible. Career workers serialize missing detail requests and use a 60 ms pacing delay. Rate limits and unavailable records can leave a partial sample. The Games column reports the number actually summarized.
 
-- **Zero process interaction**: Never opens `VALORANT-Win64-Shipping.exe`, never reads or patches memory, never injects DirectX DLLs, and never installs `SetWindowsHookEx` keyboard hooks.
-- **Native GPUI always-on-top window**: `OverlayWindow` opens as `WindowKind::PopUp` (`WS_EX_TOPMOST | WS_EX_TOOLWINDOW`) with `focus: false` (`SW_SHOWNOACTIVATE`) and `WindowBackgroundAppearance::Transparent`. Because it relies on standard Windows DWM compositing rather than DirectX hooking, VALORANT must run in **Windowed Fullscreen**.
-- **Dynamic OS Hotkey**: `GlobalHotkey` (`crates/ruvealer-app/src/hotkey.rs`) registers `Alt+R` via Win32 `RegisterHotKey` (`WM_HOTKEY` on GPUI's main message loop), falling back to `Alt+T` → `Alt+Shift+R` → `F9` if another overlay already owns `Alt+R`. Whenever VALORANT is in **FullScreen** or **Windowed**, `GlobalHotkey` calls `UnregisterHotKey` so the shortcut is completely disabled at the OS level and re-registers automatically upon switching back to **Windowed Fullscreen**.
-- **Live Display Mode Auto-Detection**: `DisplayModeWatcher` (`crates/ruvealer-riot/src/storage/display_mode.rs`) performs lightweight 400ms `stat` checks on VALORANT's `GameUserSettings.ini` (comparing machine-wide `WindowsClient\GameUserSettings.ini`, active account `<puuid>-*\WindowsClient\GameUserSettings.ini`, and `RiotLocalMachine.ini`'s `LastKnownUser`, properly handling Unreal Engine's omitted default `FullscreenMode=0`). Whenever **FullScreen** (`0`) or **Windowed** (`2`) is detected, `OverlayState` immediately closes and disables the overlay, `AppStore` unregisters the OS hotkey, and `TrackerWindow` shows an inline advice banner guiding the user to switch to **Windowed Fullscreen**.
+[`summarize`](../crates/rucon-core/src/domain/stats.rs) skips games with zero rounds and uses the newest eligible records. It divides total kills by total deaths with a minimum denominator of one, combat score by rounds, and head hits by all recorded hits. With no hit locations, headshot percentage is absent. Wins are counted per game.
 
-```mermaid
-stateDiagram-v2
-    [*] --> Hidden
-    Hidden --> Visible : Auto-show (Select or Loading 0-0)\n[if Windowed Fullscreen & auto_enabled]
-    Hidden --> Visible : Global Hotkey (Alt+R) / Header Button\n[if Windowed Fullscreen]
-    Visible --> Hidden : Global Hotkey (Alt+R) / Close (✕)
-    Visible --> Disabled : FullScreen or Windowed detected
-    Hidden --> Disabled : FullScreen or Windowed detected
-    Disabled --> Hidden : Windowed Fullscreen detected
-```
+Ready and empty results stay associated with the current match. A new match can reuse results for up to five minutes. Unavailable results become eligible for retry after 60 seconds and stalled loads after 90 seconds.
 
----
+## Overlay
 
-## Persistence & Caching Strategy
+The desktop and overlay use the [same roster renderer](../crates/rucon-app/src/ui/views/roster.rs). GPUI creates the overlay as a transparent, non-focusing popup. [OverlayState](../crates/rucon-core/src/state/overlay.rs) determines visibility. The store applies window and hotkey changes.
 
-All local caches live under `%LOCALAPPDATA%\Ruvealer\` and are written via `storage::write_json_atomic` (temp sibling file + atomic rename) to prevent corruption on unexpected exit:
+| Input | Effect |
+|---|---|
+| Enter agent select with Auto enabled | Open the overlay if supported. |
+| Enter a live game with Auto enabled | Open after agent select, or when the score is missing or 0–0. Starting Rucon during an ongoing game with rounds played avoids an automatic popup. |
+| Press the registered shortcut or click Overlay | Toggle visibility. Closing the popup leaves the main window open. |
+| Detect Fullscreen or Windowed | Close the popup and unregister the shortcut. |
+| Detect Windowed Fullscreen | Enable the controls and attempt hotkey registration. An unknown display mode also permits the overlay. |
 
-| File | Owner | Purpose & Eviction |
+The connected session checks for display mode changes on a 400 ms schedule using [DisplayModeWatcher](../crates/rucon-riot/src/storage/display_mode.rs). The [hotkey handler](../crates/rucon-app/src/hotkey.rs) tries Alt+R, Alt+T, Alt+Shift+R and F9 in order. The header shows the registered shortcut when available.
+
+## Local storage
+
+[`AppPaths::from_env`](../crates/rucon-riot/src/config.rs) places all three cache files under `%LOCALAPPDATA%\Rucon\`. The renamed build starts a new cache directory and leaves older directories untouched. These files may contain player IDs, ranks, party information and match results.
+
+| File | Contents | Retention |
 |---|---|---|
-| `catalog.json` | `Catalog` | Agent UUID → name, map path → name, and Riot client version from `valorant-api.com`. Loaded synchronously (`0ms`) on warm start; refreshed asynchronously in 3-way parallel. |
-| `matches.json` | `MatchCacheStorage` | Compact per-player combat totals & `partyId` maps for completed matches. Capped at 500 entries; flushed off-lock every 5 new entries and on shutdown. |
-| `history.json` | `HistoryCacheStorage` | Full personal `HistoryEntry` scoreboards (including resolved Riot IDs, ranks, and RR). Capped at the 30 most recent matches by `started_ms`. |
+| `catalog.json` | Agent names, map names and client version metadata | Reused on startup and refreshed in the background. |
+| `matches.json` | Per-player combat summaries and party identifiers shared by career workers | Up to 500 matches on disk. The service saves after five new entries and flushes pending changes on drop. |
+| `history.json` | Personal post-game scoreboards, including resolved player names and ranks | Up to 30 entries on disk, newest first. A history refresh requests up to 12 recent matches. |
 
----
+Career workers copy the data they need before writing to disk, so serialization runs outside the shared locks. [The storage helper](../crates/rucon-riot/src/storage/mod.rs) writes a temporary sibling file and attempts to rename it into place. If that fails, it attempts a direct write. Cache persistence is best effort.
 
-## Crate & Module Breakdown
+## Module index
 
-### `crates/ruvealer-core` *(0 external dependencies)*
-
-| Module | Responsibility |
-|---|---|
-| `domain/rank.rs` | `RankTier` & `RankDivision` value objects (`0` Unrated, `3..=27` Iron 1–Radiant, pre-Ascendant tier normalization). |
-| `domain/riot_id.rs` | Validated `RiotId` value object and zero-allocation percent-encoded Tracker.gg URL generation. |
-| `domain/stats.rs` | `CompletedGame`, `Career`, `HISTORY_LIMIT` (`5`), and round/hit-weighted aggregation (`summarize`, `percent`, `per_round`). |
-| `domain/party.rs` | Pure `DisjointSet` union-find party clustering and team display ordering (`assign_parties`). |
-| `domain/match_state.rs` | `Phase`, `Mode` (including FFA & career queue mapping), `Stats`, `Player`, and `Match`. |
-| `domain/history.rs` | `Outcome`, `ScoreboardPlayer`, `HistoryEntry` (`tracker_url`), and `HistoryState`. |
-| `ports/mod.rs` | CQRS `MatchEvents` (blocking snapshot stream) & `MatchCommands` (non-blocking requests), `Connection`, `DisplayMode`, and `Update`. |
-| `state/mod.rs` | `Tracker` MVU reducer (`Action::SetTab`, `OpenMatch`, `CloseMatch`, `ToggleReveal`) with snapshot diffing. |
-| `state/overlay.rs` | Pure `OverlayState` auto-show, Windowed Fullscreen gating, and manual toggle state machine (`OverlayEffect`). |
-| `state/preview.rs` | Offline fictional preview fixtures for `--preview` and `--select`. |
-
-### `crates/ruvealer-riot`
+### rucon-core
 
 | Module | Responsibility |
 |---|---|
-| `config.rs` | Centralized `RiotConfig` timing/rate-limit/concurrency parameters and injectable `AppPaths`. |
-| `error.rs` | Structured `RiotError` enum mapping cleanly to domain `Connection` status. |
-| `transport/lockfile.rs` | Riot Client lockfile parser and Basic auth header builder. |
-| `transport/client.rs` | `RiotClient` (`127.0.0.1` self-signed TLS + platform TLS for `pd`/`glz`/`shared`, transparent 400/401 token refresh). |
-| `transport/ws.rs` | `LocalWsWatcher` connecting to Riot's local WAMP WebSocket for `<50ms` presence/session pushes. |
-| `transport/retry.rs` | Shared HTTP 429 `Retry-After` exponential backoff helper (`with_rate_limit_retry`). |
-| `dto/` | Anti-Corruption Layer for Riot payloads (`presence`, `live`, `match_data`, `mmr`). |
-| `storage/` | `write_json_atomic`, `Catalog`, `DisplayModeWatcher`, `MatchCacheStorage`, and `HistoryCacheStorage`. |
-| `services/names.rs` | Shared `NameDirectory` deduplicating `/name-service/v2/players` lookups across live matches and match history. |
-| `services/ranks.rs` | Shared `RankDirectory` caching `/mmr/v1/players` & single-flight `/content-service/v3/content` (pre-warmed at startup). |
-| `services/careers/` | 4-worker priority pool (`mod.rs`) with off-lock disk saves and 3-stage `SharedQueue` (`queue.rs`). |
-| `services/history/` | Disk-cached personal match history loader & 4-way parallel rank/RR hydration (`mod.rs`), plus pure DTO → scoreboard translation (`scoreboard.rs`). |
-| `services/session.rs` | `LiveSession` orchestrator with WS push, startup warm-up, parallel party/name fetches, immediate career priming, `CoreCache`, and Deathmatch FFA handling. |
-| `lib.rs` | Supervised `RiotSource` adapter returning `(RiotEvents, RiotCommands)`. |
+| [`domain/rank.rs`](../crates/rucon-core/src/domain/rank.rs) | `RankTier` & `RankDivision` value objects (`0` Unrated, `3..=27` Iron 1–Radiant, pre-Ascendant tier normalization). |
+| [`domain/riot_id.rs`](../crates/rucon-core/src/domain/riot_id.rs) | Validated `RiotId` value object and percent-encoded Tracker.gg URL generation. |
+| [`domain/stats.rs`](../crates/rucon-core/src/domain/stats.rs) | `CompletedGame`, `Career`, `HISTORY_LIMIT` (`5`), and round/hit-weighted aggregation (`summarize`, `percent`, `per_round`). |
+| [`domain/party.rs`](../crates/rucon-core/src/domain/party.rs) | Pure `DisjointSet` union-find party clustering and team display ordering (`assign_parties`). |
+| [`domain/match_state.rs`](../crates/rucon-core/src/domain/match_state.rs) | `Phase`, `Mode` (including FFA & career queue mapping), `Stats`, `Player`, and `Match`. |
+| [`domain/history.rs`](../crates/rucon-core/src/domain/history.rs) | `Outcome`, `ScoreboardPlayer`, `HistoryEntry` (`tracker_url`), and `HistoryState`. |
+| [`ports/mod.rs`](../crates/rucon-core/src/ports/mod.rs) | `MatchEvents` (blocking snapshot stream) & `MatchCommands` (non-blocking requests), `Connection`, `DisplayMode`, and `Update`. |
+| [`state/mod.rs`](../crates/rucon-core/src/state/mod.rs) | `Tracker` state transitions (`Action::SetTab`, `OpenMatch`, `CloseMatch`, `ToggleReveal`) with snapshot diffing. |
+| [`state/overlay.rs`](../crates/rucon-core/src/state/overlay.rs) | Pure `OverlayState` auto-show, Windowed Fullscreen gating, and manual toggle state machine (`OverlayEffect`). |
+| [`state/preview.rs`](../crates/rucon-core/src/state/preview.rs) | Fictional preview fixtures for `--preview` and `--select`. |
 
-### `crates/ruvealer-app`
+### rucon-riot
 
 | Module | Responsibility |
 |---|---|
-| `build.rs` | Multi-threaded (`std::thread::scope`) PNG resizer compiling 30 agent portraits (`96×96`), 26 rank emblems (`64×64`), and Windows icon at build time. |
-| `assets/` | `OnceLock<Arc<Image>>` binary-searched asset decoders and GPUI vector canvases (`brand_mark`, `radar`, `party_rail`). |
-| `hotkey.rs` | `GlobalHotkey` wrapping Win32 `RegisterHotKey` (`Alt+R` with automatic fallback chain). |
-| `ui/theme.rs` | Semantic color tokens, non-clashing rank & party palettes, and auto-fit window/overlay layout formulas. |
-| `ui/components/` | Modular widgets: core primitives & `table_header_bar` / `player_link` (`mod.rs`), styled tooltips & stat acronym glossary (`tooltip.rs`), and multi-lane party brackets (`party_rail.rs`). |
-| `ui/store.rs` | Shared GPUI `AppStore` entity bridging `MatchEvents`, `MatchCommands`, and global hotkey events. |
-| `ui/window.rs` | `TrackerWindow` main view observing `AppStore`, display-mode advice banner, and auto-height sizing. |
-| `ui/overlay.rs` | `OverlayWindow` borderless always-on-top (`WindowKind::PopUp`, `focus: false`) centered roster overlay. |
-| `ui/views/` | Focused views: `header`, `waiting`, `roster` (shared by main window & overlay), and `history/` (`mod`, `list`, `scoreboard`). |
+| [`config.rs`](../crates/rucon-riot/src/config.rs) | Centralized `RiotConfig` timing/rate-limit/concurrency parameters and injectable `AppPaths`. |
+| [`error.rs`](../crates/rucon-riot/src/error.rs) | Structured `RiotError` enum mapping cleanly to domain `Connection` status. |
+| [`transport/lockfile.rs`](../crates/rucon-riot/src/transport/lockfile.rs) | Riot Client lockfile parser and Basic auth header builder. |
+| [`transport/client.rs`](../crates/rucon-riot/src/transport/client.rs) | `RiotClient` (`127.0.0.1` self-signed TLS + platform TLS for `pd`/`glz`/`shared`, transparent 400/401 token refresh). |
+| [`transport/ws.rs`](../crates/rucon-riot/src/transport/ws.rs) | `LocalWsWatcher` connecting to Riot's local WAMP WebSocket for presence and session updates. |
+| [`transport/retry.rs`](../crates/rucon-riot/src/transport/retry.rs) | Shared HTTP 429 `Retry-After` exponential backoff helper (`with_rate_limit_retry`). |
+| [`dto/`](../crates/rucon-riot/src/dto/) | Riot payload definitions (`presence`, `live`, `match_data`, `mmr`). |
+| [`storage/`](../crates/rucon-riot/src/storage/) | `write_json_atomic`, `Catalog`, `DisplayModeWatcher`, `MatchCacheStorage`, and `HistoryCacheStorage`. |
+| [`services/names.rs`](../crates/rucon-riot/src/services/names.rs) | Shared `NameDirectory` deduplicating `/name-service/v2/players` lookups across live matches and match history. |
+| [`services/ranks.rs`](../crates/rucon-riot/src/services/ranks.rs) | Shared `RankDirectory` caching `/mmr/v1/players` & single-flight `/content-service/v3/content` (pre-warmed at startup). |
+| [`services/careers/`](../crates/rucon-riot/src/services/careers/) | 4-worker priority pool (`mod.rs`) with off-lock disk saves and 3-stage `SharedQueue` (`queue.rs`). |
+| [`services/history/`](../crates/rucon-riot/src/services/history/) | Disk-cached personal match history loader and parallel rank lookups (`mod.rs`), plus pure DTO → scoreboard translation (`scoreboard.rs`). |
+| [`services/session.rs`](../crates/rucon-riot/src/services/session.rs) | `LiveSession` orchestrator with WebSocket updates, background lookups, roster reuse and Deathmatch handling. |
+| [`lib.rs`](../crates/rucon-riot/src/lib.rs) | Supervised `RiotSource` adapter returning `(RiotEvents, RiotCommands)`. |
 
----
+### rucon-app
 
-## Key Architectural Decision Records (ADRs)
-
-| Decision | Choice | Rationale |
-|---|---|---|
-| **UI Framework** | GPUI `0.3.0` (Direct3D 11) | Native GPU-accelerated rendering, tiny RAM footprint (~30–50 MB vs 300+ MB for Electron/Overwolf), instant startup, built-in `WindowKind::PopUp` overlay support. |
-| **Concurrency Model** | `std::thread` + `ureq` + `tungstenite` + GPUI executor | Avoids `tokio`/`reqwest` binary and compile-time bloat; Riot's HTTP 429 limits—not thread scalability—are the bottleneck. |
-| **Safety Policy** | `unsafe_code = "forbid"` workspace-wide | Enforces memory safety across all workspace crates; all OS/TLS/Direct3D bindings live inside audited upstream dependencies (`gpui`, `global-hotkey`, `native-tls`). |
-| **Incognito Names** | Show `"Hidden player"` when masked; conditional **Reveal** | Riot's servers strip `GameName`/`TagLine` (`""`) for incognito players across `/name-service/v2/players`, `/match-details`, and local chat. Ruvealer caches empty lookups and only renders **Reveal** when a resolved Riot ID is genuinely available. |
-| **Live Scoreboard** | Career stats in Live Match; full K/D/A in Match History | Riot omits in-match live K/D/A from all HTTP/local APIs (only round score is exposed in local presence). Full K/D/A, ACS, HS%, and ADR appear immediately post-game in Match History. |
+| Module | Responsibility |
+|---|---|
+| [`build.rs`](../crates/rucon-app/build.rs) | Build script for 30 agent portraits (`96×96`), 26 rank emblems (`64×64`), and the Windows icon. |
+| [`assets/`](../crates/rucon-app/src/assets/) | `OnceLock<Arc<Image>>` binary-searched asset decoders and GPUI vector canvases (`brand_mark`, `radar`, `party_rail`). |
+| [`hotkey.rs`](../crates/rucon-app/src/hotkey.rs) | `GlobalHotkey` wrapping Win32 `RegisterHotKey` (`Alt+R` with automatic fallback chain). |
+| [`ui/theme.rs`](../crates/rucon-app/src/ui/theme.rs) | Semantic color tokens, non-clashing rank & party palettes, and auto-fit window/overlay layout formulas. |
+| [`ui/components/`](../crates/rucon-app/src/ui/components/) | Shared primitives & `table_header_bar` / `player_link` (`mod.rs`), styled tooltips & stat acronym glossary (`tooltip.rs`), and multi-lane party brackets (`party_rail.rs`). |
+| [`ui/store.rs`](../crates/rucon-app/src/ui/store.rs) | Shared GPUI `AppStore` entity bridging `MatchEvents`, `MatchCommands`, and global hotkey events. |
+| [`ui/window.rs`](../crates/rucon-app/src/ui/window.rs) | `TrackerWindow` main view observing `AppStore`, display-mode advice banner, and auto-height sizing. |
+| [`ui/overlay.rs`](../crates/rucon-app/src/ui/overlay.rs) | `OverlayWindow` borderless always-on-top (`WindowKind::PopUp`, `focus: false`) centered roster overlay. |
+| [`ui/views/`](../crates/rucon-app/src/ui/views/) | `header`, `waiting`, `roster` (shared by main window & overlay), and `history/` (`mod`, `list`, `scoreboard`). |
