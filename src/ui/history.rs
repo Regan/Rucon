@@ -1,6 +1,6 @@
 use super::{
     TrackerWindow,
-    components::{bold, button, label, row},
+    components::{bold, button, label, player_link, row},
     portraits, table,
     theme::*,
 };
@@ -306,22 +306,15 @@ fn scoreboard_row(p: &ScoreboardPlayer, i: usize, click_id: usize) -> Div {
     } else {
         TEXT
     };
-    let name_row = row()
-        .w(px(SB_PLAYER_WIDTH))
-        .pr(px(10.))
-        .overflow_hidden()
-        .gap(px(4.))
-        .child(bold(name_text, 14., name_color).truncate())
-        .child(label(tag_text, 11., MUTED).truncate());
-    let name_el: AnyElement = match p.tracker_url() {
-        Some(url) => name_row
-            .id(("sb-player", click_id))
-            .cursor_pointer()
-            .hover(|s| s.underline().text_color(rgb(MINT)))
-            .on_click(move |_, _, cx| cx.open_url(&url))
-            .into_any_element(),
-        None => name_row.into_any_element(),
-    };
+    let name_el = player_link(
+        "sb-player",
+        click_id,
+        SB_PLAYER_WIDTH,
+        name_text,
+        tag_text,
+        name_color,
+        p.tracker_url(),
+    );
 
     let mut line = row()
         .h(px(44.))

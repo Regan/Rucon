@@ -1,6 +1,6 @@
 use super::{
     art,
-    components::{bold, label, row},
+    components::{bold, label, player_link, row},
     portraits,
     theme::*,
 };
@@ -79,7 +79,7 @@ pub(super) fn columns() -> Div {
     )
 }
 
-fn name_cell(p: &Player, i: usize, revealed: bool) -> AnyElement {
+fn name_cell(p: &Player, i: usize, revealed: bool) -> Div {
     let (name, tag) = display_name(p, revealed);
     let color = if (p.hidden && !revealed) || p.name.is_empty() {
         MID
@@ -90,23 +90,15 @@ fn name_cell(p: &Player, i: usize, revealed: bool) -> AnyElement {
     } else {
         TEXT
     };
-    let content = row()
-        .w(px(PLAYER_WIDTH))
-        .pr(px(10.))
-        .overflow_hidden()
-        .gap(px(4.))
-        .child(bold(name, 14., color).truncate())
-        .child(label(tag, 11., MUTED).truncate());
-    match p.tracker_url(revealed) {
-        // Clicking any visible or revealed Riot ID opens the player's Tracker.gg profile.
-        Some(url) => content
-            .id(("player-name", i))
-            .cursor_pointer()
-            .hover(|s| s.underline().text_color(rgb(MINT)))
-            .on_click(move |_, _, cx| cx.open_url(&url))
-            .into_any_element(),
-        None => content.into_any_element(),
-    }
+    player_link(
+        "player-name",
+        i,
+        PLAYER_WIDTH,
+        name,
+        tag,
+        color,
+        p.tracker_url(revealed),
+    )
 }
 
 fn agent_cell(p: &Player, select: bool) -> Div {
