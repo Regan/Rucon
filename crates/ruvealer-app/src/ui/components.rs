@@ -56,6 +56,16 @@ impl Render for StatTooltip {
     }
 }
 
+pub(crate) fn tooltip_view(
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    cx: &mut App,
+) -> AnyView {
+    let title = title.into();
+    let detail = detail.into();
+    cx.new(|_| StatTooltip { title, detail }).into()
+}
+
 /// Human-readable title and description for stat table and card acronyms.
 pub(crate) fn stat_glossary(term: &str) -> Option<(&'static str, &'static str)> {
     match term {
@@ -74,7 +84,10 @@ pub(crate) fn stat_glossary(term: &str) -> Option<(&'static str, &'static str)> 
             "Average Damage per Round",
             "Total damage dealt divided by rounds played",
         )),
-        "K / D / A" => Some(("Kills / Deaths / Assists", "Combat scoreline for this match")),
+        "K / D / A" => Some((
+            "Kills / Deaths / Assists",
+            "Combat scoreline for this match",
+        )),
         "K" => Some(("Kills", "Total enemies eliminated")),
         "D" => Some(("Deaths", "Total times eliminated")),
         "A" => Some(("Assists", "Total damaging or utility assists")),
@@ -221,11 +234,7 @@ pub(crate) fn party_rails(parties: &[Option<u8>]) -> Vec<PartyCellData> {
 
 /// Renders the 16px party bracket cell for a single team table row, with a
 /// tooltip describing the party size on member rows.
-pub(crate) fn party_cell(
-    id: impl Into<ElementId>,
-    data: PartyCellData,
-    height: f32,
-) -> AnyElement {
+pub(crate) fn party_cell(id: impl Into<ElementId>, data: PartyCellData, height: f32) -> AnyElement {
     if data.segments.is_empty() {
         return div().w(px(16.)).flex_shrink_0().into_any_element();
     }
@@ -284,7 +293,7 @@ pub(crate) fn table_row(
 
 pub(crate) fn button(
     id: impl Into<ElementId>,
-    title: &'static str,
+    title: impl Into<SharedString>,
     active: bool,
 ) -> Stateful<Div> {
     row()

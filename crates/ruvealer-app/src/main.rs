@@ -1,12 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
+mod hotkey;
 mod ui;
 
 use gpui::{prelude::*, *};
 use ruvealer_core::{Preview, Tracker};
 use ruvealer_riot::RiotSource;
-use ui::{TrackerWindow, layout};
+use ui::{AppStore, TrackerWindow, layout};
 
 fn main() {
     let preview = match std::env::args_os()
@@ -25,6 +26,7 @@ fn main() {
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
+            let store = cx.new(move |cx| AppStore::new(tracker, events, commands, cx));
             let bounds =
                 Bounds::centered(None, size(px(layout::WINDOW_WIDTH), px(initial_height)), cx);
             cx.open_window(
@@ -40,7 +42,9 @@ fn main() {
                     )),
                     ..Default::default()
                 },
-                move |_, cx| cx.new(move |cx| TrackerWindow::new(tracker, events, commands, cx)),
+                move |window, cx| {
+                    cx.new(move |cx| TrackerWindow::new(store, initial_height as u32, window, cx))
+                },
             )
             .detach_and_log_err(cx);
             cx.activate(true);

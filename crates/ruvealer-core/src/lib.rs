@@ -12,4 +12,4 @@ pub use domain::{
     percent, summarize,
 };
 pub use ports::{Connection, MatchCommands, MatchEvents, Update};
-pub use state::{Action, Preview, Tab, Tracker};
+pub use state::{Action, OverlayEffect, OverlayState, Preview, Tab, Tracker};

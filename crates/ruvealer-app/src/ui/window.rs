@@ -1,77 +1,63 @@
-//! Root GPUI window coordinating event-driven updates, dynamic auto-sizing, and view dispatch.
+//! Root GPUI window observing `AppStore` for dynamic auto-sizing and view dispatch.
 
 use crate::ui::{
+    store::AppStore,
     theme::{colors, layout},
     views,
 };
 use gpui::{prelude::*, *};
-use ruvealer_core::{Action, MatchCommands, MatchEvents, Phase, Tab, Tracker};
+use ruvealer_core::{Action, Phase, Tab, Tracker};
 
 pub(crate) struct TrackerWindow {
-    pub(super) tracker: Tracker,
+    store: Entity<AppStore>,
     sized_height: u32,
-    commands: Box<dyn MatchCommands>,
-    // Dropping the window cancels the async event listener task.
-    _listening: Task<()>,
 }
 
 impl TrackerWindow {
     pub(crate) fn new(
-        tracker: Tracker,
-        mut events: impl MatchEvents,
-        commands: impl MatchCommands,
+        store: Entity<AppStore>,
+        initial_height: u32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let sized_height = layout::window_height(&tracker) as u32;
-
-        let listening = cx.spawn(async move |this, cx| {
-            loop {
-                let (next_events, update) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let update = events.next_update();
-                        (events, update)
-                    })
-                    .await;
-                events = next_events;
-                let Some(update) = update else {
-                    break;
-                };
-                let alive = this.update(cx, |window, cx| {
-                    if window.tracker.receive(update) {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
+        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        let close_store = store.clone();
+        window.on_window_should_close(cx, move |_, cx| {
+            close_store.update(cx, |s, cx| s.shutdown_overlay(cx));
+            true
         });
-
         Self {
-            tracker,
-            sized_height,
-            commands: Box::new(commands),
-            _listening: listening,
+            store,
+            sized_height: initial_height,
         }
     }
 
-    pub(super) fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
-        if let Action::OpenMatch(ref match_id) = action {
-            self.commands.request_match_ranks(match_id);
-        }
-        self.tracker.dispatch(action);
-        cx.notify();
+    pub(super) fn tracker<'a>(&self, cx: &'a App) -> &'a Tracker {
+        self.store.read(cx).tracker()
     }
 
-    pub(super) fn request_history(&self) {
-        self.commands.request_history();
+    pub(super) fn dispatch(&self, action: Action, cx: &mut Context<Self>) {
+        self.store.update(cx, |s, cx| s.dispatch(action, cx));
+    }
+
+    pub(super) fn request_history(&self, cx: &App) {
+        self.store.read(cx).request_history();
+    }
+
+    pub(super) fn toggle_overlay(&self, cx: &mut Context<Self>) {
+        self.store.update(cx, |s, cx| s.toggle_overlay(cx));
+    }
+
+    pub(super) fn toggle_auto_overlay(&self, cx: &mut Context<Self>) {
+        self.store.update(cx, |s, cx| s.toggle_auto_overlay(cx));
     }
 }
 
 impl Render for TrackerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let target_height = layout::window_height(&self.tracker);
+        let store = self.store.read(cx);
+        let tracker = store.tracker();
+        let target_height = layout::window_height(tracker);
         let key = target_height as u32;
         if key != self.sized_height {
             self.sized_height = key;
@@ -81,15 +67,15 @@ impl Render for TrackerWindow {
             }
         }
 
-        let content = match self.tracker.tab() {
+        let content = match tracker.tab() {
             Tab::Live => {
-                if self.tracker.game().phase == Phase::Waiting {
-                    views::waiting::render(&self.tracker)
+                if tracker.game().phase == Phase::Waiting {
+                    views::waiting::render(tracker)
                 } else {
-                    views::roster::render(&self.tracker, cx)
+                    views::roster::render(tracker, cx)
                 }
             }
-            Tab::History => views::history::render(&self.tracker, cx),
+            Tab::History => views::history::render(tracker, cx),
         };
 
         div()
@@ -100,7 +86,7 @@ impl Render for TrackerWindow {
             .text_color(rgb(colors::TEXT_SECONDARY))
             .font_family("Segoe UI")
             .text_size(px(14.))
-            .child(views::header::render(&self.tracker, cx))
+            .child(views::header::render(store, cx))
             .child(
                 div()
                     .id("main")

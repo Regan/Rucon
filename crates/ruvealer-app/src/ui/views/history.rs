@@ -41,8 +41,8 @@ fn render_list(tracker: &Tracker, cx: &Context<TrackerWindow>) -> Div {
         false,
     )
     .on_click(cx.listener(|window, _, _, cx| {
-        if !window.tracker.history().is_loading() {
-            window.request_history();
+        if !window.tracker(cx).history().is_loading() {
+            window.request_history(cx);
             cx.notify();
         }
     }));
@@ -178,11 +178,7 @@ fn history_card(entry: &HistoryEntry, i: usize, cx: &Context<TrackerWindow>) -> 
                 .pl(px(10.))
                 .child(rank_badge(entry.local_rank, entry.local_rr)),
         )
-        .child(metric_stack(
-            "K / D / A",
-            format!("{k} / {d} / {a}"),
-            i * 4,
-        ))
+        .child(metric_stack("K / D / A", format!("{k} / {d} / {a}"), i * 4))
         .child(metric_stack("K/D", format!("{kd:.2}"), i * 4 + 1))
         .child(metric_stack("ACS", entry.local_acs.to_string(), i * 4 + 2))
         .child(metric_stack("HS %", hs, i * 4 + 3));

@@ -1,8 +1,11 @@
 //! Unidirectional application state (MVU-style reducer).
 
+mod overlay;
 mod preview;
 #[cfg(test)]
 mod tests;
+
+pub use overlay::{OverlayEffect, OverlayState};
 
 use crate::{
     domain::{HistoryState, Match, Phase},

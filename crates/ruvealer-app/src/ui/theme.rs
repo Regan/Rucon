@@ -7,6 +7,8 @@ pub(crate) mod colors {
     pub(crate) const BG_SURFACE: u32 = 0x141f2b;
     pub(crate) const BG_CARD: u32 = 0x121c26;
     pub(crate) const BG_TOOLTIP: u32 = 0x1b2836;
+    pub(crate) const OVERLAY_BG: u32 = 0x0c131cef;
+    pub(crate) const OVERLAY_HEADER_BG: u32 = 0x141f2bf5;
     pub(crate) const ROW_EVEN: u32 = 0x17232f;
     pub(crate) const ROW_ODD: u32 = 0x141e29;
     pub(crate) const ROW_HOVER: u32 = 0x1f2f3f;
@@ -48,6 +50,8 @@ pub(crate) mod layout {
     pub(crate) const WINDOW_WIDTH: f32 = 1000.;
     pub(crate) const MIN_WINDOW_WIDTH: f32 = 860.;
     pub(crate) const MIN_WINDOW_HEIGHT: f32 = 360.;
+    pub(crate) const OVERLAY_WIDTH: f32 = 960.;
+    pub(crate) const OVERLAY_HEADER_HEIGHT: f32 = 46.;
 
     pub(crate) const HEADER_HEIGHT: f32 = 60.;
     pub(crate) const HEADING_HEIGHT: f32 = 56.;
@@ -111,6 +115,40 @@ pub(crate) mod layout {
                 }
             }
         }
+    }
+
+    /// Computes a snug centered overlay size for the current live/select/waiting phase.
+    pub(crate) fn overlay_size(tracker: &Tracker) -> (f32, f32) {
+        let height = match tracker.game().phase {
+            Phase::Waiting => 190.,
+            Phase::Select => {
+                OVERLAY_HEADER_HEIGHT
+                    + 35.
+                    + TABLE_HEADER_HEIGHT
+                    + 5. * SELECT_ROW_HEIGHT
+                    + 12.
+                    + 32.
+                    + 46.
+                    + 28.
+            }
+            Phase::Live => {
+                if tracker.game().mode.is_ffa() {
+                    let rows = tracker.game().players.len().max(1) as f32;
+                    (OVERLAY_HEADER_HEIGHT
+                        + 35.
+                        + TABLE_HEADER_HEIGHT
+                        + rows * LIVE_ROW_HEIGHT
+                        + 28.)
+                        .clamp(360., 720.)
+                } else {
+                    OVERLAY_HEADER_HEIGHT
+                        + (35. + TABLE_HEADER_HEIGHT + 5. * LIVE_ROW_HEIGHT) * 2.
+                        + 10.
+                        + 28.
+                }
+            }
+        };
+        (OVERLAY_WIDTH, height)
     }
 }
 

@@ -2,14 +2,17 @@ use crate::{
     assets::vectors,
     ui::{
         TrackerWindow,
-        components::{bold, button, label, row},
+        components::{bold, button, label, row, tooltip_view},
+        store::{AppStore, OVERLAY_AUTO_HIDE},
         theme::{colors, layout},
     },
 };
 use gpui::{prelude::*, *};
-use ruvealer_core::{Action, Connection, HistoryState, Phase, Tab, Tracker};
+use ruvealer_core::{Action, Connection, HistoryState, Phase, Tab};
 
-pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> Div {
+pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Div {
+    let tracker = store.tracker();
+    let overlay = store.overlay();
     let phase = tracker.game().phase;
     let tab = tracker.tab();
     let (status, dot_color) = if tracker.previewing() {
@@ -32,14 +35,45 @@ pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> D
     let history_tab = button("tab-history", "Match History", tab == Tab::History).on_click(
         cx.listener(|window, _, _, cx| {
             if matches!(
-                window.tracker.history(),
+                window.tracker(cx).history(),
                 HistoryState::Idle | HistoryState::Error(_)
             ) {
-                window.request_history();
+                window.request_history(cx);
             }
             window.dispatch(Action::SetTab(Tab::History), cx);
         }),
     );
+
+    let overlay_label: SharedString = match store.hotkey_label() {
+        Some(hk) => format!("Overlay ({hk})").into(),
+        None => "Overlay".into(),
+    };
+    let overlay_tip = match store.hotkey_label() {
+        Some(hk) => format!(
+            "Toggle always-on-top roster overlay ({hk}). Use Windowed Fullscreen in VALORANT."
+        ),
+        None => "Toggle always-on-top roster overlay. Use Windowed Fullscreen in VALORANT.".into(),
+    };
+    let overlay_btn = button("toggle-overlay", overlay_label, overlay.visible())
+        .tooltip(move |_, cx| tooltip_view("In-Game Overlay", overlay_tip.clone(), cx))
+        .on_click(cx.listener(|window, _, _, cx| window.toggle_overlay(cx)));
+
+    let auto_enabled = overlay.auto_enabled();
+    let auto_tip = format!(
+        "Automatically show overlay in Agent Select & match loading screen, then hide after {}s.",
+        OVERLAY_AUTO_HIDE.as_secs()
+    );
+    let auto_btn = button(
+        "toggle-auto-overlay",
+        if auto_enabled {
+            "Auto: On"
+        } else {
+            "Auto: Off"
+        },
+        auto_enabled,
+    )
+    .tooltip(move |_, cx| tooltip_view("Auto-Show Overlay", auto_tip.clone(), cx))
+    .on_click(cx.listener(|window, _, _, cx| window.toggle_auto_overlay(cx)));
 
     row()
         .h(px(layout::HEADER_HEIGHT))
@@ -72,8 +106,13 @@ pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> D
         )
         .child(
             row()
-                .gap(px(8.))
-                .child(div().size(px(7.)).rounded_full().bg(rgb(dot_color)))
-                .child(label(status, 13., colors::TEXT_SECONDARY)),
+                .gap(px(12.))
+                .child(row().gap(px(6.)).child(overlay_btn).child(auto_btn))
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(div().size(px(7.)).rounded_full().bg(rgb(dot_color)))
+                        .child(label(status, 13., colors::TEXT_SECONDARY)),
+                ),
         )
 }

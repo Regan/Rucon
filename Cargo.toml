@@ -19,6 +19,7 @@ edition = "2024"
 ruvealer-core = { path = "crates/ruvealer-core" }
 ruvealer-riot = { path = "crates/ruvealer-riot" }
 base64 = "0.22"
+global-hotkey = "0.11.0"
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
 image = { version = "0.25.10", default-features = false, features = ["png"] }

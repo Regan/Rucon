@@ -12,7 +12,7 @@ use crate::{
     },
 };
 use gpui::{prelude::*, *};
-use ruvealer_core::{Action, HISTORY_LIMIT, Mode, Phase, Player, Stats, Tracker};
+use ruvealer_core::{Action, HISTORY_LIMIT, Match, Mode, Phase, Player, Stats, Tracker};
 
 const PLAYER_WIDTH: f32 = 186.;
 const AGENT_WIDTH: f32 = 82.;
@@ -41,7 +41,37 @@ impl RosterContext {
     }
 }
 
-pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> Div {
+/// Shared phase / map / mode / live-score title strip used by both the main
+/// window and the always-on-top overlay header.
+pub(in crate::ui) fn title_group(data: &Match) -> Div {
+    let select = matches!(data.phase, Phase::Select);
+    let ffa = data.mode.is_ffa();
+    let mut heading = row().gap(px(14.)).child(bold(
+        if select { "Agent select" } else { "Live match" },
+        20.,
+        colors::TEXT_PRIMARY,
+    ));
+    if !data.map.is_empty() {
+        heading = heading.child(label(data.map.clone(), 15., colors::TEXT_SECONDARY));
+    }
+    heading = heading.child(label(data.mode.label(), 15., colors::TEXT_MUTED));
+    if let Some([a, b]) = data.score {
+        if ffa {
+            heading = heading
+                .child(bold(format!("{a} kills"), 16., colors::ACCENT_MINT).ml(px(6.)))
+                .child(label(format!("Leader {b}"), 13., colors::TEXT_MUTED));
+        } else {
+            heading = heading
+                .child(bold(a.to_string(), 20., colors::ACCENT_MINT).ml(px(6.)))
+                .child(label("–", 15., colors::TEXT_SECONDARY))
+                .child(bold(b.to_string(), 20., colors::ACCENT_RED));
+        }
+    }
+    heading
+}
+
+/// Shared team / FFA roster tables rendered inside both the main window and overlay.
+pub(in crate::ui) fn render_tables(tracker: &Tracker) -> Div {
     let data = tracker.game();
     let ctx = RosterContext {
         phase: data.phase,
@@ -50,51 +80,9 @@ pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> D
         ffa: data.mode.is_ffa(),
     };
 
-    let mut heading = row().gap(px(14.)).child(bold(
-        if ctx.select() {
-            "Agent select"
-        } else {
-            "Live match"
-        },
-        23.,
-        colors::TEXT_PRIMARY,
-    ));
-    if !data.map.is_empty() {
-        heading = heading.child(label(data.map.clone(), 15., colors::TEXT_SECONDARY));
-    }
-    heading = heading.child(label(data.mode.label(), 15., colors::TEXT_MUTED));
-    if let Some([a, b]) = data.score {
-        if ctx.ffa {
-            heading = heading
-                .child(bold(format!("{a} kills"), 16., colors::ACCENT_MINT).ml(px(6.)))
-                .child(label(format!("Leader {b}"), 13., colors::TEXT_MUTED));
-        } else {
-            heading = heading
-                .child(bold(a.to_string(), 21., colors::ACCENT_MINT).ml(px(6.)))
-                .child(label("–", 16., colors::TEXT_SECONDARY))
-                .child(bold(b.to_string(), 21., colors::ACCENT_RED));
-        }
-    }
-
-    let mut bar = row()
-        .h(px(layout::HEADING_HEIGHT))
-        .justify_between()
-        .child(heading);
-    if data.has_revealable_hidden() {
-        bar = bar.child(
-            button(
-                "reveal",
-                if ctx.revealed { "Revealed" } else { "Reveal" },
-                ctx.revealed,
-            )
-            .on_click(cx.listener(|window, _, _, cx| window.dispatch(Action::ToggleReveal, cx))),
-        );
-    }
-
-    let mut body = div().px(px(24.)).pb(px(16.)).child(bar);
     if ctx.ffa {
         let players: Vec<_> = data.players.iter().collect();
-        return body.child(render_section(
+        return div().child(render_section(
             "LOBBY",
             colors::ACCENT_MINT,
             &players,
@@ -104,7 +92,7 @@ pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> D
     }
 
     let allies: Vec<_> = data.team(true).collect();
-    body = body.child(render_section(
+    let mut container = div().child(render_section(
         "YOUR TEAM",
         colors::ACCENT_MINT,
         &allies,
@@ -113,10 +101,10 @@ pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> D
     ));
 
     if ctx.select() {
-        body = body.child(opponents_placeholder());
+        container = container.child(opponents_placeholder());
     } else {
         let enemies: Vec<_> = data.team(false).collect();
-        body = body.child(div().mt(px(10.)).child(render_section(
+        container = container.child(div().mt(px(10.)).child(render_section(
             "OPPONENTS",
             colors::ACCENT_RED,
             &enemies,
@@ -124,7 +112,33 @@ pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> D
             100,
         )));
     }
-    body
+    container
+}
+
+pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> Div {
+    let data = tracker.game();
+    let revealed = tracker.revealed();
+
+    let mut bar = row()
+        .h(px(layout::HEADING_HEIGHT))
+        .justify_between()
+        .child(title_group(data));
+    if data.has_revealable_hidden() {
+        bar = bar.child(
+            button(
+                "reveal",
+                if revealed { "Revealed" } else { "Reveal" },
+                revealed,
+            )
+            .on_click(cx.listener(|window, _, _, cx| window.dispatch(Action::ToggleReveal, cx))),
+        );
+    }
+
+    div()
+        .px(px(24.))
+        .pb(px(16.))
+        .child(bar)
+        .child(render_tables(tracker))
 }
 
 fn opponents_placeholder() -> Div {
