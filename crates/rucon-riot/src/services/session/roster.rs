@@ -10,9 +10,9 @@ pub(super) struct PartyMembership {
     pub(super) members: HashSet<String>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct RawPlayer {
-    pub(super) puuid: String,
+    pub(super) puuid: std::sync::Arc<str>,
     pub(super) agent: String,
     pub(super) teammate: bool,
     pub(super) locked: bool,
@@ -20,21 +20,21 @@ pub(super) struct RawPlayer {
     pub(super) tier: Option<RankTier>,
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq, Eq)]
 pub(super) struct Roster {
     pub(super) match_id: String,
     pub(super) phase: Phase,
     pub(super) mode: Mode,
     pub(super) map: String,
     pub(super) score: Option<[u16; 2]>,
-    pub(super) players: Vec<RawPlayer>,
+    pub(super) players: std::sync::Arc<[RawPlayer]>,
 }
 
 impl LiveSession {
     pub(super) fn is_hidden(&self, p: &RawPlayer) -> bool {
         p.identity.incognito
-            && p.puuid != self.client.puuid
-            && !self.party.members.contains(&p.puuid)
+            && p.puuid.as_ref() != self.client.puuid
+            && !self.party.members.contains(p.puuid.as_ref())
     }
 
     pub(super) fn build_match(&self) -> Match {
@@ -67,10 +67,10 @@ impl LiveSession {
             .iter()
             .filter(|p| r.mode.is_ffa() || p.teammate == ally)
             .collect();
-        let puuids: Vec<_> = team_raw.iter().map(|p| p.puuid.as_str()).collect();
+        let puuids: Vec<_> = team_raw.iter().map(|p| p.puuid.as_ref()).collect();
         let (order, groups) = if r.mode.is_ffa() {
             let mut order: Vec<usize> = (0..team_raw.len()).collect();
-            order.sort_by_key(|&i| team_raw[i].puuid != self.client.puuid);
+            order.sort_by_key(|&i| team_raw[i].puuid.as_ref() != self.client.puuid);
             (order, vec![None; team_raw.len()])
         } else {
             let history_pairs = self.careers.shared_party_pairs(&puuids);
@@ -92,11 +92,11 @@ impl LiveSession {
 
         for idx in order {
             let p = team_raw[idx];
-            let local = p.puuid == self.client.puuid;
+            let local = p.puuid.as_ref() == self.client.puuid;
             let hidden = self.is_hidden(p);
             let (stats, ranks) = self.careers.get(&p.puuid, r.mode, &r.match_id);
             out.push(Player {
-                puuid: p.puuid.clone(),
+                puuid: p.puuid.to_string(),
                 riot_id: if hidden {
                     None
                 } else {

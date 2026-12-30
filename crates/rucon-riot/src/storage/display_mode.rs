@@ -6,11 +6,17 @@
 //! preferring the connected account over shared defaults. The selected file is
 //! cached by `(path, mtime, len)` to keep 400ms polling inexpensive.
 
+use notify::{RecursiveMode, Watcher};
 use rucon_core::DisplayMode;
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::SystemTime,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -22,6 +28,9 @@ enum Source {
 
 pub(crate) struct DisplayModeWatcher {
     candidates: Vec<(Source, PathBuf)>,
+    watcher: Option<notify::RecommendedWatcher>,
+    dirty: Arc<AtomicBool>,
+    next_check: Instant,
     cached: Option<(PathBuf, SystemTime, u64, DisplayMode)>,
 }
 
@@ -69,12 +78,51 @@ impl DisplayModeWatcher {
         Self {
             candidates,
             cached: None,
+            watcher: None,
+            dirty: Arc::new(AtomicBool::new(true)),
+            next_check: Instant::now(),
+        }
+    }
+
+    /// The directory watch also sees settings replaced by an atomic rename.
+    /// If startup fails, continue using the normal short polling interval.
+    pub(crate) fn subscribe(&mut self, root: &Path, wake: Sender<crate::Wake>) {
+        let dirty = self.dirty.clone();
+        let Ok(mut watcher) =
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                let relevant = match event {
+                    Ok(event) => {
+                        !event.kind.is_access()
+                            && (event.need_rescan()
+                                || event.paths.iter().any(|p| {
+                                    p.file_name().is_some_and(|f| {
+                                        f.eq_ignore_ascii_case("GameUserSettings.ini")
+                                    })
+                                }))
+                    }
+                    Err(_) => true,
+                };
+                if relevant && !dirty.swap(true, Ordering::AcqRel) {
+                    let _ = wake.send(crate::Wake::Control);
+                }
+            })
+        else {
+            return;
+        };
+        if watcher.watch(root, RecursiveMode::Recursive).is_ok() {
+            self.watcher = Some(watcher);
         }
     }
 
     /// Shared settings may be saved again as a match loads. A newer timestamp
     /// only wins between equally authoritative files, never across accounts.
     pub(crate) fn poll(&mut self) -> DisplayMode {
+        if self.watcher.is_some() {
+            if !self.dirty.swap(false, Ordering::AcqRel) && Instant::now() < self.next_check {
+                return self.cached.as_ref().map_or(DisplayMode::Unknown, |v| v.3);
+            }
+            self.next_check = Instant::now() + Duration::from_secs(3);
+        }
         let mut stats: Vec<_> = self
             .candidates
             .iter()
@@ -184,6 +232,39 @@ fn parse_display_mode(ini: &str) -> DisplayMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_notification_and_missed_event_fallback() {
+        let root = std::env::temp_dir().join(format!("rucon-watch-{}", std::process::id()));
+        let path = root.join("WindowsClient/GameUserSettings.ini");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let save = |mode| {
+            fs::write(
+                &path,
+                format!(
+                    "[/Script/ShooterGame.ShooterGameUserSettings]\nFullscreenMode={mode}\n{}",
+                    "\n".repeat(mode)
+                ),
+            )
+            .unwrap();
+        };
+        save(1);
+        let mut w = DisplayModeWatcher::new(&root, None);
+        let (tx, rx) = std::sync::mpsc::channel();
+        w.subscribe(&root, tx);
+        assert_eq!(w.poll(), DisplayMode::WindowedFullscreen);
+        save(2);
+        if w.watcher.is_some() {
+            assert!(rx.recv_timeout(Duration::from_secs(3)).is_ok());
+        }
+        assert_eq!(w.poll(), DisplayMode::Windowed);
+        save(0);
+        w.dirty.store(false, Ordering::Release);
+        w.next_check = Instant::now();
+        assert_eq!(w.poll(), DisplayMode::Fullscreen);
+        drop(w);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn active_account_controls_the_overlay_through_loading_and_live_rounds() {

@@ -7,8 +7,7 @@ use crate::{
 };
 use rucon_core::HISTORY_LIMIT;
 use std::{
-    sync::{Arc, Mutex},
-    thread,
+    sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
 
@@ -55,12 +54,32 @@ impl Circuit {
     }
 }
 
+#[derive(Default)]
+struct Gate {
+    busy: bool,
+    live_waiters: usize,
+    last_start: Option<Instant>,
+    circuit: Circuit,
+}
+
+impl Gate {
+    fn can_start(&self, live: bool) -> bool {
+        !self.busy && (live || self.live_waiters == 0)
+    }
+
+    fn delay(&self, pace: Duration) -> Duration {
+        self.last_start
+            .map_or(Duration::ZERO, |last| pace.saturating_sub(last.elapsed()))
+    }
+}
+
 /// One paced request at a time across both callers. Only misses use the gate.
 /// Keep a small window of full responses. Long-term caches retain compact summaries.
 pub(crate) struct MatchRepository {
     provider: Arc<dyn MatchProvider>,
     recent: Mutex<Lru<String, Cached>>,
-    gate: Mutex<Circuit>,
+    gate: Mutex<Gate>,
+    ready: Condvar,
     cfg: RiotConfig,
 }
 
@@ -70,6 +89,7 @@ impl MatchRepository {
             provider,
             recent: Mutex::new(Lru::new(HISTORY_LIMIT)),
             gate: Mutex::default(),
+            ready: Condvar::new(),
             cfg,
         }
     }
@@ -82,22 +102,52 @@ impl MatchRepository {
             .map(|v| v.result.clone())
     }
     pub(crate) fn get(&self, id: &str, retries: usize) -> Result<Arc<MatchDetailsResponse>> {
+        self.request(id, retries, false)
+    }
+
+    pub(crate) fn get_live(&self, id: &str, retries: usize) -> Result<Arc<MatchDetailsResponse>> {
+        self.request(id, retries, true)
+    }
+
+    fn request(&self, id: &str, retries: usize, live: bool) -> Result<Arc<MatchDetailsResponse>> {
         if let Some(hit) = self.cached(id) {
             return hit;
         }
         let mut gate = self.gate.lock().unwrap();
-        // Another caller may have finished while this worker waited.
-        if let Some(hit) = self.cached(id) {
-            return hit;
+        loop {
+            if let Some(hit) = self.cached(id) {
+                return hit;
+            }
+            if let Some(wait) = gate.circuit.remaining() {
+                return Err(RiotError::RateLimited(wait));
+            }
+            let delay = gate.delay(self.cfg.detail_pace);
+            if gate.can_start(live) && delay.is_zero() {
+                break;
+            }
+            gate.live_waiters += usize::from(live);
+            gate = if gate.busy || delay.is_zero() {
+                self.ready.wait(gate).unwrap()
+            } else {
+                self.ready.wait_timeout(gate, delay).unwrap().0
+            };
+            gate.live_waiters -= usize::from(live);
+            if live && gate.live_waiters == 0 {
+                // A coalesced live hit can return without starting another fetch.
+                self.ready.notify_all();
+            }
         }
-        if let Some(wait) = gate.remaining() {
-            return Err(RiotError::RateLimited(wait));
-        }
-        thread::sleep(self.cfg.detail_pace);
-        let result =
-            with_rate_limit_retry(retries, self.cfg.retry_max_wait, || self.provider.fetch(id))
-                .map(Arc::new);
-        gate.record(&result, self.cfg);
+        gate.busy = true;
+        drop(gate);
+        // Count the time spent on the wire towards the minimum start-to-start gap.
+        let result = with_rate_limit_retry(retries, self.cfg.retry_max_wait, || {
+            self.gate.lock().unwrap().last_start = Some(Instant::now());
+            self.provider.fetch(id)
+        })
+        .map(Arc::new);
+        let mut gate = self.gate.lock().unwrap();
+        gate.busy = false;
+        gate.circuit.record(&result, self.cfg);
         let expires = result
             .is_err()
             .then(|| Instant::now() + self.cfg.detail_backoff);
@@ -108,6 +158,7 @@ impl MatchRepository {
                 expires,
             },
         );
+        self.ready.notify_all();
         result
     }
 }
@@ -119,6 +170,7 @@ mod tests {
         Barrier,
         atomic::{AtomicUsize, Ordering},
     };
+    use std::thread;
 
     struct Mock {
         calls: AtomicUsize,
@@ -146,6 +198,33 @@ mod tests {
     }
 
     #[test]
+    fn no_delay_after_a_slow_response_or_before_the_first_request() {
+        let mut gate = Gate::default();
+        let pace = Duration::from_millis(60);
+        assert!(gate.delay(pace).is_zero());
+        gate.last_start = Some(Instant::now() - pace);
+        assert!(gate.delay(pace).is_zero());
+        gate.last_start = Some(Instant::now());
+        assert!(gate.delay(Duration::from_secs(5)) > Duration::from_secs(4));
+    }
+
+    #[test]
+    fn waiting_live_work_takes_the_next_free_slot_before_history() {
+        let mut gate = Gate {
+            busy: true,
+            live_waiters: 1,
+            ..Gate::default()
+        };
+        assert!(!gate.can_start(false));
+        assert!(!gate.can_start(true));
+        gate.busy = false;
+        assert!(!gate.can_start(false));
+        assert!(gate.can_start(true));
+        gate.live_waiters = 0;
+        assert!(gate.can_start(false));
+    }
+
+    #[test]
     fn simultaneous_lookups_share_one_result() {
         let (mock, repo) = repository(false);
         let start = Barrier::new(8);
@@ -167,7 +246,7 @@ mod tests {
             assert!(repo.get(id, 0).is_err());
         }
         assert_eq!(mock.calls.load(Ordering::SeqCst), 3);
-        repo.gate.lock().unwrap().until = Some(Instant::now() - Duration::from_secs(1));
+        repo.gate.lock().unwrap().circuit.until = Some(Instant::now() - Duration::from_secs(1));
         assert!(repo.get("4", 0).is_err());
         assert_eq!(mock.calls.load(Ordering::SeqCst), 4);
     }

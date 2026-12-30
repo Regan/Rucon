@@ -31,6 +31,7 @@ pub enum Action {
 pub struct Tracker {
     current: Update,
     roster_revision: u64,
+    main_revision: u64,
     display_warning_dismissed: bool,
     tab: Tab,
     selected_match: Option<String>,
@@ -45,6 +46,11 @@ impl Tracker {
     #[must_use]
     pub fn history(&self) -> &HistoryState {
         &self.current.history
+    }
+
+    #[must_use]
+    pub const fn main_revision(&self) -> u64 {
+        self.main_revision
     }
 
     #[must_use]
@@ -79,6 +85,7 @@ impl Tracker {
 
     /// Applies a UI action to application state.
     pub fn dispatch(&mut self, action: Action) {
+        self.main_revision = self.main_revision.wrapping_add(1);
         match action {
             Action::SetTab(tab) => {
                 self.tab = tab;
@@ -97,13 +104,27 @@ impl Tracker {
 
     /// Applies an update from the match source. Returns `true` when the UI should redraw.
     pub fn receive(&mut self, next: Update) -> bool {
-        if self.current == next {
+        let game_changed = self.current.game != next.game;
+        let history_changed = !std::sync::Arc::ptr_eq(&self.current.history, &next.history)
+            && self.current.history != next.history;
+        let mode_changed = self.current.display_mode != next.display_mode;
+        let header_changed = self.current.connection != next.connection
+            || self.current.game.phase != next.game.phase
+            || mode_changed;
+        if !game_changed && !history_changed && !header_changed {
             return false;
         }
-        if self.current.game != next.game {
+        let tab_changed = match self.tab {
+            Tab::Live => game_changed,
+            Tab::History => history_changed,
+        };
+        if header_changed || tab_changed {
+            self.main_revision = self.main_revision.wrapping_add(1);
+        }
+        if game_changed {
             self.roster_revision = self.roster_revision.wrapping_add(1);
         }
-        if self.current.display_mode != next.display_mode {
+        if mode_changed {
             self.display_warning_dismissed = false;
         }
         self.current = next;

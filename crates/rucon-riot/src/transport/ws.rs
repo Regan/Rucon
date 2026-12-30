@@ -11,7 +11,7 @@ use std::{
     io::ErrorKind,
     net::TcpStream,
     sync::{
-        Arc,
+        Arc, RwLock,
         atomic::{AtomicBool, Ordering},
         mpsc::Sender,
     },
@@ -29,9 +29,15 @@ const SESSION_EVENT: &str = "OnJsonApiEvent_product-session_v1_external-sessions
 /// Dropping the watcher stops the listener thread cleanly.
 pub(crate) struct LocalWsWatcher {
     worker: Option<thread::JoinHandle<()>>,
-    stop: Arc<AtomicBool>,
-    connected: Arc<AtomicBool>,
-    dirty: Arc<AtomicBool>,
+    state: Arc<WatchState>,
+}
+
+#[derive(Default)]
+struct WatchState {
+    stop: AtomicBool,
+    connected: AtomicBool,
+    dirty: AtomicBool,
+    tracked: RwLock<Vec<String>>,
 }
 
 impl Drop for LocalWsWatcher {
@@ -45,62 +51,62 @@ impl Drop for LocalWsWatcher {
 
 impl LocalWsWatcher {
     pub(crate) fn cancel(&self) {
-        self.stop.store(true, Ordering::Release);
+        self.state.stop.store(true, Ordering::Release);
     }
-    pub(crate) fn start(port: u16, basic_auth: String, wake: Sender<()>, cfg: RiotConfig) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let connected = Arc::new(AtomicBool::new(false));
-        let dirty = Arc::new(AtomicBool::new(false));
+    pub(crate) fn track(&self, roster: &[&str]) {
+        let mut ids = self.state.tracked.write().unwrap();
+        ids.truncate(1);
+        ids.extend(roster.iter().map(|id| (*id).to_owned()));
+    }
 
-        let (t_stop, t_connected, t_dirty) = (stop.clone(), connected.clone(), dirty.clone());
+    pub(crate) fn start(
+        local_id: String,
+        port: u16,
+        basic_auth: String,
+        wake: Sender<crate::Wake>,
+        cfg: RiotConfig,
+    ) -> Self {
+        let state = Arc::new(WatchState {
+            tracked: RwLock::new(vec![local_id]),
+            ..Default::default()
+        });
+        let watcher = state.clone();
         let worker = thread::Builder::new()
             .name("riot-local-ws".into())
-            .spawn(move || {
-                run_loop(
-                    port,
-                    &basic_auth,
-                    &t_stop,
-                    &t_connected,
-                    &t_dirty,
-                    &wake,
-                    cfg,
-                );
-            })
+            .spawn(move || run_loop(port, &basic_auth, &watcher, &wake, cfg))
             .ok();
-
-        Self {
-            worker,
-            stop,
-            connected,
-            dirty,
-        }
+        Self { worker, state }
     }
 
     /// True while the local WebSocket subscription is live.
     pub(crate) fn is_connected(&self) -> bool {
-        self.connected.load(Ordering::Acquire)
+        self.state.connected.load(Ordering::Acquire)
     }
 
     /// True when a push event is pending without clearing the flag.
     pub(crate) fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Acquire)
+        self.state.dirty.load(Ordering::Acquire)
     }
 
     /// Atomically checks and clears whether a push event arrived since the last tick.
     pub(crate) fn take_dirty(&self) -> bool {
-        self.dirty.swap(false, Ordering::AcqRel)
+        self.state.dirty.swap(false, Ordering::AcqRel)
     }
 }
 
 fn run_loop(
     port: u16,
     basic_auth: &str,
-    stop: &AtomicBool,
-    connected: &AtomicBool,
-    dirty: &AtomicBool,
-    wake: &Sender<()>,
+    state: &WatchState,
+    wake: &Sender<crate::Wake>,
     cfg: RiotConfig,
 ) {
+    let WatchState {
+        stop,
+        connected,
+        dirty,
+        tracked,
+    } = state;
     while !stop.load(Ordering::Acquire) {
         if let Some(mut socket) = connect(port, basic_auth, cfg.ws_timeout) {
             connected.store(true, Ordering::Release);
@@ -111,11 +117,12 @@ fn run_loop(
                 }
                 match socket.read() {
                     Ok(Message::Text(text)) => {
-                        if is_relevant_wamp_event(text.as_str()) {
-                            dirty.store(true, Ordering::Release);
-                            if wake.send(()).is_err() {
-                                return;
-                            }
+                        if !dirty.load(Ordering::Acquire)
+                            && is_relevant_wamp_event(text.as_str(), &tracked.read().unwrap())
+                            && !dirty.swap(true, Ordering::AcqRel)
+                            && wake.send(crate::Wake::Live).is_err()
+                        {
+                            return;
                         }
                     }
                     Ok(Message::Ping(payload)) => {
@@ -174,7 +181,7 @@ fn connect(
 }
 
 /// Checks whether a WAMP message is a relevant Riot presence or session event.
-fn is_relevant_wamp_event(raw: &str) -> bool {
+fn is_relevant_wamp_event(raw: &str, tracked: &[String]) -> bool {
     let Ok(Value::Array(parts)) = serde_json::from_str::<Value>(raw) else {
         return false;
     };
@@ -198,9 +205,14 @@ fn is_relevant_wamp_event(raw: &str) -> bool {
     else {
         return true;
     };
-    presences
-        .iter()
-        .any(|p| p.get("product").and_then(Value::as_str) == Some("valorant"))
+    presences.iter().any(|p| {
+        p.get("product")
+            .and_then(Value::as_str)
+            .is_none_or(|product| product == "valorant")
+            && p.get("puuid")
+                .and_then(Value::as_str)
+                .is_none_or(|id| id.is_empty() || tracked.iter().any(|t| t == id))
+    })
 }
 
 #[cfg(test)]
@@ -209,18 +221,28 @@ mod tests {
 
     #[test]
     fn filters_relevant_valorant_wamp_events() {
+        let ids = ["me".to_owned(), "ally".to_owned()];
         let val_presence = r#"[8,"OnJsonApiEvent_chat_v4_presences",{"data":{"presences":[{"product":"valorant","puuid":"me"}]}}]"#;
-        assert!(is_relevant_wamp_event(val_presence));
+        assert!(is_relevant_wamp_event(val_presence, &ids));
+        assert!(!is_relevant_wamp_event(
+            &val_presence.replace("me", "other"),
+            &ids
+        ));
+        assert!(is_relevant_wamp_event(
+            &val_presence.replace("me", "ally"),
+            &ids
+        ));
 
         let lol_presence = r#"[8,"OnJsonApiEvent_chat_v4_presences",{"data":{"presences":[{"product":"league_of_legends","puuid":"me"}]}}]"#;
-        assert!(!is_relevant_wamp_event(lol_presence));
+        assert!(!is_relevant_wamp_event(lol_presence, &ids));
 
         let session = r#"[8,"OnJsonApiEvent_product-session_v1_external-sessions",{"data":{}}]"#;
-        assert!(is_relevant_wamp_event(session));
+        assert!(is_relevant_wamp_event(session, &ids));
 
-        assert!(!is_relevant_wamp_event(""));
+        assert!(!is_relevant_wamp_event("", &ids));
         assert!(!is_relevant_wamp_event(
-            r#"[5,"OnJsonApiEvent_chat_v4_presences"]"#
+            r#"[5,"OnJsonApiEvent_chat_v4_presences"]"#,
+            &ids
         ));
     }
 }

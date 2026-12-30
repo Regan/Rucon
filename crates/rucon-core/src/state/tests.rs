@@ -120,3 +120,25 @@ fn history_updates_do_not_invalidate_overlay() {
     assert!(tracker.receive(next));
     assert_eq!(tracker.roster_revision(), before);
 }
+
+#[test]
+fn hidden_tab_keeps_latest_data_without_redrawing_the_active_view() {
+    let mut tracker = Tracker::default();
+    let mut next = update(Phase::Live);
+    tracker.receive(next.clone());
+    let live = tracker.main_revision();
+    next.history = HistoryState::Loading(vec![]).into();
+    assert!(tracker.receive(next.clone()));
+    assert_eq!(tracker.main_revision(), live);
+    tracker.dispatch(Action::SetTab(Tab::History));
+    assert_eq!(tracker.history(), next.history.as_ref());
+    let history = tracker.main_revision();
+    let overlay = tracker.roster_revision();
+    next.game.score = Some([7, 2]);
+    tracker.receive(next.clone());
+    assert_eq!(tracker.main_revision(), history);
+    assert_ne!(tracker.roster_revision(), overlay);
+    next.game.phase = Phase::Waiting;
+    tracker.receive(next);
+    assert_ne!(tracker.main_revision(), history);
+}

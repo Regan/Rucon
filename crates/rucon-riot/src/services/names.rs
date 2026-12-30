@@ -42,17 +42,17 @@ impl NameDirectory {
         }
     }
 
+    pub(crate) fn missing<'a>(&self, ids: impl Iterator<Item = &'a str>) -> Vec<String> {
+        let mut entries = self.entries.lock().unwrap();
+        ids.filter(|id| entries.get(*id).is_none())
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// Batch-resolves any PUUIDs not yet present in the directory.
     pub(crate) fn resolve_missing(&self, client: &RiotClient, puuids: &[String]) {
         let _batch = self.batch.lock().unwrap();
-        let missing: Vec<String> = {
-            let mut guard = self.entries.lock().unwrap();
-            puuids
-                .iter()
-                .filter(|id| guard.get(*id).is_none())
-                .cloned()
-                .collect()
-        };
+        let missing = self.missing(puuids.iter().map(String::as_str));
         if missing.is_empty() {
             return;
         }

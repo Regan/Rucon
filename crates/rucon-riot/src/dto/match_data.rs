@@ -17,22 +17,49 @@ impl CombatTotals {
     }
 }
 
-impl MatchDetailsResponse {
-    /// Aggregates per-player damage and shot-hitbox totals across all rounds.
-    pub(crate) fn combat_totals(&self) -> HashMap<&str, CombatTotals> {
-        let mut totals: HashMap<&str, CombatTotals> = HashMap::new();
-        for round in self.round_results.iter().flatten() {
-            for ps in round.player_stats.iter().flatten() {
-                let entry = totals.entry(ps.subject.as_str()).or_default();
-                for dmg in ps.damage.iter().flatten() {
-                    entry.damage += u64::from(dmg.damage);
-                    entry.headshots += u64::from(dmg.headshots);
-                    entry.bodyshots += u64::from(dmg.bodyshots);
-                    entry.legshots += u64::from(dmg.legshots);
+/// Reduce each round as it is decoded. Neither consumer needs the raw damage
+/// arrays, and both the scoreboard and career cache use the same totals.
+#[derive(Default)]
+struct RoundTotals(HashMap<String, CombatTotals>);
+
+impl<'de> Deserialize<'de> for RoundTotals {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        struct Rounds;
+        impl<'de> serde::de::Visitor<'de> for Rounds {
+            type Value = RoundTotals;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a list of match rounds")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<RoundTotals, A::Error> {
+                let mut totals = RoundTotals::default();
+                while let Some(round) = seq.next_element::<MatchDetailRound>()? {
+                    for player in round.player_stats.into_iter().flatten() {
+                        let total = totals.0.entry(player.subject).or_default();
+                        for hit in player.damage.into_iter().flatten() {
+                            total.damage += u64::from(hit.damage);
+                            total.headshots += u64::from(hit.headshots);
+                            total.bodyshots += u64::from(hit.bodyshots);
+                            total.legshots += u64::from(hit.legshots);
+                        }
+                    }
                 }
+                Ok(totals)
             }
         }
-        totals
+        decoder.deserialize_seq(Rounds)
+    }
+}
+
+impl MatchDetailsResponse {
+    pub(crate) fn combat_totals(&self, subject: &str) -> CombatTotals {
+        self.round_results
+            .as_ref()
+            .and_then(|rounds| rounds.0.get(subject))
+            .copied()
+            .unwrap_or_default()
     }
 }
 
@@ -67,7 +94,7 @@ pub(crate) struct MatchDetailsResponse {
     #[serde(default)]
     pub(crate) players: Vec<MatchDetailPlayer>,
     pub(crate) teams: Option<Vec<MatchDetailTeam>>,
-    pub(crate) round_results: Option<Vec<MatchDetailRound>>,
+    round_results: Option<RoundTotals>,
 }
 
 #[derive(Deserialize, Default)]
@@ -141,4 +168,27 @@ pub(crate) struct MatchDetailDamage {
     pub(crate) headshots: u32,
     pub(crate) bodyshots: u32,
     pub(crate) legshots: u32,
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn combines_rounds_and_accepts_missing_combat_data() {
+        let details: MatchDetailsResponse = serde_json::from_str(r#"{"players":[],"roundResults":[
+            {"playerStats":[{"subject":"a","damage":[{"headshots":2,"damage":90}]}]},
+            {"playerStats":[{"subject":"a","damage":[{"bodyshots":1,"damage":40}]},{"subject":"b","damage":null}]}]}"#).unwrap();
+        assert_eq!(
+            details.combat_totals("a"),
+            CombatTotals {
+                damage: 130,
+                headshots: 2,
+                bodyshots: 1,
+                legshots: 0
+            }
+        );
+        assert_eq!(details.combat_totals("b"), CombatTotals::default());
+        let missing: MatchDetailsResponse =
+            serde_json::from_str(r#"{"players":[],"roundResults":null}"#).unwrap();
+        assert_eq!(missing.combat_totals("a"), CombatTotals::default());
+    }
 }

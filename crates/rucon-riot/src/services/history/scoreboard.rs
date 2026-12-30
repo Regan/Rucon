@@ -49,7 +49,6 @@ pub(super) fn build_entry(
     let me = d.players.iter().find(|p| p.subject == local_puuid)?;
     let my_team = me.team_id.as_str();
 
-    let combat = d.combat_totals();
     let party_ids = assign_scoreboard_parties(d, my_team, mode);
 
     let mut players: Vec<ScoreboardPlayer> = d
@@ -58,7 +57,7 @@ pub(super) fn build_entry(
         .filter_map(|p| {
             let s = p.stats.as_ref()?;
             let rounds = u64::from(s.rounds_played.max(1));
-            let c = combat.get(p.subject.as_str()).copied().unwrap_or_default();
+            let c = d.combat_totals(&p.subject);
             let hits = c.hits();
             let hs = (hits > 0).then(|| percent(c.headshots, hits));
             let adr = per_round(c.damage, rounds);

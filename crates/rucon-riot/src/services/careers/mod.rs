@@ -23,7 +23,7 @@ use std::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct PlayerId(String);
+struct PlayerId(Arc<str>);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct MatchId(String);
 
@@ -45,6 +45,7 @@ struct CareerEntry {
     match_id: MatchId,
     generation: u64,
     ids: Vec<String>,
+    loading_list: bool,
     outstanding: usize,
     any_failure: bool,
 }
@@ -107,6 +108,7 @@ impl Store {
                 generation: self.generation,
                 updated: Instant::now(),
                 ids: Vec::new(),
+                loading_list: true,
                 outstanding: 0,
                 any_failure: false,
             },
@@ -142,7 +144,7 @@ impl Store {
                 self.matches
                     .get(id)?
                     .games
-                    .get(&request.key.player.0)
+                    .get(request.key.player.0.as_ref())
                     .copied()
             })
             .collect();
@@ -155,7 +157,18 @@ impl Store {
                 Stats::Empty
             };
         }
+        if entry.outstanding == 0 {
+            entry.ids = Vec::new();
+        }
         entry.updated = Instant::now();
+    }
+}
+
+pub(crate) struct BackgroundPool(Arc<SharedQueue>);
+
+impl BackgroundPool {
+    pub(super) fn submit(&self, task: impl FnOnce() + Send + 'static) {
+        self.0.push_background(Box::new(task));
     }
 }
 
@@ -184,6 +197,10 @@ impl Drop for CareerService {
 }
 
 impl CareerService {
+    pub(super) fn background(&self) -> BackgroundPool {
+        BackgroundPool(self.queue.clone())
+    }
+
     pub(crate) fn cancel(&self) {
         self.queue.close();
         self.ranks.cancel_pending();
@@ -193,10 +210,10 @@ impl CareerService {
         ranks: Arc<RankDirectory>,
         storage: MatchCacheStorage,
         cfg: RiotConfig,
-        wake: &Sender<()>,
+        wake: &Sender<crate::Wake>,
         matches: &Arc<MatchRepository>,
     ) -> Self {
-        let queue = Arc::new(SharedQueue::default());
+        let queue = Arc::new(SharedQueue::new(cfg.career_workers));
         let store = Arc::new(Mutex::new(Store::new(storage, cfg)));
         let mut workers = Vec::with_capacity(cfg.career_workers);
         for i in 0..cfg.career_workers {
@@ -224,33 +241,64 @@ impl CareerService {
         }
     }
 
-    /// Immediately queues rank & career fetches for every player in the lobby
-    /// so workers start concurrently with party and name resolution.
-    pub(crate) fn prime<'a>(
+    /// Drop queued work for departing players while retaining completed stats.
+    pub(super) fn retain_roster(
         &self,
-        puuids: impl IntoIterator<Item = &'a str>,
+        previous: &[&str],
+        previous_mode: Mode,
+        active: &[&str],
         mode: Mode,
-        match_id: &str,
     ) {
-        for puuid in puuids {
-            let _ = self.get(puuid, mode, match_id);
+        let previous_mode = previous_mode.career_mode();
+        let mode = mode.career_mode();
+        let mut store = self.store.lock().unwrap();
+        for &id in previous {
+            if previous_mode == mode && active.contains(&id) {
+                continue;
+            }
+            let key = CareerKey {
+                player: PlayerId(id.into()),
+                mode: previous_mode,
+            };
+            if store
+                .stats
+                .get(&key)
+                .is_some_and(|e| e.loading_list || e.outstanding > 0)
+            {
+                store.stats.remove(&key);
+            }
         }
+        let released = self.queue.retain_roster(active, mode);
+        drop(store);
+        self.ranks.release_claims(released);
+    }
+
+    /// Send optional roster metadata to the existing pool. Never block the session loop.
+    pub(super) fn lookup<T: Send + 'static>(
+        &self,
+        task: impl FnOnce() -> T + Send + 'static,
+    ) -> std::sync::mpsc::Receiver<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.queue.push_lookup(Box::new(move || {
+            let _ = tx.send(task());
+        }));
+        rx
     }
 
     /// Returns cached `(Stats, RankSummary)` and queues fetches if needed.
     /// Already-loaded entries stay pinned for the rest of `match_id`.
-    pub(crate) fn get(&self, puuid: &str, mode: Mode, match_id: &str) -> (Stats, RankSummary) {
+    pub(crate) fn get(&self, puuid: &Arc<str>, mode: Mode, match_id: &str) -> (Stats, RankSummary) {
         let mode = mode.career_mode();
         if self
             .ranks
             .claim_if_stale(puuid, match_id, self.cfg.career_fresh)
         {
-            self.queue.push_rank(puuid.to_owned(), match_id.to_owned());
+            self.queue.push_rank(puuid.to_string(), match_id.to_owned());
         }
         let ranks = self.ranks.get(puuid).unwrap_or_default();
 
         let key = CareerKey {
-            player: PlayerId(puuid.to_owned()),
+            player: PlayerId(puuid.clone()),
             mode,
         };
         let (stats, request) = self.store.lock().unwrap().request(key, match_id, &self.cfg);
@@ -283,10 +331,16 @@ fn worker(
     queue: &SharedQueue,
     repository: &MatchRepository,
     cfg: RiotConfig,
-    wake: &Sender<()>,
+    wake: &Sender<crate::Wake>,
 ) {
     while let Some(job) = queue.pop() {
         match job {
+            Job::Background(task) => {
+                task();
+                queue.finish_background();
+                continue;
+            }
+            Job::Lookup(task) => task(),
             Job::Rank(puuid, match_id) => {
                 let _ = ranks.fetch_and_store(client, &puuid, &match_id);
             }
@@ -294,11 +348,11 @@ fn worker(
                 handle_history(client, store, queue, cfg, &request);
             }
             Job::Detail(job) => {
-                handle_detail(repository, store, cfg, job);
+                handle_detail(repository, store, cfg, job, queue.detail_queue_empty());
                 queue.finish_detail();
             }
         }
-        if wake.send(()).is_err() {
+        if wake.send(crate::Wake::Roster).is_err() {
             return;
         }
     }
@@ -332,6 +386,7 @@ fn handle_history(
 
         Err(_) => {
             if let Some(entry) = store.lock().unwrap().current(request) {
+                entry.loading_list = false;
                 entry.stats = Stats::Unavailable;
                 entry.updated = Instant::now();
             }
@@ -341,22 +396,22 @@ fn handle_history(
     let mut guard = store.lock().unwrap();
     let missing: Vec<_> = ids
         .iter()
-        .enumerate()
-        .filter(|(_, id)| guard.matches.get(id).is_none())
-        .map(|(pass, id)| (pass, id.clone()))
+        .filter(|id| guard.matches.get(id).is_none())
+        .cloned()
         .collect();
     let Some(entry) = guard.current(request) else {
         return;
     };
+    let cached_count = ids.len() - missing.len();
+    entry.loading_list = false;
     entry.ids = ids;
     entry.outstanding = missing.len();
     guard.refresh(request, false);
-    drop(guard);
-    for (pass, detail_id) in missing {
+    for (pass, detail_id) in missing.into_iter().enumerate() {
         queue.push_detail(DetailJob {
             request: request.clone(),
             detail_id,
-            pass,
+            pass: cached_count + pass,
         });
     }
 }
@@ -366,6 +421,7 @@ fn handle_detail(
     store: &Mutex<Store>,
     cfg: RiotConfig,
     job: DetailJob,
+    flush_tail: bool,
 ) {
     let (has_stats, cached) = {
         let mut guard = store.lock().unwrap();
@@ -377,19 +433,14 @@ fn handle_detail(
             guard.matches.get(&job.detail_id).is_some(),
         )
     };
-    let result = (!cached).then(|| repository.get(&job.detail_id, usize::from(!has_stats)));
+    let result = (!cached).then(|| repository.get_live(&job.detail_id, usize::from(!has_stats)));
     let result = result.map(|r| r.map(|details| CachedMatch::from_details(&details)));
-    let mut pending_save = None;
     let mut guard = store.lock().unwrap();
     let mut failed = false;
     match result {
         Some(Ok(details)) if guard.matches.get(&job.detail_id).is_none() => {
             guard.matches.insert(job.detail_id, details);
             guard.unsaved_matches += 1;
-            if guard.unsaved_matches >= cfg.save_batch {
-                pending_save = Some((guard.storage.clone(), guard.matches.snapshot()));
-                guard.unsaved_matches = 0;
-            }
         }
         Some(Err(RiotError::NotFound)) => {
             guard.matches.insert(job.detail_id, CachedMatch::default());
@@ -401,8 +452,12 @@ fn handle_detail(
         entry.outstanding = entry.outstanding.saturating_sub(1);
         guard.refresh(&job.request, failed);
     }
-    drop(guard);
-    if let Some((storage, snapshot)) = pending_save {
+    // The final lookup may already have been filled by a teammate's request or have failed.
+    if guard.unsaved_matches > 0 && (guard.unsaved_matches >= cfg.save_batch || flush_tail) {
+        let storage = guard.storage.clone();
+        let snapshot = guard.matches.snapshot();
+        guard.unsaved_matches = 0;
+        drop(guard);
         storage.save(&snapshot);
     }
 }
@@ -422,6 +477,7 @@ mod tests {
             match_id: MatchId("one".into()),
             generation: 1,
             ids: vec![],
+            loading_list: false,
             outstanding: 0,
             any_failure: false,
         };

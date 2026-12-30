@@ -13,7 +13,7 @@ use rucon_core::{HISTORY_LIMIT, Match, Mode, Phase, Player, Stats, Tracker};
 
 const PEAK_WIDTH: f32 = 136.;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct RosterContext {
     phase: Phase,
     career_mode: Mode,
@@ -190,7 +190,13 @@ fn render_section(
 
     let rails = player_table::rails(ctx.ffa, players.iter().map(|p| p.party));
     for ((i, player), segments) in players.iter().enumerate().zip(rails) {
-        block = block.child(player_row(player, i, id_offset + i, ctx, segments));
+        block = block.child(PlayerRow {
+            player: (*player).clone(),
+            row_index: i,
+            click_id: id_offset + i,
+            ctx,
+            party: segments,
+        });
     }
     block
 }
@@ -211,6 +217,50 @@ fn columns(ffa: bool, id_offset: usize) -> Div {
         colors::TEXT_SECONDARY,
         true,
     )))
+}
+
+/// Keep the rendered subtree while only the score or another row changes.
+/// GPUI also invalidates it when bounds, text style or asset availability change.
+#[derive(IntoElement, PartialEq)]
+struct PlayerRow {
+    player: Player,
+    row_index: usize,
+    click_id: usize,
+    ctx: RosterContext,
+    party: PartyCellData,
+}
+
+impl RenderOnce for PlayerRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = StyleRefinement::default()
+            .w_full()
+            .h(px(self.ctx.row_height()));
+        let slot =
+            window.use_keyed_state(("live-row", self.click_id), cx, |_, _| None::<Entity<Self>>);
+        let row = slot.update(cx, |cached, cx| {
+            if let Some(row) = cached
+                && row.read(cx) == &self
+            {
+                return row.clone();
+            }
+            let row = cx.new(|_| self);
+            *cached = Some(row.clone());
+            row
+        });
+        row.cached(style)
+    }
+}
+
+impl Render for PlayerRow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        player_row(
+            &self.player,
+            self.row_index,
+            self.click_id,
+            self.ctx,
+            self.party.clone(),
+        )
+    }
 }
 
 fn player_row(
@@ -285,7 +335,8 @@ fn player_row(
         line = line.child(stat_cell().child(label(message, 12., colors::TEXT_MUTED)));
     }
 
-    line.child(
+    // GPUI lays a cached subtree out as a root, outside the table's stretch rules.
+    line.w_full().child(
         div()
             .w(px(PEAK_WIDTH))
             .pl(px(12.))

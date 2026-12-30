@@ -1,12 +1,11 @@
 //! Agent and map metadata fetched from `valorant-api.com`, cached on disk.
 //!
-//! Cold fetches request `/agents`, `/maps`, and `/version` concurrently via
-//! scoped threads; warm startups load the disk cache immediately and refresh
-//! asynchronously in the background.
+//! The session requests agents, maps and the client version on shared workers.
+//! A warm session uses the disk cache while a refresh is in progress.
 
 use crate::transport::RiotClient;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::Path, thread};
+use std::{collections::HashMap, path::Path};
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(crate) struct Catalog {
@@ -42,52 +41,54 @@ impl Catalog {
         super::read_cache(cache_path).unwrap_or_default()
     }
 
-    /// Fetches agents, maps, and client version concurrently and persists to disk.
-    pub(crate) fn fetch_remote(client: &RiotClient, cache_path: &Path) -> Option<Self> {
-        let (agents, maps, version) = thread::scope(|s| {
-            let agents = s.spawn(|| {
-                client
-                    .public::<ApiResponse<Vec<CatalogItem>>>(
-                        "https://valorant-api.com/v1/agents?isPlayableCharacter=true",
-                    )
-                    .ok()
-            });
-            let maps = s.spawn(|| {
-                client
-                    .public::<ApiResponse<Vec<CatalogItem>>>("https://valorant-api.com/v1/maps")
-                    .ok()
-            });
-            let version = s.spawn(|| {
-                client
-                    .public::<ApiResponse<VersionData>>("https://valorant-api.com/v1/version")
-                    .map(|v| v.data.riot_client_version)
-                    .unwrap_or_default()
-            });
-            (
-                agents.join().ok().flatten(),
-                maps.join().ok().flatten(),
-                version.join().unwrap_or_default(),
+    pub(crate) fn fetch_agents(client: &RiotClient) -> Option<HashMap<String, String>> {
+        let agents = client
+            .public::<ApiResponse<Vec<CatalogItem>>>(
+                "https://valorant-api.com/v1/agents?isPlayableCharacter=true",
             )
-        });
-
-        let agents = agents?;
-        let maps = maps?;
-        let catalog = Self {
-            agents: agents
+            .ok()?;
+        Some(
+            agents
                 .data
                 .into_iter()
                 .map(|a| (a.uuid.to_ascii_lowercase(), a.display_name))
                 .collect(),
-            maps: maps
-                .data
+        )
+    }
+
+    pub(crate) fn fetch_maps(client: &RiotClient) -> Option<HashMap<String, String>> {
+        let maps = client
+            .public::<ApiResponse<Vec<CatalogItem>>>("https://valorant-api.com/v1/maps")
+            .ok()?;
+        Some(
+            maps.data
                 .into_iter()
                 .filter_map(|m| Some((m.map_url?.to_ascii_lowercase(), m.display_name)))
                 .collect(),
-            version,
-        };
-        if catalog.agents.is_empty() {
+        )
+    }
+
+    pub(crate) fn fetch_version(client: &RiotClient) -> String {
+        client
+            .public::<ApiResponse<VersionData>>("https://valorant-api.com/v1/version")
+            .map(|v| v.data.riot_client_version)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn persist(
+        cache_path: &Path,
+        agents: HashMap<String, String>,
+        maps: HashMap<String, String>,
+        version: String,
+    ) -> Option<Self> {
+        if agents.is_empty() {
             return None;
         }
+        let catalog = Self {
+            agents,
+            maps,
+            version,
+        };
         super::write_json_atomic(cache_path, &catalog);
         Some(catalog)
     }
@@ -112,5 +113,24 @@ impl Catalog {
             return name.clone();
         }
         path.rsplit('/').next().unwrap_or_default().to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_catalog_refresh_keeps_the_last_usable_version() {
+        let path = std::env::temp_dir().join(format!("rucon-catalog-{}.json", std::process::id()));
+        let agents = HashMap::from([("agent".into(), "Jett".into())]);
+        let maps = HashMap::from([("map".into(), "Ascent".into())]);
+        Catalog::persist(&path, agents, maps, "one".into()).unwrap();
+        assert!(Catalog::persist(&path, HashMap::new(), HashMap::new(), "two".into()).is_none());
+        let restored = Catalog::load_cached(&path);
+        let _ = std::fs::remove_file(path);
+        assert_eq!(restored.version(), "one");
+        assert_eq!(restored.agent("AGENT"), "Jett");
+        assert_eq!(restored.map("MAP"), "Ascent");
     }
 }

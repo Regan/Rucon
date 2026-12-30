@@ -14,7 +14,7 @@ use crate::diagnostics;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, BufWriter, Read, Write},
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -76,16 +76,6 @@ fn write_json_atomic<T: Serialize>(path: &Path, value: &T) {
 
 fn persist<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let bytes = serde_json::to_vec(&Envelope {
-        schema: SCHEMA,
-        data: value,
-    })?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "cache size exceeds limit",
-        ));
-    }
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -94,9 +84,25 @@ fn persist<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let mut file = fs::File::create_new(&tmp)?;
-    let result = file.write_all(&bytes);
-    drop(file);
+    let file = fs::File::create_new(&tmp)?;
+    let result = (|| -> io::Result<()> {
+        let mut writer = BufWriter::with_capacity(32 * 1024, file);
+        serde_json::to_writer(
+            &mut writer,
+            &Envelope {
+                schema: SCHEMA,
+                data: value,
+            },
+        )?;
+        writer.flush()?;
+        if writer.get_ref().metadata()?.len() > MAX_FILE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "cache size exceeds limit",
+            ));
+        }
+        Ok(())
+    })();
     let result = result.and_then(|()| fs::rename(&tmp, path));
     if result.is_err() {
         let _ = fs::remove_file(tmp);

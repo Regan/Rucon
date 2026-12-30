@@ -23,11 +23,15 @@ impl CachedMatch {
             .filter(|t| t.won)
             .map(|t| t.team_id.as_str())
             .collect();
-        let combat = d.combat_totals();
         let parties: HashMap<String, String> = d
             .players
             .iter()
-            .filter(|p| !p.party_id.is_empty())
+            .filter(|p| {
+                !p.party_id.is_empty()
+                    && d.players
+                        .iter()
+                        .any(|other| other.subject != p.subject && other.party_id == p.party_id)
+            })
             .map(|p| (p.subject.clone(), p.party_id.clone()))
             .collect();
         let games: HashMap<String, CompletedGame> = d
@@ -35,7 +39,7 @@ impl CachedMatch {
             .iter()
             .filter_map(|p| {
                 let s = p.stats.as_ref()?;
-                let c = combat.get(p.subject.as_str()).copied().unwrap_or_default();
+                let c = d.combat_totals(&p.subject);
                 Some((
                     p.subject.clone(),
                     CompletedGame {
@@ -103,6 +107,39 @@ struct DiskMatch {
     p: HashMap<String, String>,
 }
 
+/// Serialize borrowed entries in the same format as legacy cache files.
+#[derive(Serialize)]
+struct MatchRef<'a> {
+    #[serde(serialize_with = "write_games")]
+    g: &'a HashMap<String, CompletedGame>,
+    p: &'a HashMap<String, String>,
+}
+
+fn write_games<S: serde::Serializer>(
+    games: &HashMap<String, CompletedGame>,
+    writer: S,
+) -> Result<S::Ok, S::Error> {
+    writer.collect_map(games.iter().map(|(id, game)| (id, DiskGame::from(game))))
+}
+
+fn shared_parties(mut parties: HashMap<String, String>) -> HashMap<String, String> {
+    let singletons: Vec<_> = parties
+        .iter()
+        .filter(|(id, group)| {
+            group.is_empty()
+                || !parties
+                    .iter()
+                    .any(|(peer, other)| *id != peer && *group == other)
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in singletons {
+        parties.remove(&id);
+    }
+    parties.shrink_to_fit();
+    parties
+}
+
 /// Persists `CachedMatch` entries to a JSON file with a configurable capacity cap.
 #[derive(Clone)]
 pub(crate) struct MatchCacheStorage {
@@ -125,7 +162,7 @@ impl MatchCacheStorage {
                     id,
                     CachedMatch {
                         games,
-                        parties: m.p,
+                        parties: shared_parties(m.p),
                     },
                 )
             })
@@ -133,16 +170,15 @@ impl MatchCacheStorage {
     }
 
     pub(crate) fn save(&self, matches: &HashMap<String, std::sync::Arc<CachedMatch>>) {
-        let disk: HashMap<&str, DiskMatch> = matches
+        let disk: HashMap<_, _> = matches
             .iter()
             .take(self.max_entries)
             .map(|(id, m)| {
-                let g = m.games.iter().map(|(p, g)| (p.clone(), g.into())).collect();
                 (
                     id.as_str(),
-                    DiskMatch {
-                        g,
-                        p: m.parties.clone(),
+                    MatchRef {
+                        g: &m.games,
+                        p: &m.parties,
                     },
                 )
             })
@@ -156,11 +192,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_solo_and_missing_party_ids_do_not_create_links() {
+        let mut old = HashMap::new();
+        for (id, party) in [
+            ("a", "shared"),
+            ("b", "shared"),
+            ("c", "solo"),
+            ("d", ""),
+            ("e", ""),
+        ] {
+            old.insert(id.to_owned(), party.to_owned());
+        }
+        let compact = shared_parties(old);
+        assert_eq!(compact.len(), 2);
+        assert_eq!(compact["a"], compact["b"]);
+    }
+
+    #[test]
     fn parses_match_details_and_round_trips_disk_cache() {
         let details: MatchDetailsResponse = serde_json::from_str(
             r#"{"players":[
                 {"subject":"a","teamId":"Blue","partyId":"p1","stats":{"score":4200,"roundsPlayed":20,"kills":18,"deaths":12,"assists":3}},
                 {"subject":"b","teamId":"Red","partyId":"p2","stats":{"score":3000,"roundsPlayed":20,"kills":10,"deaths":15}},
+                {"subject":"ally","teamId":"Blue","partyId":"p1","stats":null},
                 {"subject":"coach","teamId":"Red","stats":null}],
                "teams":[{"teamId":"Blue","won":true,"roundsWon":13},{"teamId":"Red","won":false}],
                "roundResults":[{"playerStats":[{"subject":"a","damage":[{"receiver":"b","damage":150,"legshots":0,"bodyshots":1,"headshots":2}]},
@@ -173,6 +227,8 @@ mod tests {
         assert_eq!(parsed.games.len(), 2);
         assert_eq!(parsed.parties.get("a").map(String::as_str), Some("p1"));
         assert!(!parsed.parties.contains_key("coach"));
+        assert!(!parsed.parties.contains_key("b"));
+        assert_eq!(parsed.parties.len(), 2);
         let a = parsed.games["a"];
         assert!(a.won && !parsed.games["b"].won);
         assert_eq!(

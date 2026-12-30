@@ -33,6 +33,14 @@ use std::{
 use storage::DisplayModeWatcher;
 use transport::RiotClient;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wake {
+    Live,
+    Roster,
+    History,
+    Control,
+}
+
 #[derive(PartialEq, Eq)]
 enum SourceCmd {
     RefreshHistory,
@@ -59,7 +67,7 @@ impl Drop for RiotEvents {
 /// Non-blocking command handle waking the background Riot supervisor immediately.
 pub struct RiotCommands {
     commands: Arc<Mutex<VecDeque<SourceCmd>>>,
-    wake_tx: Arc<Mutex<Option<Sender<()>>>>,
+    wake_tx: Arc<Mutex<Option<Sender<Wake>>>>,
 }
 
 impl RiotCommands {
@@ -71,7 +79,7 @@ impl RiotCommands {
         queue.push_back(cmd);
         drop(queue);
         if let Some(wake) = self.wake_tx.lock().unwrap().as_ref() {
-            let _ = wake.send(());
+            let _ = wake.send(Wake::Control);
         }
     }
 }
@@ -179,7 +187,7 @@ impl SnapshotSink<'_> {
 fn supervise(
     tx: &Mailbox,
     commands: &Mutex<VecDeque<SourceCmd>>,
-    wake_slot: &Mutex<Option<Sender<()>>>,
+    wake_slot: &Mutex<Option<Sender<Wake>>>,
     paths: &AppPaths,
     cfg: RiotConfig,
 ) {
@@ -215,7 +223,6 @@ fn supervise(
                 return;
             }
             while let Some(cmd) = commands.lock().unwrap().pop_front() {
-                need_tick = true;
                 match cmd {
                     SourceCmd::RefreshHistory => session.request_history(),
                     SourceCmd::HydrateMatchRanks(id) => session.request_match_ranks(id),
@@ -223,28 +230,12 @@ fn supervise(
             }
 
             let display_mode = session.display_mode();
-            if need_tick || session.fetch_due() {
-                need_tick = false;
-                match session.tick() {
-                    Ok((game, delay)) => {
+            let game = if need_tick || session.fetch_due() {
+                let changed = std::mem::take(&mut need_tick);
+                match session.tick(changed) {
+                    Ok(game) => {
                         consecutive_failures = 0;
-                        let update = Update {
-                            game,
-                            connection: Connection::Connected,
-                            history: session.history_state(),
-                            display_mode,
-                        };
-                        if !sink.send(update) {
-                            return;
-                        }
-                        if wait_or_wake(
-                            &wake_rx,
-                            commands,
-                            delay.min(cfg.display_mode_poll),
-                            cfg.wake_delay,
-                        ) {
-                            need_tick = true;
-                        }
+                        game
                     }
                     Err(err @ (RiotError::ClientClosed | RiotError::GameClosed)) => {
                         sink.send(Update {
@@ -278,50 +269,63 @@ fn supervise(
                         };
                         tx.wait(wait);
                         need_tick = true;
+                        continue;
                     }
                 }
             } else {
-                // Lightweight 400ms display-mode check with zero HTTP or Match rebuild overhead.
-                if display_mode != sink.last_display_mode() {
-                    let update = Update {
-                        game: sink.last_game(),
-                        connection: Connection::Connected,
-                        history: sink.last_history(),
-                        display_mode,
-                    };
-                    if !sink.send(update) {
-                        return;
-                    }
-                }
-                let wait = session.time_until_fetch().min(cfg.display_mode_poll);
-                if wait_or_wake(&wake_rx, commands, wait, cfg.wake_delay) {
-                    need_tick = true;
+                None
+            };
+
+            let history = session.history_state();
+            if game.is_some()
+                || display_mode != sink.last_display_mode()
+                || sink.last.as_ref().is_none_or(|s| {
+                    !Arc::ptr_eq(&s.history, &history) || s.connection != Connection::Connected
+                })
+            {
+                let update = Update {
+                    game: game.unwrap_or_else(|| sink.last_game()),
+                    connection: Connection::Connected,
+                    history,
+                    display_mode,
+                };
+                if !sink.send(update) {
+                    return;
                 }
             }
+            let wait = session.time_until_fetch().min(cfg.display_mode_poll);
+            need_tick = wait_or_wake(&wake_rx, wait, cfg.wake_delay);
         }
-
         *wake_slot.lock().unwrap() = None;
         drop(session);
         tx.wait(cfg.reconnect_delay);
     }
 }
 
-/// Waits up to `timeout` for a wake signal, coalescing burst worker wakeups cleanly.
-fn wait_or_wake(
-    wake_rx: &Receiver<()>,
-    commands: &Mutex<VecDeque<SourceCmd>>,
-    timeout: Duration,
-    coalesce: Duration,
-) -> bool {
-    if wake_rx.recv_timeout(timeout).is_ok() {
-        if commands.lock().unwrap().is_empty() {
-            thread::sleep(coalesce);
+/// Batch worker completions for at most a frame. Live transitions and clicks
+/// interrupt that wait. History and settings changes don't require a new roster.
+fn wait_or_wake(rx: &Receiver<Wake>, timeout: Duration, coalesce: Duration) -> bool {
+    let Ok(mut event) = rx.recv_timeout(timeout) else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + coalesce.min(timeout);
+    let mut roster = false;
+    loop {
+        roster |= event == Wake::Roster;
+        if matches!(event, Wake::Live | Wake::Control) || std::time::Instant::now() >= deadline {
+            break;
         }
-        while wake_rx.try_recv().is_ok() {}
-        true
-    } else {
-        false
+        let Ok(next) =
+            rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        else {
+            break;
+        };
+        event = next;
     }
+    for event in rx.try_iter() {
+        roster |= event == Wake::Roster;
+    }
+    roster
 }
 
 #[cfg(test)]
@@ -329,6 +333,25 @@ mod tests {
     use super::*;
     use rucon_core::Stats;
     use std::time::Instant;
+
+    #[test]
+    fn roster_wakes_are_preserved_and_history_does_not_rebuild_the_game() {
+        let (tx, rx) = channel();
+        tx.send(Wake::History).unwrap();
+        assert!(!wait_or_wake(&rx, Duration::ZERO, Duration::ZERO));
+        tx.send(Wake::Roster).unwrap();
+        tx.send(Wake::Control).unwrap();
+        assert!(wait_or_wake(&rx, Duration::ZERO, Duration::ZERO));
+        tx.send(Wake::History).unwrap();
+        tx.send(Wake::Live).unwrap();
+        let start = Instant::now();
+        assert!(!wait_or_wake(
+            &rx,
+            Duration::from_secs(3),
+            Duration::from_secs(3)
+        ));
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
 
     #[test]
     fn events_coalesce_bursts_to_latest_snapshot_and_close_cleanly() {
@@ -385,8 +408,10 @@ mod tests {
         let (wake_tx, wake_rx) = channel();
         let mut session = LiveSession::new(client, paths, cfg, wake_tx);
         let start = Instant::now();
-        match session.tick() {
-            Ok((game, delay)) => {
+        match session.tick(true) {
+            Ok(None) => panic!("First snapshot missing"),
+            Ok(Some(game)) => {
+                let delay = session.time_until_fetch();
                 println!(
                     "Tick 0 ({:?}): phase={:?} mode={:?} map={:?} score={:?} players={} next_poll={:?}",
                     start.elapsed(),
@@ -399,7 +424,7 @@ mod tests {
                 );
                 while start.elapsed() < Duration::from_secs(10) {
                     let _ = wake_rx.recv_timeout(Duration::from_secs(2));
-                    if let Ok((g, _)) = session.tick() {
+                    if let Ok(Some(g)) = session.tick(true) {
                         let loading = g
                             .players
                             .iter()

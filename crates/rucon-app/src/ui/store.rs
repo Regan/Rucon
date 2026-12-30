@@ -88,14 +88,17 @@ impl AppStore {
 
     fn receive_update(&mut self, update: Update, cx: &mut Context<Self>) {
         let prev_supported = self.overlay.supported();
-        let changed = self.tracker.receive(update);
+        let previous = self.tracker.main_revision();
+        let roster = self.tracker.roster_revision();
+        self.tracker.receive(update);
         let mode_effect = self.overlay.on_display_mode(self.tracker.display_mode());
         self.apply_overlay_effect(mode_effect, cx);
         let hotkey_changed = self.sync_hotkey();
         let game = self.tracker.game();
         let game_effect = self.overlay.on_game_update(game.phase, game.score);
         self.apply_overlay_effect(game_effect, cx);
-        if changed
+        if previous != self.tracker.main_revision()
+            || (self.overlay.visible() && roster != self.tracker.roster_revision())
             || prev_supported != self.overlay.supported()
             || hotkey_changed
             || mode_effect != OverlayEffect::None
@@ -111,6 +114,15 @@ impl AppStore {
 
     pub(crate) const fn overlay(&self) -> &OverlayState {
         &self.overlay
+    }
+
+    pub(crate) fn main_key(&self) -> (u64, bool, bool, Option<&'static str>) {
+        (
+            self.tracker.main_revision(),
+            self.overlay.visible(),
+            self.overlay.auto_enabled(),
+            self.hotkey_label(),
+        )
     }
 
     pub(crate) fn overlay_key(&self) -> (u64, Option<&'static str>) {
@@ -386,6 +398,35 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(cx.windows().len(), 2);
         }
+    }
+
+    #[gpui::test]
+    fn restoring_main_window_renders_the_latest_warning_and_close_target(cx: &mut TestAppContext) {
+        let (store, main) = open_tracker(cx);
+        let mut view = VisualTestContext::from_window(main.into(), cx);
+        view.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+        view.run_until_parked();
+        for display_mode in [DisplayMode::WindowedFullscreen, DisplayMode::Windowed] {
+            store.update(cx, |s, cx| {
+                s.receive_update(
+                    Update {
+                        display_mode,
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            });
+            view.run_until_parked();
+        }
+        assert!(store.read_with(cx, |s, _| s.tracker.show_display_warning()));
+        view.simulate_visibility_change(gpui::WindowVisibility::Visible);
+        view.run_until_parked();
+        let close = point(
+            px(layout::WINDOW_WIDTH - 37.),
+            px(layout::HEADER_HEIGHT + layout::BANNER_HEIGHT / 2.),
+        );
+        view.simulate_click(close, Modifiers::default());
+        assert!(!store.read_with(cx, |s, _| s.tracker.show_display_warning()));
     }
 
     #[gpui::test]

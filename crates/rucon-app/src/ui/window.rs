@@ -22,7 +22,22 @@ impl TrackerWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        let mut key = store.read(cx).main_key();
+        cx.observe_in(&store, window, move |_, entity, window, cx| {
+            let next = entity.read(cx).main_key();
+            if key != next && window.is_visible() {
+                key = next;
+                cx.notify();
+            }
+        })
+        .detach();
+        // The store continues to receive updates while minimized. Catch up on restore.
+        cx.observe_window_visibility(window, |_, visibility, _, cx| {
+            if visibility.is_visible() {
+                cx.notify();
+            }
+        })
+        .detach();
         let close_store = store.clone();
         window.on_window_should_close(cx, move |_, cx| {
             close_store.update(cx, AppStore::shutdown_overlay);

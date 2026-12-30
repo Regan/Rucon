@@ -2,6 +2,56 @@
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(Default, serde::Deserialize)]
+pub(crate) struct PresenceList {
+    presences: Option<Vec<Entry>>,
+}
+
+#[derive(serde::Deserialize)]
+struct Entry {
+    product: Option<String>,
+    puuid: Option<String>,
+    private: Option<String>,
+}
+
+impl PresenceList {
+    fn valorant(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.presences
+            .iter()
+            .flatten()
+            .filter(|p| p.product.as_deref() == Some("valorant"))
+            .filter_map(|p| Some((p.puuid.as_deref()?, p.private.as_deref()?)))
+    }
+
+    pub(crate) fn local(&self, local: &str) -> Option<Presence> {
+        self.valorant()
+            .filter(|(id, _)| *id == local)
+            .filter_map(|(_, data)| Presence::parse_base64(data))
+            .last()
+    }
+
+    /// Decode only the active roster, reusing the local presence read for phase detection.
+    pub(crate) fn parties(
+        &self,
+        local: &str,
+        own: Option<&Presence>,
+        active: impl Fn(&str) -> bool,
+    ) -> HashMap<String, String> {
+        self.valorant()
+            .filter(|(id, _)| active(id))
+            .filter_map(|(id, data)| {
+                let party = if id == local {
+                    own?.party.clone()
+                } else {
+                    Presence::parse_base64(data)?.party
+                };
+                (!party.is_empty()).then(|| (id.to_owned(), party))
+            })
+            .collect()
+    }
+}
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Presence {
@@ -65,6 +115,24 @@ fn number(v: &Value, key: &str) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn presence_list_skips_contacts_outside_the_roster() {
+        let data = STANDARD.encode(r#"{"sessionLoopState":"menus","partyId":"group"}"#);
+        let list: PresenceList = serde_json::from_value(serde_json::json!({"presences":[
+            {"product":"valorant","puuid":"me","private":data},
+            {"product":"valorant","puuid":"ally","private":data},
+            {"product":"valorant","puuid":"contact","private":data},
+            {"product":"other","puuid":"elsewhere","private":data},
+            {"product":"valorant","puuid":"unknown","private":null}
+        ]}))
+        .unwrap();
+        let local = list.local("me").unwrap();
+        assert_eq!(local.state, "MENUS");
+        let parties = list.parties("me", Some(&local), |id| id != "contact");
+        assert_eq!(parties.len(), 2);
+        assert_eq!(parties["ally"], "group");
+        assert_eq!(parties["me"], "group");
+    }
     use super::*;
 
     #[test]

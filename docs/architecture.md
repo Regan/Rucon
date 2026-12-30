@@ -46,10 +46,10 @@ Player and match links open Tracker.gg in the default browser. The career worker
 
 ### From agent select to a rendered row
 
-1. The [local WebSocket](../crates/rucon-riot/src/transport/ws.rs) tells the session when presence or client state changes. [`LiveSession`](../crates/rucon-riot/src/services/session.rs) reads local presence for the phase, queue and score, when available. It also checks on a schedule in case an event is missed.
-2. The session retrieves the roster from VALORANT services. Agent select supplies the allied team. The live match can supply both teams. The session starts career requests while it resolves names and party membership. The [roster builder](../crates/rucon-riot/src/services/session/roster.rs) groups teammates and opponents, or builds one table for Deathmatch.
+1. The [local WebSocket](../crates/rucon-riot/src/transport/ws.rs) tells the session when presence or client state changes. It ignores updates identified as belonging only to other contacts and keeps events with unknown identities. [`LiveSession`](../crates/rucon-riot/src/services/session.rs) reads local presence for the phase, queue and score, when available. It also checks on a schedule in case an event is missed.
+2. The session retrieves the roster from VALORANT services. Agent select supplies the allied team. The live match can supply both teams. The first roster can appear before names, party membership, ranks or combat statistics finish loading. Those results arrive independently. The [roster builder](../crates/rucon-riot/src/services/session/roster.rs) groups teammates and opponents, or builds one table for Deathmatch.
 3. `SnapshotSink` skips identical snapshots. The [mailbox](../crates/rucon-riot/src/runtime.rs) holds one pending update. A newer snapshot replaces an unread one, so the UI can skip intermediate states during a burst of results.
-4. GPUI waits for updates on a background executor. [`AppStore`](../crates/rucon-app/src/ui/store.rs) passes each snapshot to `Tracker::receive` and applies overlay and shortcut changes. The overlay observes the roster revision and hotkey. A score update can reuse the shared history list.
+4. GPUI waits for updates on a background executor. [`AppStore`](../crates/rucon-app/src/ui/store.rs) passes each snapshot to `Tracker::receive` and applies overlay and shortcut changes. The main window tracks the selected tab and header, while the overlay observes the roster revision and hotkey. Each window reuses unchanged roster rows. Hidden tabs keep receiving data, and the main window redraws with the latest state when restored.
 
 ```mermaid
 sequenceDiagram
@@ -85,11 +85,10 @@ Both paths use [`visible_account_level`](../crates/rucon-riot/src/dto/mod.rs) to
 |---|---|
 | `riot-session` | Connects, supervises the session, handles commands and publishes updates. |
 | `riot-local-ws` | Listens for local presence and client session events. |
-| `riot-warmup` | Refreshes cached catalog data and prepares season and local rank information. |
-| `riot-career-0..3` | Shares a priority queue for ranks, recent match IDs and missing details. |
-| `riot-history` | Loads personal history and uses up to four scoped workers to fill in ranks for a scoreboard. |
+| `riot-career-0..3` | Runs live lookups and match details. Up to three workers can also refresh the catalog, prepare season and local rank data, or fetch scoreboard ranks. |
+| `riot-history` | Loads personal history and applies scoreboard ranks as the shared workers return them. |
 
-The [default configuration](../crates/rucon-riot/src/config.rs) sets a 1.5-second agent select check. With a connected WebSocket, the menu and live match fallback interval is 10 seconds. Without it, menu checks run every 2 seconds and live checks every 3 seconds. Events and commands can wake the session sooner. The supervisor groups worker notifications that arrive close together, with a default delay of 60 ms when no commands are pending.
+The [default configuration](../crates/rucon-riot/src/config.rs) sets a 1.5-second agent select check. With a connected WebSocket, the menu and live match fallback interval is 10 seconds. Without it, menu checks run every 2 seconds and live checks every 3 seconds. Events and commands can wake the session sooner. The supervisor groups worker notifications that arrive close together, for up to 16 ms. Client events and commands interrupt that wait.
 
 ### Session lifetime
 
@@ -99,7 +98,7 @@ The application always starts the live source. Offline tests supply synthetic re
 
 ## Career stats
 
-The [career queue](../crates/rucon-riot/src/services/careers/queue.rs) prioritizes pending rank lookups, followed by history lists and then match details. Workers process missing details in passes across players. This lets several rows show their first results while other matches are still loading.
+The [career queue](../crates/rucon-riot/src/services/careers/queue.rs) prioritizes names and party information, then ranks, recent match lists and finally missing match details. Workers give players with fewer cached matches earlier passes. A roster change cancels obsolete queued work. This lets several rows show their first results while other matches are still loading.
 
 1. **Rank** comes from the shared rank directory. Current RR and peak rank are independent of the recent match sample.
 2. **Recent games** come from the selected career queue. The worker requests up to `HISTORY_LIMIT` IDs, currently five. [Mode::career_mode](../crates/rucon-core/src/domain/match_state.rs) maps custom games, Deathmatch and unknown queues to Competitive.
@@ -137,7 +136,7 @@ flowchart TD
     Riot --> Result
 ```
 
-The [match repository](../crates/rucon-riot/src/repositories/matches.rs) keeps five recent results in memory. It serializes network requests and waits 60 ms before each new lookup. Rechecking the cache under the lock lets two workers requesting the same match share a response.
+The [match repository](../crates/rucon-riot/src/repositories/matches.rs) keeps five recent results in memory. It allows one detail request at a time with at least 60 ms between starts. A waiting live lookup takes priority over the next personal history request. Round results are reduced to per-player combat totals during decoding. Rechecking the cache under the lock lets two workers requesting the same match share a response.
 
 If a request still returns a rate limit after retries, the repository pauses new requests for the longer of 15 seconds and the server’s requested delay. Three consecutive transport failures also pause requests for 15 seconds. Cached results remain available during a pause. Failed lookups expire after 15 seconds.
 
@@ -155,7 +154,7 @@ The desktop and overlay use the [same roster renderer](../crates/rucon-app/src/u
 | Dismiss the display warning | Hide the banner and reclaim its height. The **Overlay off** indicator and shortcut restrictions remain in effect. The tracker resets dismissal on a display mode change. |
 | Detect Windowed Fullscreen | Enable the controls and attempt hotkey registration. An unknown display mode also permits the overlay. |
 
-The connected session checks for display mode changes on a 400 ms schedule using [DisplayModeWatcher](../crates/rucon-riot/src/storage/display_mode.rs). The [hotkey handler](../crates/rucon-app/src/hotkey.rs) tries Alt+R, Alt+T, Alt+Shift+R and F9 in order. The header shows the registered shortcut when available.
+While connected, [DisplayModeWatcher](../crates/rucon-riot/src/storage/display_mode.rs) listens for changes to the settings files and rechecks them every three seconds in case an event was missed. If file notifications are unavailable, it checks every 400 ms. The [hotkey handler](../crates/rucon-app/src/hotkey.rs) tries Alt+R, Alt+T, Alt+Shift+R and F9 in order. The header shows the registered shortcut when available.
 
 While connected, the watcher prefers the active account’s regional `GameUserSettings.ini`, then other folders for that account, then shared settings. Modification time breaks ties within a priority group. This prevents a shared file saved during loading from overriding the account’s display mode. Offline, the newest usable settings for the last known account or shared configuration apply. Detection uses saved VALORANT settings and does not inspect the running game’s graphics device.
 
@@ -166,7 +165,7 @@ While connected, the watcher prefers the active account’s regional `GameUserSe
 | File | Contents | Retention |
 |---|---|---|
 | `catalog.json` | Agent names, map names and client version metadata | Reused on startup and refreshed in the background. |
-| `matches.json` | Per-player combat summaries and party identifiers shared by career workers | Up to 500 matches on disk. The service saves after five new entries and flushes pending changes on drop. |
+| `matches.json` | Per-player combat summaries and party identifiers shared by multiple players | Up to 500 matches on disk. The service saves after 20 new entries, when the detail queue drains, and on shutdown. |
 | `history.json` | Personal post-game scoreboards, including resolved player names, optional account levels and ranks | Up to 30 entries on disk, newest first. A history refresh requests up to 12 recent matches. |
 
 The in-memory match cache evicts the least recently used record when full. A pair index counts shared parties across retained matches. Removing a match decrements its counts. Grouping honors conflicting live party IDs even when historical links include a third player. Names, ranks and career records each have a 1,000-entry budget. Personal history checks the local player ID before reusing cached scoreboards.

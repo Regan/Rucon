@@ -6,12 +6,12 @@ use crate::{
     config::{AppPaths, RiotConfig},
     dto::{
         live::{CoreGameMatch, MatchRef, Party, PregameMatch},
-        presence::Presence,
+        presence::{Presence, PresenceList},
     },
     error::{Result, RiotError},
     repositories::MatchRepository,
     services::{
-        careers::CareerService,
+        careers::{BackgroundPool, CareerService},
         history::{HistoryDependencies, MatchHistoryService},
         names::NameDirectory,
         ranks::RankDirectory,
@@ -21,13 +21,46 @@ use crate::{
 };
 use roster::{PartyMembership, RawPlayer, Roster};
 use rucon_core::{DisplayMode, HistoryState, Match, Mode, Phase, RankTier};
-use serde_json::Value;
 use std::{
     collections::HashMap,
-    sync::{Arc, RwLock, mpsc::Sender},
-    thread,
+    sync::{
+        Arc, RwLock,
+        mpsc::{Receiver, Sender, TryRecvError},
+    },
     time::{Duration, Instant},
 };
+
+/// Queue producers before their consumer, so even a single worker can finish the
+/// refresh. Only the first startup without a cached client version has to wait.
+fn catalog_refresh(
+    pool: &BackgroundPool,
+    client: &Arc<RiotClient>,
+    path: std::path::PathBuf,
+) -> impl FnOnce() -> Option<Catalog> + Send + 'static {
+    fn request<T: Send + 'static>(
+        pool: &BackgroundPool,
+        client: &Arc<RiotClient>,
+        fetch: fn(&RiotClient) -> T,
+    ) -> Receiver<T> {
+        let client = client.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        pool.submit(move || {
+            let _ = tx.send(fetch(&client));
+        });
+        rx
+    }
+    let agents = request(pool, client, Catalog::fetch_agents);
+    let maps = request(pool, client, Catalog::fetch_maps);
+    let version = request(pool, client, Catalog::fetch_version);
+    move || {
+        Catalog::persist(
+            &path,
+            agents.recv().ok()??,
+            maps.recv().ok()??,
+            version.recv().ok()?,
+        )
+    }
+}
 
 struct CoreCache {
     fetched_at: Instant,
@@ -71,12 +104,15 @@ pub(crate) struct LiveSession {
     catalog: Arc<RwLock<Catalog>>,
     catalog_at: Instant,
     party: PartyMembership,
+    party_pending: Option<Receiver<Option<Party>>>,
+    names_pending: Option<Receiver<()>>,
+    names_dirty: bool,
     presence_parties: HashMap<String, String>,
     pregame_id: Option<String>,
     core: Option<CoreCache>,
     roster: Roster,
     next_fetch: Instant,
-    warmup: Option<thread::JoinHandle<()>>,
+    next_retry_check: Instant,
 }
 
 impl Drop for LiveSession {
@@ -84,9 +120,6 @@ impl Drop for LiveSession {
         self.ws.cancel();
         self.history.cancel();
         self.careers.cancel();
-        if let Some(handle) = self.warmup.take() {
-            let _ = handle.join();
-        }
     }
 }
 
@@ -95,53 +128,11 @@ impl LiveSession {
         client: Arc<RiotClient>,
         paths: AppPaths,
         cfg: RiotConfig,
-        wake: Sender<()>,
+        wake: Sender<crate::Wake>,
     ) -> Self {
-        // Warm startup loads the disk cache immediately (0ms) and refreshes asynchronously.
-        let cached = Catalog::load_cached(&paths.catalog_cache);
-        let has_cache = !cached.is_empty();
-        let initial = if has_cache {
-            cached
-        } else {
-            Catalog::fetch_remote(&client, &paths.catalog_cache).unwrap_or_default()
-        };
-        client.set_version(initial.version());
-        let catalog = Arc::new(RwLock::new(initial));
-
         let names = Arc::new(NameDirectory::new(cfg));
 
         let ranks = Arc::new(RankDirectory::new(cfg));
-
-        // Pre-warm active season metadata + local rank/RR (and refresh cached catalog)
-        // concurrently in the background as soon as VALORANT connects.
-        let warmup = {
-            let (bg_client, bg_catalog, bg_ranks, bg_path, bg_wake) = (
-                client.clone(),
-                catalog.clone(),
-                ranks.clone(),
-                paths.catalog_cache.clone(),
-                wake.clone(),
-            );
-            thread::Builder::new()
-                .name("riot-warmup".into())
-                .spawn(move || {
-                    thread::scope(|s| {
-                        if has_cache {
-                            s.spawn(|| {
-                                if let Some(fresh) = Catalog::fetch_remote(&bg_client, &bg_path) {
-                                    bg_client.set_version(fresh.version());
-                                    *bg_catalog.write().unwrap() = fresh;
-                                    let _ = bg_wake.send(());
-                                }
-                            });
-                        }
-                        s.spawn(|| {
-                            bg_ranks.warm(&bg_client);
-                        });
-                    });
-                })
-                .ok()
-        };
 
         let match_storage =
             MatchCacheStorage::new(paths.match_cache.clone(), cfg.max_cached_matches);
@@ -150,7 +141,37 @@ impl LiveSession {
         let matches = Arc::new(MatchRepository::new(client.clone(), cfg));
         let careers =
             CareerService::new(&client, ranks.clone(), match_storage, cfg, &wake, &matches);
+        let pool = careers.background();
+        let cached = Catalog::load_cached(&paths.catalog_cache);
+        let has_cache = !cached.is_empty();
+        let initial = if has_cache {
+            cached
+        } else {
+            let finish = catalog_refresh(&pool, &client, paths.catalog_cache.clone());
+            finish().unwrap_or_default()
+        };
+        client.set_version(initial.version());
+        let catalog = Arc::new(RwLock::new(initial));
+        {
+            let (client, ranks, wake) = (client.clone(), ranks.clone(), wake.clone());
+            pool.submit(move || {
+                ranks.warm(&client);
+                let _ = wake.send(crate::Wake::Roster);
+            });
+        }
+        if has_cache {
+            let finish = catalog_refresh(&pool, &client, paths.catalog_cache.clone());
+            let (client, catalog, wake) = (client.clone(), catalog.clone(), wake.clone());
+            pool.submit(move || {
+                if let Some(fresh) = finish() {
+                    client.set_version(fresh.version());
+                    *catalog.write().unwrap() = fresh;
+                    let _ = wake.send(crate::Wake::Roster);
+                }
+            });
+        }
         let ws = LocalWsWatcher::start(
+            client.puuid.clone(),
             client.local_port(),
             client.local_basic_auth().to_owned(),
             wake.clone(),
@@ -158,6 +179,7 @@ impl LiveSession {
         );
         let history = MatchHistoryService::new(
             HistoryDependencies {
+                pool,
                 client: client.clone(),
                 names: names.clone(),
                 ranks,
@@ -166,13 +188,14 @@ impl LiveSession {
             },
             history_storage,
             cfg,
-            wake,
+            wake.clone(),
         );
 
-        let display_mode = DisplayModeWatcher::new(
+        let mut display_mode = DisplayModeWatcher::new(
             &paths.valorant_config,
             Some((&client.puuid, &client.region)),
         );
+        display_mode.subscribe(&paths.valorant_config, wake);
 
         Self {
             client,
@@ -186,12 +209,15 @@ impl LiveSession {
             catalog,
             catalog_at: Instant::now(),
             party: Default::default(),
+            party_pending: None,
+            names_pending: None,
+            names_dirty: false,
             presence_parties: HashMap::new(),
             pregame_id: None,
             core: None,
             roster: Roster::default(),
             next_fetch: Instant::now(),
-            warmup,
+            next_retry_check: Instant::now(),
         }
     }
 
@@ -221,46 +247,47 @@ impl LiveSession {
 
     /// Refreshes remote state when due (or immediately on a WebSocket push),
     /// then assembles the domain `Match` snapshot.
-    pub(crate) fn tick(&mut self) -> Result<(Match, Duration)> {
+    pub(crate) fn tick(&mut self, mut changed: bool) -> Result<Option<Match>> {
         if self.ws.take_dirty() || Instant::now() >= self.next_fetch {
-            let delay = self.fetch()?;
+            let (delay, fetched_change) = self.fetch()?;
             self.next_fetch = Instant::now() + delay;
+            changed |= fetched_change;
         }
-        Ok((self.build_match(), self.time_until_fetch()))
+        self.update_lookups();
+        if !changed && Instant::now() < self.next_retry_check {
+            return Ok(None);
+        }
+        // Unavailable stats must still get a chance to retry during a quiet match.
+        self.next_retry_check =
+            Instant::now() + self.cfg.career_retry.min(self.cfg.career_loading_timeout);
+        Ok(Some(self.build_match()))
     }
 
-    fn presence(&mut self) -> Result<Option<Presence>> {
-        let v: Value = match self.client.local("/chat/v4/presences") {
-            Ok(v) => v,
-            Err(RiotError::NotFound) => {
-                self.presence_parties.clear();
-                return Ok(None);
-            }
-            Err(RiotError::Http(_)) => return Err(RiotError::ClientClosed),
-            Err(e) => return Err(e),
-        };
-        let (own, parties) = parse_presences(&v, &self.client.puuid);
-        self.presence_parties = parties;
-        Ok(own)
+    fn presence(&self) -> Result<PresenceList> {
+        match self.client.local("/chat/v4/presences") {
+            Err(RiotError::NotFound) => Ok(PresenceList::default()),
+            Err(RiotError::Http(_)) => Err(RiotError::ClientClosed),
+            other => other,
+        }
     }
 
-    fn fetch(&mut self) -> Result<Duration> {
+    fn fetch(&mut self) -> Result<(Duration, bool)> {
         if self.catalog.read().unwrap().is_empty()
             && self.catalog_at.elapsed() > self.cfg.catalog_retry
         {
-            if let Some(fresh) = Catalog::fetch_remote(&self.client, &self.paths.catalog_cache) {
+            let finish = catalog_refresh(
+                &self.careers.background(),
+                &self.client,
+                self.paths.catalog_cache.clone(),
+            );
+            if let Some(fresh) = finish() {
                 self.client.set_version(fresh.version());
                 *self.catalog.write().unwrap() = fresh;
             }
             self.catalog_at = Instant::now();
         }
-        let presence = self.presence()?;
-        if presence
-            .as_ref()
-            .is_none_or(|p| p.party != self.party.id || p.state == "MENUS")
-        {
-            self.party = Default::default();
-        }
+        let entries = self.presence()?;
+        let presence = entries.local(&self.client.puuid);
         let state = match &presence {
             Some(p) => {
                 self.client.set_version(&p.version);
@@ -303,48 +330,94 @@ impl LiveSession {
                 (roster, self.cfg.live_poll)
             }
         };
-        self.roster = roster.unwrap_or_default();
-        if self.roster.phase != Phase::Waiting {
-            self.careers.prime(
-                self.roster.players.iter().map(|p| p.puuid.as_str()),
-                self.roster.mode,
-                &self.roster.match_id,
-            );
-            let visible_players: Vec<String> = self
+        let next = roster.unwrap_or_default();
+        if self.roster.mode != next.mode
+            || self
                 .roster
                 .players
                 .iter()
-                .filter(|p| !self.is_hidden(p))
-                .map(|p| p.puuid.clone())
+                .map(|p| &p.puuid)
+                .ne(next.players.iter().map(|p| &p.puuid))
+        {
+            let previous: Vec<_> = self
+                .roster
+                .players
+                .iter()
+                .map(|p| p.puuid.as_ref())
                 .collect();
+            let active: Vec<_> = next.players.iter().map(|p| p.puuid.as_ref()).collect();
+            self.ws.track(&active);
+            self.careers
+                .retain_roster(&previous, self.roster.mode, &active, next.mode);
+            self.names_pending = None;
+            self.party_pending = None;
+        }
+        let parties = entries.parties(&self.client.puuid, presence.as_ref(), |id| {
+            next.players.iter().any(|p| p.puuid.as_ref() == id)
+        });
+        let mut changed = next != self.roster || parties != self.presence_parties;
+        self.presence_parties = parties;
+        self.roster = next;
+        let party_id = presence
+            .as_ref()
+            .filter(|_| self.roster.phase != Phase::Waiting)
+            .map_or("", |p| p.party.as_str());
+        if self.party.id != party_id {
+            changed = true;
+            // Drop the old receiver so stale membership can never affect a new party.
+            self.party = PartyMembership {
+                id: party_id.to_owned(),
+                ..Default::default()
+            };
+            self.party_pending = None;
+        }
+        if !party_id.is_empty() && self.party_pending.is_none() && self.party.members.is_empty() {
+            let client = self.client.clone();
+            let path = format!("/parties/v1/parties/{party_id}");
+            self.party_pending = Some(self.careers.lookup(move || client.glz::<Party>(&path).ok()));
+        }
+        self.names_dirty = self.roster.phase != Phase::Waiting;
+        Ok((delay, changed))
+    }
 
-            let party_to_fetch = presence
-                .as_ref()
-                .map(|p| p.party.as_str())
-                .filter(|id| !id.is_empty() && self.party.id != *id);
-
-            let client = &self.client;
-            let names = &self.names;
-            let fetched_party = thread::scope(|s| {
-                let party_handle = party_to_fetch.map(|party_id| {
-                    s.spawn(move || {
-                        client
-                            .glz::<Party>(&format!("/parties/v1/parties/{party_id}"))
-                            .ok()
-                            .map(|party| PartyMembership {
-                                id: party_id.to_owned(),
-                                members: party.members.into_iter().map(|m| m.subject).collect(),
-                            })
-                    })
-                });
-                s.spawn(|| names.resolve_missing(client, &visible_players));
-                party_handle.and_then(|h| h.join().ok().flatten())
-            });
-            if let Some(updated_party) = fetched_party {
-                self.party = updated_party;
+    fn update_lookups(&mut self) {
+        if let Some(rx) = &self.party_pending {
+            match rx.try_recv() {
+                Ok(Some(party)) => {
+                    self.party.members = party.members.into_iter().map(|m| m.subject).collect();
+                    self.names_dirty = true;
+                    self.party_pending = None;
+                }
+                Ok(None) | Err(TryRecvError::Disconnected) => self.party_pending = None,
+                Err(TryRecvError::Empty) => {}
             }
         }
-        Ok(delay)
+        if self
+            .names_pending
+            .as_ref()
+            .is_some_and(|rx| matches!(rx.try_recv(), Err(TryRecvError::Empty)))
+        {
+            return;
+        }
+        self.names_pending = None;
+        if !std::mem::take(&mut self.names_dirty) {
+            return;
+        }
+        let missing = self.names.missing(
+            self.roster
+                .players
+                .iter()
+                .filter(|p| !self.is_hidden(p))
+                .map(|p| p.puuid.as_ref()),
+        );
+        if !missing.is_empty() {
+            let client = self.client.clone();
+            let names = self.names.clone();
+            self.names_pending = Some(
+                self.careers
+                    .lookup(move || names.resolve_missing(&client, &missing)),
+            );
+        }
     }
 
     fn fetch_pregame(&mut self, fallback_queue: &str) -> Result<Option<Roster>> {
@@ -371,7 +444,7 @@ impl LiveSession {
         self.core = None;
 
         let catalog = self.catalog.read().unwrap();
-        let players = game
+        let players: Vec<_> = game
             .ally_team
             .map(|t| t.players)
             .unwrap_or_default()
@@ -388,7 +461,7 @@ impl LiveSession {
                     .ok()
                     .and_then(RankTier::from_tier),
                 teammate: true,
-                puuid: p.subject,
+                puuid: p.subject.into(),
             })
             .collect();
         let queue = if game.queue_id.is_empty() {
@@ -402,7 +475,7 @@ impl LiveSession {
             mode: Mode::from_queue(queue),
             map: catalog.map(&game.map_id),
             score: None,
-            players,
+            players: players.into(),
         }))
     }
 
@@ -471,7 +544,7 @@ impl LiveSession {
                 locked: true,
                 identity: p.player_identity.unwrap_or_default(),
                 tier: None,
-                puuid: p.subject,
+                puuid: p.subject.into(),
             })
             .collect();
 
@@ -492,38 +565,6 @@ impl LiveSession {
         });
         Ok(Some(Roster { score, ..roster }))
     }
-}
-
-fn parse_presences(v: &Value, local_puuid: &str) -> (Option<Presence>, HashMap<String, String>) {
-    let mut own = None;
-    let mut parties = HashMap::new();
-    for entry in v
-        .get("presences")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if entry.get("product").and_then(Value::as_str) != Some("valorant") {
-            continue;
-        }
-        let Some(puuid) = entry.get("puuid").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(parsed) = entry
-            .get("private")
-            .and_then(Value::as_str)
-            .and_then(Presence::parse_base64)
-        else {
-            continue;
-        };
-        if !parsed.party.is_empty() {
-            parties.insert(puuid.to_owned(), parsed.party.clone());
-        }
-        if puuid == local_puuid {
-            own = Some(parsed);
-        }
-    }
-    (own, parties)
 }
 
 #[cfg(test)]

@@ -1,9 +1,10 @@
-//! 3-stage blocking priority work queue for career & MMR background workers.
+//! Blocking priority work queue shared by live lookups and career workers.
 //!
 //! Priority order:
-//! 1. Ranks & RR (`/mmr/v1/players`)
+//! 1. Visible names and party metadata, then ranks & RR (`/mmr/v1/players`)
 //! 2. Recent match ID lists (`/match-history/v1/history`)
 //! 3. Round-robin match details (`/match-details/v1/matches`), one pass per player.
+//! 4. Startup refresh and on-demand scoreboard ranks.
 
 use super::Request;
 use rucon_core::HISTORY_LIMIT;
@@ -18,13 +19,20 @@ pub(super) struct DetailJob {
     pub(super) pass: usize,
 }
 
+type Lookup = Box<dyn FnOnce() + Send>;
+
 pub(super) enum Job {
+    Background(Lookup),
+    Lookup(Lookup),
     Rank(String, String),
     History(Request),
     Detail(DetailJob),
 }
 
 struct PriorityQueue {
+    background: VecDeque<Lookup>,
+    background_busy: usize,
+    lookups: VecDeque<Lookup>,
     ranks: VecDeque<(String, String)>,
     history: VecDeque<Request>,
     details: [VecDeque<DetailJob>; HISTORY_LIMIT],
@@ -35,6 +43,9 @@ struct PriorityQueue {
 impl Default for PriorityQueue {
     fn default() -> Self {
         Self {
+            background: VecDeque::new(),
+            background_busy: 0,
+            lookups: VecDeque::new(),
             ranks: VecDeque::new(),
             history: VecDeque::new(),
             details: std::array::from_fn(|_| VecDeque::new()),
@@ -45,20 +56,42 @@ impl Default for PriorityQueue {
 }
 
 pub(super) struct SharedQueue {
+    background_limit: usize,
     state: Mutex<PriorityQueue>,
     ready: Condvar,
 }
 
-impl Default for SharedQueue {
-    fn default() -> Self {
+impl SharedQueue {
+    pub(super) fn new(workers: usize) -> Self {
         Self {
+            // Leave one worker available for live jobs, including ranks a history lookup may be waiting on.
+            background_limit: workers.saturating_sub(1).max(1),
             state: Mutex::new(PriorityQueue::default()),
             ready: Condvar::new(),
         }
     }
-}
 
-impl SharedQueue {
+    pub(super) fn push_background(&self, task: Lookup) {
+        let mut q = self.state.lock().unwrap();
+        if !q.closed {
+            q.background.push_back(task);
+            self.ready.notify_one();
+        }
+    }
+
+    pub(super) fn finish_background(&self) {
+        self.state.lock().unwrap().background_busy -= 1;
+        self.ready.notify_one();
+    }
+
+    pub(super) fn push_lookup(&self, task: Lookup) {
+        let mut q = self.state.lock().unwrap();
+        if !q.closed {
+            q.lookups.push_back(task);
+            self.ready.notify_one();
+        }
+    }
+
     pub(super) fn push_rank(&self, puuid: String, match_id: String) {
         self.state
             .lock()
@@ -85,6 +118,9 @@ impl SharedQueue {
             if q.closed {
                 return None;
             }
+            if let Some(task) = q.lookups.pop_front() {
+                return Some(Job::Lookup(task));
+            }
             if let Some((puuid, match_id)) = q.ranks.pop_front() {
                 return Some(Job::Rank(puuid, match_id));
             }
@@ -99,8 +135,39 @@ impl SharedQueue {
                 q.detail_busy = true;
                 return Some(Job::Detail(job));
             }
+            if q.background_busy < self.background_limit
+                && let Some(task) = q.background.pop_front()
+            {
+                q.background_busy += 1;
+                return Some(Job::Background(task));
+            }
             q = self.ready.wait(q).unwrap();
         }
+    }
+
+    pub(super) fn retain_roster(&self, active: &[&str], mode: rucon_core::Mode) -> Vec<String> {
+        let mut q = self.state.lock().unwrap();
+        let keep = |r: &Request| mode == r.key.mode && active.contains(&r.key.player.0.as_ref());
+        q.history.retain(&keep);
+        for pass in &mut q.details {
+            pass.retain(|job| keep(&job.request));
+        }
+        q.lookups.clear();
+        let mut released = Vec::new();
+        q.ranks.retain(|(player, _)| {
+            if active.contains(&player.as_str()) {
+                true
+            } else {
+                released.push(player.clone());
+                false
+            }
+        });
+        released
+    }
+
+    pub(super) fn detail_queue_empty(&self) -> bool {
+        let q = self.state.lock().unwrap();
+        q.history.is_empty() && q.details.iter().all(VecDeque::is_empty)
     }
 
     pub(super) fn finish_detail(&self) {
@@ -109,7 +176,11 @@ impl SharedQueue {
     }
 
     pub(super) fn close(&self) {
-        self.state.lock().unwrap().closed = true;
+        let mut q = self.state.lock().unwrap();
+        q.closed = true;
+        // Drop all queued senders to unblock consumers during shutdown.
+        q.background.clear();
+        q.lookups.clear();
         self.ready.notify_all();
     }
 }
@@ -120,7 +191,7 @@ mod tests {
     #[test]
     fn ranks_precede_history_and_newer_detail_passes() {
         use super::super::{CareerKey, PlayerId};
-        let queue = SharedQueue::default();
+        let queue = SharedQueue::new(4);
         let request = Request {
             key: CareerKey {
                 player: PlayerId("player".into()),
@@ -128,6 +199,7 @@ mod tests {
             },
             generation: 0,
         };
+        queue.push_background(Box::new(|| {}));
         for pass in [1, 0] {
             queue.push_detail(DetailJob {
                 request: request.clone(),
@@ -150,13 +222,49 @@ mod tests {
             queue.pop(),
             Some(Job::Detail(DetailJob { pass: 1, .. }))
         ));
+        queue.finish_detail();
+        assert!(matches!(queue.pop(), Some(Job::Background(_))));
+    }
+
+    #[test]
+    fn leaving_a_lobby_discards_its_queue_but_keeps_active_players() {
+        use super::super::{CareerKey, PlayerId};
+        let queue = SharedQueue::new(4);
+        let mode = rucon_core::Mode::Competitive;
+        for id in ["gone", "here"] {
+            queue.push_rank(id.into(), "game".into());
+            let request = Request {
+                key: CareerKey {
+                    player: PlayerId(id.into()),
+                    mode,
+                },
+                generation: 1,
+            };
+            queue.push_history(request.clone());
+            queue.push_detail(DetailJob {
+                request,
+                detail_id: id.into(),
+                pass: 0,
+            });
+        }
+        queue.push_lookup(Box::new(|| panic!("obsolete lookup")));
+        assert_eq!(queue.retain_roster(&["here"], mode), ["gone"]);
+        assert!(matches!(queue.pop(), Some(Job::Rank(id, _)) if id == "here"));
+        assert!(matches!(queue.pop(), Some(Job::History(r)) if r.key.player.0.as_ref() == "here"));
+        assert!(matches!(queue.pop(), Some(Job::Detail(d)) if d.detail_id == "here"));
     }
 
     #[test]
     fn close_cancels_pending_requests() {
-        let queue = SharedQueue::default();
+        let queue = SharedQueue::new(4);
         queue.push_rank("player".into(), "match".into());
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        queue.push_background(Box::new(move || drop(tx)));
         queue.close();
+        assert_eq!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
         assert!(queue.pop().is_none());
     }
 }

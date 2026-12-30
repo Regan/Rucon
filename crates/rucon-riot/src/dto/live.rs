@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-#[derive(Clone, Deserialize, Default)]
+#[derive(Clone, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "PascalCase", default)]
 pub(crate) struct PlayerIdentity {
     pub(crate) incognito: bool,

@@ -59,6 +59,16 @@ impl RankDirectory {
             .map(|entry| entry.summary)
     }
 
+    pub(crate) fn release_claims(&self, players: Vec<String>) {
+        if !players.is_empty() {
+            let mut guard = self.store.lock().unwrap();
+            for id in players {
+                guard.pending.remove(&id);
+            }
+            self.completed.notify_all();
+        }
+    }
+
     pub(crate) fn cancel_pending(&self) {
         self.store.lock().unwrap().pending.clear();
         self.completed.notify_all();
