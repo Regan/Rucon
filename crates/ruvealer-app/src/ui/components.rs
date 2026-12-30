@@ -1,8 +1,8 @@
 //! Reusable GPUI presentation primitives shared across all views.
 
 use crate::{
-    assets,
-    ui::theme::{colors, rank_color},
+    assets::{self, vectors::PartySegment},
+    ui::theme::{colors, party_color, rank_color},
 };
 use gpui::{prelude::*, *};
 use ruvealer_core::RankTier;
@@ -29,6 +29,87 @@ pub(crate) fn stat_cell() -> Div {
 
 pub(crate) fn format_hs(hs: Option<u8>) -> String {
     hs.map_or_else(|| "—".into(), |h| format!("{h}%"))
+}
+
+/// Computes per-row party bracket segments for a team table.
+///
+/// Uncontested parties render centered at `x = 6.0` (identical to live match brackets).
+/// When scoreboard ordering interleaves two parties, they automatically split onto
+/// parallel lanes so brackets never overlap.
+pub(crate) fn party_rails(parties: &[Option<u8>]) -> Vec<Vec<PartySegment>> {
+    struct Span {
+        id: u8,
+        first: usize,
+        last: usize,
+        lane: usize,
+    }
+
+    let mut spans: Vec<Span> = Vec::new();
+    for (row_idx, party) in parties.iter().enumerate() {
+        let Some(id) = *party else { continue };
+        if let Some(span) = spans.iter_mut().find(|s| s.id == id) {
+            span.last = row_idx;
+        } else {
+            spans.push(Span {
+                id,
+                first: row_idx,
+                last: row_idx,
+                lane: 0,
+            });
+        }
+    }
+
+    let mut lane_ends: Vec<usize> = Vec::new();
+    for span in &mut spans {
+        if let Some(idx) = lane_ends.iter().position(|&end| end < span.first) {
+            span.lane = idx;
+            lane_ends[idx] = span.last;
+        } else {
+            span.lane = lane_ends.len();
+            lane_ends.push(span.last);
+        }
+    }
+
+    let mut rows = vec![Vec::new(); parties.len()];
+    for (idx, span) in spans.iter().enumerate() {
+        let overlaps = spans
+            .iter()
+            .enumerate()
+            .any(|(j, other)| j != idx && span.first <= other.last && other.first <= span.last);
+        let (x, stroke) = if !overlaps {
+            (6.0, 2.5)
+        } else if span.lane == 0 {
+            (3.5, 2.0)
+        } else {
+            (9.0, 2.0)
+        };
+        let color = party_color(span.id);
+        for (row_idx, row_segments) in rows.iter_mut().enumerate().take(span.last + 1).skip(span.first) {
+            row_segments.push(PartySegment {
+                color,
+                x,
+                stroke,
+                top: row_idx > span.first,
+                bottom: row_idx < span.last,
+                member: parties[row_idx] == Some(span.id),
+            });
+        }
+    }
+
+    // Paint pass-through connectors underneath the row's own party bracket.
+    for row_segments in &mut rows {
+        row_segments.sort_by_key(|seg| seg.member);
+    }
+    rows
+}
+
+/// Renders the 16px party bracket cell for a single team table row.
+pub(crate) fn party_cell(segments: Vec<PartySegment>, height: f32) -> AnyElement {
+    if segments.is_empty() {
+        div().w(px(16.)).flex_shrink_0().into_any_element()
+    } else {
+        assets::vectors::party_rail(segments, height).into_any_element()
+    }
 }
 
 /// Standardized table row container with zebra striping and team/local left accent border.
@@ -62,7 +143,11 @@ pub(crate) fn table_row(
         }))
 }
 
-pub(crate) fn button(id: &'static str, title: &'static str, active: bool) -> Stateful<Div> {
+pub(crate) fn button(
+    id: impl Into<ElementId>,
+    title: &'static str,
+    active: bool,
+) -> Stateful<Div> {
     row()
         .id(id)
         .justify_center()
@@ -192,4 +277,36 @@ pub(crate) fn player_link(
                     .group_hover(group, |s| s.opacity(0.85)),
             ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::party_rails;
+
+    #[test]
+    fn party_rails_handle_adjacent_split_and_interleaved_stacks() {
+        // Adjacent 5-stack uses the single centered lane.
+        let five = party_rails(&[Some(0), Some(0), Some(0), Some(0), Some(0)]);
+        assert!(five.iter().all(|r| r.len() == 1 && r[0].x == 6.0 && r[0].member));
+        assert!(!five[0][0].top && five[0][0].bottom);
+        assert!(five[2][0].top && five[2][0].bottom);
+        assert!(five[4][0].top && !five[4][0].bottom);
+
+        // Non-adjacent duo passes cleanly through solo rows without a tick.
+        let split = party_rails(&[Some(0), None, Some(0), None]);
+        assert_eq!(split[0].len(), 1);
+        assert!(split[0][0].member && !split[0][0].top && split[0][0].bottom);
+        assert_eq!(split[1].len(), 1);
+        assert!(!split[1][0].member && split[1][0].top && split[1][0].bottom);
+        assert_eq!(split[2].len(), 1);
+        assert!(split[2][0].member && split[2][0].top && !split[2][0].bottom);
+        assert!(split[3].is_empty());
+
+        // Interleaved parties split onto distinct lanes with the row's own member drawn on top.
+        let interleaved = party_rails(&[Some(0), Some(1), Some(0), Some(1)]);
+        assert_eq!(interleaved[1].len(), 2);
+        assert_ne!(interleaved[1][0].x, interleaved[1][1].x);
+        assert!(!interleaved[1][0].member);
+        assert!(interleaved[1][1].member);
+    }
 }

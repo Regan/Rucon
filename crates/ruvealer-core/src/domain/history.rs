@@ -1,4 +1,4 @@
-use super::{Mode, RankTier, RiotId};
+use super::{Mode, RankTier, RiotId, riot_id::percent_encode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Outcome {
@@ -57,6 +57,13 @@ impl HistoryEntry {
     pub fn team(&self, teammate: bool) -> impl Iterator<Item = &ScoreboardPlayer> {
         self.players.iter().filter(move |p| p.teammate == teammate)
     }
+
+    /// Tracker.gg match report URL for this match, if it has a non-empty ID.
+    pub fn tracker_url(&self) -> Option<String> {
+        let id = self.match_id.trim();
+        (!id.is_empty())
+            .then(|| format!("https://tracker.gg/valorant/match/{}", percent_encode(id)))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -82,5 +89,32 @@ impl HistoryState {
 
     pub const fn is_loading(&self) -> bool {
         matches!(self, Self::Loading(_))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_tracker_match_urls_for_valid_match_ids() {
+        let entry = HistoryEntry {
+            match_id: "ddbad91f-b924-4059-8260-1fd841445d9d".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            entry.tracker_url().as_deref(),
+            Some("https://tracker.gg/valorant/match/ddbad91f-b924-4059-8260-1fd841445d9d")
+        );
+
+        assert_eq!(HistoryEntry::default().tracker_url(), None);
+        assert_eq!(
+            HistoryEntry {
+                match_id: "   ".into(),
+                ..Default::default()
+            }
+            .tracker_url(),
+            None
+        );
     }
 }

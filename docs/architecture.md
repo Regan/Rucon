@@ -52,7 +52,7 @@ flowchart TD
 | Module | Responsibility |
 |---|---|
 | `build.rs` | Multi-threaded (`std::thread::scope`) PNG resizer compiling agent portraits (`96×96`), rank emblems (`64×64`), and Windows icon into the binary. |
-| `assets/` | Cached `OnceLock<Arc<Image>>` decoders and GPUI canvas vectors (`brand_mark`, `radar`, `party_bracket`). |
+| `assets/` | Cached `OnceLock<Arc<Image>>` decoders and GPUI canvas vectors (`brand_mark`, `radar`, `party_rail`). |
 | `ui/theme.rs` | Semantic color tokens, rank & party palettes, and window/table layout metrics. |
 | `ui/components.rs` | Reusable GPUI widgets (`button`, `rank_badge`, `player_link`, `stat_cell`). |
 | `ui/window.rs` | `TrackerWindow` root view, phase/tab auto-height sizing, event-driven GPUI async listener (`MatchEvents`), and direct `MatchCommands` dispatch. |

@@ -134,31 +134,47 @@ pub(crate) fn radar() -> impl IntoElement {
     .h(px(180.))
 }
 
-/// Vertical bracket connecting adjacent players queued in the same party.
-pub(crate) fn party_bracket(color: u32, top: bool, bottom: bool, height: f32) -> impl IntoElement {
+/// Single vertical bracket segment rendered inside a 16px party rail cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PartySegment {
+    pub(crate) color: u32,
+    pub(crate) x: f32,
+    pub(crate) stroke: f32,
+    pub(crate) top: bool,
+    pub(crate) bottom: bool,
+    pub(crate) member: bool,
+}
+
+/// Vertical bracket column connecting players queued in the same party,
+/// supporting both adjacent stacks and non-adjacent/interleaved scoreboard rows.
+pub(crate) fn party_rail(segments: Vec<PartySegment>, height: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {
             let mid = height * 0.5;
-            let x = 6.0;
-            let y0 = if top { 0.0 } else { mid };
-            let y1 = if bottom { height } else { mid };
-            if y1 > y0 {
-                draw(w, b, &[(x, y0), (x, y1)], 2.5, color);
+            for seg in &segments {
+                let y0 = if seg.top { 0.0 } else { mid };
+                let y1 = if seg.bottom { height } else { mid };
+                if y1 > y0 {
+                    draw(w, b, &[(seg.x, y0), (seg.x, y1)], seg.stroke, seg.color);
+                }
+                if seg.member {
+                    let half = seg.stroke * 0.5;
+                    draw(w, b, &[(seg.x, mid), (13.0, mid)], seg.stroke, seg.color);
+                    draw(
+                        w,
+                        b,
+                        &[
+                            (seg.x - half, mid - half),
+                            (seg.x + half, mid - half),
+                            (seg.x + half, mid + half),
+                            (seg.x - half, mid + half),
+                        ],
+                        0.,
+                        seg.color,
+                    );
+                }
             }
-            draw(w, b, &[(x, mid), (13.0, mid)], 2.5, color);
-            draw(
-                w,
-                b,
-                &[
-                    (x - 1.25, mid - 1.25),
-                    (x + 1.25, mid - 1.25),
-                    (x + 1.25, mid + 1.25),
-                    (x - 1.25, mid + 1.25),
-                ],
-                0.,
-                color,
-            );
         },
     )
     .w(px(16.))

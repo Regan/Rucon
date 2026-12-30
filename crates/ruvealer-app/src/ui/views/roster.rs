@@ -1,13 +1,14 @@
 //! Live match and Agent Select roster view, supporting both team and FFA (Deathmatch) modes.
 
 use crate::{
-    assets::{self, vectors},
+    assets::{self, vectors::PartySegment},
     ui::{
         TrackerWindow,
         components::{
-            bold, button, format_hs, label, player_link, rank_badge, row, stat_cell, table_row,
+            bold, button, format_hs, label, party_cell, party_rails, player_link, rank_badge, row,
+            stat_cell, table_row,
         },
-        theme::{colors, layout, party_color},
+        theme::{colors, layout},
     },
 };
 use gpui::{prelude::*, *};
@@ -38,12 +39,6 @@ impl RosterContext {
             layout::LIVE_ROW_HEIGHT
         }
     }
-}
-
-#[derive(Clone, Copy)]
-struct PartyLinks {
-    top: bool,
-    bottom: bool,
 }
 
 pub(in crate::ui) fn render(tracker: &Tracker, cx: &Context<TrackerWindow>) -> Div {
@@ -198,18 +193,13 @@ fn render_section(
         );
     }
 
-    for (i, player) in players.iter().enumerate() {
-        let links = PartyLinks {
-            top: !ctx.ffa
-                && player.party.is_some()
-                && i > 0
-                && players[i - 1].party == player.party,
-            bottom: !ctx.ffa
-                && player.party.is_some()
-                && i + 1 < players.len()
-                && players[i + 1].party == player.party,
-        };
-        block = block.child(player_row(player, i, id_offset + i, ctx, links));
+    let party_ids: Vec<Option<u8>> = if ctx.ffa {
+        vec![None; players.len()]
+    } else {
+        players.iter().map(|p| p.party).collect()
+    };
+    for ((i, player), segments) in players.iter().enumerate().zip(party_rails(&party_ids)) {
+        block = block.child(player_row(player, i, id_offset + i, ctx, segments));
     }
     block
 }
@@ -244,18 +234,13 @@ fn player_row(
     row_index: usize,
     click_id: usize,
     ctx: RosterContext,
-    links: PartyLinks,
+    party_segments: Vec<PartySegment>,
 ) -> Div {
     let height = ctx.row_height();
     let mut line = table_row(height, row_index, p.local, p.teammate, ctx.ffa);
 
     if !ctx.ffa {
-        let bracket: AnyElement = match p.party {
-            Some(id) => vectors::party_bracket(party_color(id), links.top, links.bottom, height)
-                .into_any_element(),
-            None => div().w(px(16.)).flex_shrink_0().into_any_element(),
-        };
-        line = line.child(bracket);
+        line = line.child(party_cell(party_segments, height));
     }
 
     let (name, tag) = display_name(p, ctx.revealed);

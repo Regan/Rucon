@@ -1,13 +1,14 @@
 //! Match History list and full Post-Game Scoreboard detail view.
 
 use crate::{
-    assets,
+    assets::{self, vectors::PartySegment},
     ui::{
         TrackerWindow,
         components::{
-            bold, button, format_hs, label, player_link, rank_badge, row, stat_cell, table_row,
+            bold, button, format_hs, label, party_cell, party_rails, player_link, rank_badge, row,
+            stat_cell, table_row,
         },
-        theme::{colors, layout, party_color},
+        theme::{colors, layout},
     },
 };
 use gpui::{prelude::*, *};
@@ -128,7 +129,7 @@ fn history_card(entry: &HistoryEntry, i: usize, cx: &Context<TrackerWindow>) -> 
     let when = format_time_ago(entry.started_ms);
     let match_id = entry.match_id.clone();
 
-    row()
+    let mut card = row()
         .id(("history-match", i))
         .h(px(64.))
         .pl(px(12.))
@@ -153,7 +154,7 @@ fn history_card(entry: &HistoryEntry, i: usize, cx: &Context<TrackerWindow>) -> 
         )
         .child(
             div()
-                .w(px(176.))
+                .w(px(156.))
                 .flex()
                 .flex_col()
                 .gap(px(2.))
@@ -173,7 +174,7 @@ fn history_card(entry: &HistoryEntry, i: usize, cx: &Context<TrackerWindow>) -> 
         .child(score_el)
         .child(
             div()
-                .w(px(130.))
+                .w(px(124.))
                 .pl(px(10.))
                 .child(rank_badge(entry.local_rank, None)),
         )
@@ -183,8 +184,23 @@ fn history_card(entry: &HistoryEntry, i: usize, cx: &Context<TrackerWindow>) -> 
             if entry.mode.is_ffa() { "SCORE" } else { "ACS" },
             entry.local_acs.to_string(),
         ))
-        .child(metric_stack("HS %", hs))
-        .child(label("›", 18., colors::TEXT_MUTED).ml(px(8.)))
+        .child(metric_stack("HS %", hs));
+
+    if let Some(url) = entry.tracker_url() {
+        card = card.child(
+            button(("history-open-match", i), "Open match ↗", false)
+                .h(px(26.))
+                .px(px(10.))
+                .ml(px(8.))
+                .flex_shrink_0()
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    cx.open_url(&url);
+                }),
+        );
+    }
+
+    card.child(label("›", 18., colors::TEXT_MUTED).ml(px(8.)))
 }
 
 fn render_detail(entry: &HistoryEntry, cx: &Context<TrackerWindow>) -> Div {
@@ -217,10 +233,18 @@ fn render_detail(entry: &HistoryEntry, cx: &Context<TrackerWindow>) -> Div {
         heading = heading.child(label(when, 13., colors::TEXT_MUTED).ml(px(6.)));
     }
 
-    let mut body = div()
-        .px(px(24.))
-        .pb(px(20.))
-        .child(row().h(px(layout::HEADING_HEIGHT)).child(heading));
+    let mut header_bar = row()
+        .h(px(layout::HEADING_HEIGHT))
+        .justify_between()
+        .child(heading);
+    if let Some(url) = entry.tracker_url() {
+        header_bar = header_bar.child(
+            button("history-detail-open-match", "Open match ↗", false)
+                .on_click(move |_, _, cx| cx.open_url(&url)),
+        );
+    }
+
+    let mut body = div().px(px(24.)).pb(px(20.)).child(header_bar);
 
     if entry.mode.is_ffa() {
         let players: Vec<_> = entry.players.iter().collect();
@@ -278,7 +302,7 @@ fn metric_stack(title: &'static str, value: String) -> Div {
 fn scoreboard_columns(ffa: bool) -> Div {
     let mut bar = row()
         .h(px(layout::TABLE_HEADER_HEIGHT))
-        .pl(px(if ffa { 67. } else { 79. }))
+        .pl(px(if ffa { 67. } else { 81. }))
         .pr(px(8.))
         .bg(rgb(colors::BG_SURFACE));
     for (title, w) in [
@@ -310,13 +334,24 @@ fn scoreboard_section(
         .flex_shrink_0()
         .child(row().h(px(34.)).child(bold(heading, 12., accent)))
         .child(scoreboard_columns(ffa));
-    for (i, p) in players.iter().enumerate() {
-        block = block.child(scoreboard_row(p, i, id_offset + i, ffa));
+    let party_ids: Vec<Option<u8>> = if ffa {
+        vec![None; players.len()]
+    } else {
+        players.iter().map(|p| p.party).collect()
+    };
+    for ((i, p), segments) in players.iter().enumerate().zip(party_rails(&party_ids)) {
+        block = block.child(scoreboard_row(p, i, id_offset + i, ffa, segments));
     }
     block
 }
 
-fn scoreboard_row(p: &ScoreboardPlayer, i: usize, click_id: usize, ffa: bool) -> Div {
+fn scoreboard_row(
+    p: &ScoreboardPlayer,
+    i: usize,
+    click_id: usize,
+    ffa: bool,
+    party_segments: Vec<PartySegment>,
+) -> Div {
     let (name_text, tag_text) = match &p.riot_id {
         Some(id) => (id.name().to_owned(), format!("#{}", id.tag())),
         None if p.local => ("You".into(), String::new()),
@@ -333,22 +368,7 @@ fn scoreboard_row(p: &ScoreboardPlayer, i: usize, click_id: usize, ffa: bool) ->
     let mut line = table_row(layout::LIVE_ROW_HEIGHT, i, p.local, p.teammate, ffa);
 
     if !ffa {
-        let party_pip: AnyElement = match p.party {
-            Some(id) => row()
-                .w(px(14.))
-                .flex_shrink_0()
-                .justify_center()
-                .child(
-                    div()
-                        .w(px(4.))
-                        .h(px(24.))
-                        .rounded(px(2.))
-                        .bg(rgb(party_color(id))),
-                )
-                .into_any_element(),
-            None => div().w(px(14.)).flex_shrink_0().into_any_element(),
-        };
-        line = line.child(party_pip);
+        line = line.child(party_cell(party_segments, layout::LIVE_ROW_HEIGHT));
     }
 
     line = line
