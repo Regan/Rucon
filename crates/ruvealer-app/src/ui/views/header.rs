@@ -87,6 +87,8 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
             .child(auto_btn)
             .into_any_element()
     } else {
+        let mode_label = tracker.display_mode().label();
+        let tip_title = format!("Overlay Disabled — {mode_label} Mode");
         row()
             .id("overlay-disabled")
             .justify_center()
@@ -96,10 +98,10 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
             .border_1()
             .border_color(rgb(colors::WARN_BORDER))
             .bg(rgb(colors::WARN_BG))
-            .tooltip(|_, cx| {
+            .tooltip(move |_, cx| {
                 tooltip_view(
-                    "Overlay Disabled — Exclusive Fullscreen",
-                    "Windows hides external overlays over Exclusive Fullscreen. Switch VALORANT to Windowed Fullscreen (Settings → Video → General).",
+                    tip_title.clone(),
+                    "The overlay and global hotkey only work in Windowed Fullscreen (not FullScreen or Windowed). Switch Display Mode in VALORANT Settings → Video → General — Ruvealer auto-detects changes.",
                     cx,
                 )
             })

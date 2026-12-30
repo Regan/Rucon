@@ -65,6 +65,11 @@ impl LocalWsWatcher {
         self.connected.load(Ordering::Acquire)
     }
 
+    /// True when a push event is pending without clearing the flag.
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Acquire)
+    }
+
     /// Atomically checks and clears whether a push event arrived since the last tick.
     pub(crate) fn take_dirty(&self) -> bool {
         self.dirty.swap(false, Ordering::AcqRel)

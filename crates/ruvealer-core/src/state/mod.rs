@@ -80,7 +80,7 @@ impl Tracker {
     #[must_use]
     pub const fn display_mode(&self) -> DisplayMode {
         if self.preview.is_some() {
-            DisplayMode::Unknown
+            DisplayMode::WindowedFullscreen
         } else {
             self.current.display_mode
         }

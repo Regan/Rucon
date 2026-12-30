@@ -26,7 +26,12 @@ impl AppStore {
         commands: impl MatchCommands,
         cx: &mut Context<Self>,
     ) -> Self {
-        let hotkey = GlobalHotkey::register_default();
+        let mut hotkey = GlobalHotkey::new();
+        if tracker.previewing()
+            && let Some(hk) = hotkey.as_mut()
+        {
+            hk.set_enabled(true);
+        }
 
         let events_task = cx.spawn(async move |this, cx| {
             loop {
@@ -42,9 +47,11 @@ impl AppStore {
                     break;
                 };
                 let alive = this.update(cx, |store, cx| {
+                    let prev_supported = store.overlay.supported();
                     let changed = store.tracker.receive(update);
                     let mode_effect = store.overlay.on_display_mode(store.tracker.display_mode());
                     store.apply_overlay_effect(mode_effect, cx);
+                    let hotkey_changed = store.sync_hotkey();
                     let game_effect = if store.tracker.previewing() {
                         OverlayEffect::None
                     } else {
@@ -54,6 +61,8 @@ impl AppStore {
                     };
                     store.apply_overlay_effect(game_effect, cx);
                     if changed
+                        || prev_supported != store.overlay.supported()
+                        || hotkey_changed
                         || mode_effect != OverlayEffect::None
                         || game_effect != OverlayEffect::None
                     {
@@ -66,18 +75,24 @@ impl AppStore {
             }
         });
 
-        let hotkey_task = hotkey.as_ref().map(|hk| {
-            let id = hk.id();
+        let hotkey_task = hotkey.as_ref().map(|_| {
             cx.spawn(async move |this, cx| {
                 loop {
-                    let pressed = cx
+                    let pressed_id = cx
                         .background_executor()
-                        .spawn(async move { hotkey::wait_for_press(id) })
+                        .spawn(async move { hotkey::wait_for_press() })
                         .await;
-                    if !pressed {
+                    let Some(pressed_id) = pressed_id else {
                         break;
-                    }
-                    let alive = this.update(cx, AppStore::toggle_overlay);
+                    };
+                    let alive = this.update(cx, |store, cx| {
+                        if store.overlay.supported()
+                            && store.hotkey.as_ref().and_then(GlobalHotkey::active_id)
+                                == Some(pressed_id)
+                        {
+                            store.toggle_overlay(cx);
+                        }
+                    });
                     if alive.is_err() {
                         break;
                     }
@@ -106,7 +121,14 @@ impl AppStore {
     }
 
     pub(crate) fn hotkey_label(&self) -> Option<&'static str> {
-        self.hotkey.as_ref().map(GlobalHotkey::label)
+        self.hotkey.as_ref().and_then(GlobalHotkey::label)
+    }
+
+    fn sync_hotkey(&mut self) -> bool {
+        let enabled = self.overlay.supported();
+        self.hotkey
+            .as_mut()
+            .is_some_and(|hk| hk.set_enabled(enabled))
     }
 
     pub(crate) fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -144,8 +166,11 @@ impl AppStore {
         cx.notify();
     }
 
-    /// Closes any open overlay window so quitting the main window exits cleanly.
+    /// Closes any open overlay window and unregisters the global hotkey on exit.
     pub(crate) fn shutdown_overlay(&mut self, cx: &mut Context<Self>) {
+        if let Some(hk) = self.hotkey.as_mut() {
+            hk.set_enabled(false);
+        }
         let _ = self.overlay.dismiss();
         self.close_overlay_window(cx);
     }

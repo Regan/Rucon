@@ -107,19 +107,19 @@ Riot's regional `pd` API enforces a strict rate limit on `/match-details/v1/matc
 Ruvealer is designed to be **100% read-only and Vanguard-safe**:
 
 - **Zero process interaction**: Never opens `VALORANT-Win64-Shipping.exe`, never reads or patches memory, never injects DirectX DLLs, and never installs `SetWindowsHookEx` keyboard hooks.
-- **Native GPUI always-on-top window**: `OverlayWindow` opens as `WindowKind::PopUp` (`WS_EX_TOPMOST | WS_EX_TOOLWINDOW`) with `focus: false` (`SW_SHOWNOACTIVATE`) and `WindowBackgroundAppearance::Transparent`. Because it relies on standard Windows DWM compositing rather than DirectX hooking, VALORANT must run in **Windowed Fullscreen** (or **Windowed**).
-- **Standard OS Hotkey**: `GlobalHotkey` (`crates/ruvealer-app/src/hotkey.rs`) registers `Alt+R` via Win32 `RegisterHotKey` (`WM_HOTKEY` on GPUI's main message loop), automatically falling back to `Alt+T` → `Alt+Shift+R` → `F9` if another overlay already owns `Alt+R`.
-- **Automatic Exclusive Fullscreen Detection**: `DisplayModeWatcher` (`crates/ruvealer-riot/src/storage/display_mode.rs`) inspects `mtime` on VALORANT's `GameUserSettings.ini` (comparing machine-wide `WindowsClient\GameUserSettings.ini` and active account `<puuid>-<region>\WindowsClient\GameUserSettings.ini`). When `FullscreenMode=0` (Exclusive Fullscreen) is detected, `OverlayState` immediately closes and disables the overlay and `TrackerWindow` shows an inline advice banner guiding the user to switch to **Windowed Fullscreen**.
+- **Native GPUI always-on-top window**: `OverlayWindow` opens as `WindowKind::PopUp` (`WS_EX_TOPMOST | WS_EX_TOOLWINDOW`) with `focus: false` (`SW_SHOWNOACTIVATE`) and `WindowBackgroundAppearance::Transparent`. Because it relies on standard Windows DWM compositing rather than DirectX hooking, VALORANT must run in **Windowed Fullscreen**.
+- **Dynamic OS Hotkey**: `GlobalHotkey` (`crates/ruvealer-app/src/hotkey.rs`) registers `Alt+R` via Win32 `RegisterHotKey` (`WM_HOTKEY` on GPUI's main message loop), falling back to `Alt+T` → `Alt+Shift+R` → `F9` if another overlay already owns `Alt+R`. Whenever VALORANT is in **FullScreen** or **Windowed**, `GlobalHotkey` calls `UnregisterHotKey` so the shortcut is completely disabled at the OS level and re-registers automatically upon switching back to **Windowed Fullscreen**.
+- **Live Display Mode Auto-Detection**: `DisplayModeWatcher` (`crates/ruvealer-riot/src/storage/display_mode.rs`) performs lightweight 400ms `stat` checks on VALORANT's `GameUserSettings.ini` (comparing machine-wide `WindowsClient\GameUserSettings.ini`, active account `<puuid>-*\WindowsClient\GameUserSettings.ini`, and `RiotLocalMachine.ini`'s `LastKnownUser`, properly handling Unreal Engine's omitted default `FullscreenMode=0`). Whenever **FullScreen** (`0`) or **Windowed** (`2`) is detected, `OverlayState` immediately closes and disables the overlay, `AppStore` unregisters the OS hotkey, and `TrackerWindow` shows an inline advice banner guiding the user to switch to **Windowed Fullscreen**.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Hidden
-    Hidden --> Visible : Auto-show (Select or Loading 0-0)\n[if supported & auto_enabled]
-    Hidden --> Visible : Global Hotkey (Alt+R) / Header Button\n[if supported]
+    Hidden --> Visible : Auto-show (Select or Loading 0-0)\n[if Windowed Fullscreen & auto_enabled]
+    Hidden --> Visible : Global Hotkey (Alt+R) / Header Button\n[if Windowed Fullscreen]
     Visible --> Hidden : Global Hotkey (Alt+R) / Close (✕)
-    Visible --> Disabled : Exclusive Fullscreen detected
-    Hidden --> Disabled : Exclusive Fullscreen detected
-    Disabled --> Hidden : Windowed Fullscreen / Windowed detected
+    Visible --> Disabled : FullScreen or Windowed detected
+    Hidden --> Disabled : FullScreen or Windowed detected
+    Disabled --> Hidden : Windowed Fullscreen detected
 ```
 
 ---
@@ -150,7 +150,7 @@ All local caches live under `%LOCALAPPDATA%\Ruvealer\` and are written via `stor
 | `domain/history.rs` | `Outcome`, `ScoreboardPlayer`, `HistoryEntry` (`tracker_url`), and `HistoryState`. |
 | `ports/mod.rs` | CQRS `MatchEvents` (blocking snapshot stream) & `MatchCommands` (non-blocking requests), `Connection`, `DisplayMode`, and `Update`. |
 | `state/mod.rs` | `Tracker` MVU reducer (`Action::SetTab`, `OpenMatch`, `CloseMatch`, `ToggleReveal`) with snapshot diffing. |
-| `state/overlay.rs` | Pure `OverlayState` auto-show, Exclusive Fullscreen gating, and manual toggle state machine (`OverlayEffect`). |
+| `state/overlay.rs` | Pure `OverlayState` auto-show, Windowed Fullscreen gating, and manual toggle state machine (`OverlayEffect`). |
 | `state/preview.rs` | Offline fictional preview fixtures for `--preview` and `--select`. |
 
 ### `crates/ruvealer-riot`
@@ -182,7 +182,7 @@ All local caches live under `%LOCALAPPDATA%\Ruvealer\` and are written via `stor
 | `ui/theme.rs` | Semantic color tokens, non-clashing rank & party palettes, and auto-fit window/overlay layout formulas. |
 | `ui/components/` | Modular widgets: core primitives & `table_header_bar` / `player_link` (`mod.rs`), styled tooltips & stat acronym glossary (`tooltip.rs`), and multi-lane party brackets (`party_rail.rs`). |
 | `ui/store.rs` | Shared GPUI `AppStore` entity bridging `MatchEvents`, `MatchCommands`, and global hotkey events. |
-| `ui/window.rs` | `TrackerWindow` main view observing `AppStore`, Exclusive Fullscreen advice banner, and auto-height sizing. |
+| `ui/window.rs` | `TrackerWindow` main view observing `AppStore`, display-mode advice banner, and auto-height sizing. |
 | `ui/overlay.rs` | `OverlayWindow` borderless always-on-top (`WindowKind::PopUp`, `focus: false`) centered roster overlay. |
 | `ui/views/` | Focused views: `header`, `waiting`, `roster` (shared by main window & overlay), and `history/` (`mod`, `list`, `scoreboard`). |
 

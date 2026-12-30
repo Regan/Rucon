@@ -30,19 +30,31 @@ pub struct Update {
 pub enum DisplayMode {
     #[default]
     Unknown,
-    /// Dedicated Direct3D fullscreen; Windows hides external topmost windows.
-    ExclusiveFullscreen,
-    /// Borderless windowed fullscreen; supports external always-on-top overlays.
+    /// VALORANT "FullScreen" mode (`FullscreenMode=0`); overlay & hotkey disabled.
+    Fullscreen,
+    /// VALORANT "Windowed Fullscreen" mode (`FullscreenMode=1`); only mode supporting overlay.
     WindowedFullscreen,
-    /// Standard window; supports external always-on-top overlays.
+    /// VALORANT "Windowed" mode (`FullscreenMode=2`); overlay & hotkey disabled.
     Windowed,
 }
 
 impl DisplayMode {
-    /// Returns `true` unless Exclusive Fullscreen is explicitly detected.
+    /// Returns `true` only when VALORANT is in Windowed Fullscreen
+    /// (or `Unknown` when no local config file exists).
     #[must_use]
     pub const fn supports_overlay(self) -> bool {
-        !matches!(self, Self::ExclusiveFullscreen)
+        matches!(self, Self::WindowedFullscreen | Self::Unknown)
+    }
+
+    /// Display mode name matching VALORANT's `Settings → Video → General → Display Mode`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fullscreen => "FullScreen",
+            Self::WindowedFullscreen => "Windowed Fullscreen",
+            Self::Windowed => "Windowed",
+            Self::Unknown => "Unknown",
+        }
     }
 }
 

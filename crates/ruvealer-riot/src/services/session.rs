@@ -207,6 +207,14 @@ impl LiveSession {
         self.display_mode.poll()
     }
 
+    pub(crate) fn fetch_due(&self) -> bool {
+        self.ws.is_dirty() || Instant::now() >= self.next_fetch
+    }
+
+    pub(crate) fn time_until_fetch(&self) -> Duration {
+        self.next_fetch.saturating_duration_since(Instant::now())
+    }
+
     /// Refreshes remote state when due (or immediately on a WebSocket push),
     /// then assembles the domain `Match` snapshot.
     pub(crate) fn tick(&mut self) -> Result<(Match, Duration)> {
@@ -214,10 +222,7 @@ impl LiveSession {
             let delay = self.fetch()?;
             self.next_fetch = Instant::now() + delay;
         }
-        Ok((
-            self.build_match(),
-            self.next_fetch.saturating_duration_since(Instant::now()),
-        ))
+        Ok((self.build_match(), self.time_until_fetch()))
     }
 
     fn presence(&mut self) -> Result<Option<Presence>> {

@@ -7,7 +7,7 @@ use crate::ui::{
     views,
 };
 use gpui::{prelude::*, *};
-use ruvealer_core::{Action, Phase, Tab, Tracker};
+use ruvealer_core::{Action, DisplayMode, Phase, Tab, Tracker};
 
 pub(crate) struct TrackerWindow {
     store: Entity<AppStore>,
@@ -86,7 +86,7 @@ impl Render for TrackerWindow {
             .child(views::header::render(store, cx));
 
         if !tracker.display_mode().supports_overlay() {
-            root = root.child(fullscreen_advice_banner());
+            root = root.child(display_mode_advice_banner(tracker.display_mode()));
         }
 
         root.child(
@@ -100,7 +100,11 @@ impl Render for TrackerWindow {
     }
 }
 
-fn fullscreen_advice_banner() -> Div {
+fn display_mode_advice_banner(mode: DisplayMode) -> Div {
+    let message = format!(
+        "VALORANT is in {} mode. Switch to Windowed Fullscreen (Settings → Video → General → Display Mode) to enable the overlay and hotkey.",
+        mode.label()
+    );
     row()
         .h(px(layout::BANNER_HEIGHT))
         .flex_shrink_0()
@@ -109,11 +113,12 @@ fn fullscreen_advice_banner() -> Div {
         .bg(rgb(colors::WARN_BG))
         .border_b_1()
         .border_color(rgb(colors::WARN_BORDER))
-        .child(div().size(px(7.)).rounded_full().bg(rgb(colors::ACCENT_GOLD)))
+        .child(
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .bg(rgb(colors::ACCENT_GOLD)),
+        )
         .child(bold("Overlay disabled:", 12., colors::ACCENT_GOLD))
-        .child(label(
-            "VALORANT is in Exclusive Fullscreen. Switch to Windowed Fullscreen (Video → General → Display Mode) to enable.",
-            12.,
-            colors::TEXT_PRIMARY,
-        ))
+        .child(label(message, 12., colors::TEXT_PRIMARY))
 }

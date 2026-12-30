@@ -54,7 +54,7 @@ Zero Electron bloat · Zero Overwolf required · Instant local WebSocket push ·
 ### Always-On-Top In-Game Overlay
 - **Auto-Shows on Agent Select & Loading Screen** — Pops up a borderless, translucent, centered roster overlay without stealing focus from VALORANT (`WS_EX_TOPMOST` + `SW_SHOWNOACTIVATE`).
 - **Global Hotkey (`Alt+R`)** — Toggle the overlay anytime mid-match via standard Win32 `RegisterHotKey` (automatically falls back to `Alt+T` → `Alt+Shift+R` → `F9` if another GPU overlay holds `Alt+R`).
-- **Exclusive Fullscreen Detection** — Automatically reads VALORANT's `GameUserSettings.ini`; if Exclusive Fullscreen is active, cleanly disables the overlay and guides you to switch to **Windowed Fullscreen**.
+- **Live Display Mode Auto-Detection** — Monitors VALORANT's `GameUserSettings.ini` every 400ms; if VALORANT is in **FullScreen** or **Windowed** mode, Ruvealer automatically closes the overlay, unregisters the global hotkey, and guides you to switch to **Windowed Fullscreen** (re-enabling automatically the moment you switch).
 
 ### Personal Match History & Scoreboards
 - **Instant Disk-Cached History** — Persists your recent matches locally (`history.json`) so the Match History tab opens immediately and only fetches newly played games.
@@ -74,7 +74,7 @@ Zero Electron bloat · Zero Overwolf required · Instant local WebSocket push ·
 |---|---|
 | **`Alt+R`** *(or fallback)* | Toggles the centered always-on-top roster overlay anytime, even while VALORANT is focused. |
 | **`Auto: On / Off`** | Automatically opens the overlay on **Agent Select** and the **match loading screen**. Stays open until you press the hotkey or click `✕`. |
-| **Display Mode Requirement** | Set VALORANT to **Windowed Fullscreen** (`Settings → Video → General → Display Mode`). Windows suppresses external topmost windows over Exclusive Fullscreen — Ruvealer detects this automatically and shows a banner if Exclusive Fullscreen is active. |
+| **Display Mode Requirement** | Set VALORANT to **Windowed Fullscreen** (`Settings → Video → General → Display Mode`). Both **FullScreen** and **Windowed** automatically disable the overlay and unregister the global hotkey until you switch back to **Windowed Fullscreen** (auto-detected live). |
 
 ---
 
@@ -169,9 +169,9 @@ Ruvealer stores small atomic JSON caches under `%LOCALAPPDATA%\Ruvealer\`:
 </details>
 
 <details>
-  <summary><b>Why is the overlay disabled when I play in Exclusive Fullscreen?</b></summary>
+  <summary><b>Why is the overlay disabled in FullScreen or Windowed mode?</b></summary>
   <br />
-  In Exclusive Fullscreen, Windows gives Direct3D direct display ownership and hides standard external topmost windows. Because Ruvealer refuses to inject DirectX DLLs into VALORANT (to stay 100% Vanguard-safe), switch VALORANT to <b>Windowed Fullscreen</b> (<code>Settings → Video → General → Display Mode</code>) — Ruvealer will automatically detect the change and enable the overlay.
+  Because Ruvealer refuses to inject DirectX DLLs into VALORANT (to stay 100% Vanguard-safe), the overlay is supported only in <b>Windowed Fullscreen</b> (not <b>FullScreen</b> or <b>Windowed</b>). When either unsupported mode is detected, Ruvealer automatically closes the overlay and unregisters the global hotkey. Switch VALORANT to <b>Windowed Fullscreen</b> (<code>Settings → Video → General → Display Mode</code>) and Ruvealer will auto-detect the change and re-enable both the overlay and hotkey.
 </details>
 
 ---

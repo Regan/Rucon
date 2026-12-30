@@ -161,69 +161,108 @@ fn supervise(
         *wake_slot.lock().unwrap() = Some(wake_tx.clone());
         let mut session = LiveSession::new(client, paths.clone(), cfg, wake_tx);
         let mut consecutive_failures = 0u32;
+        let mut need_tick = true;
 
         loop {
             while let Some(cmd) = commands.lock().unwrap().pop_front() {
+                need_tick = true;
                 match cmd {
                     SourceCmd::RefreshHistory => session.request_history(),
                     SourceCmd::HydrateMatchRanks(id) => session.request_match_ranks(id),
                 }
             }
-            match session.tick() {
-                Ok((game, delay)) => {
-                    consecutive_failures = 0;
-                    let update = Update {
-                        game,
-                        connection: Connection::Connected,
-                        history: session.history_state(),
-                        display_mode: session.display_mode(),
-                    };
-                    if !sink.send(update) {
-                        return;
-                    }
-                    if wake_rx.recv_timeout(delay).is_ok() {
-                        if commands.lock().unwrap().is_empty() {
-                            thread::sleep(Duration::from_millis(60));
-                        }
-                        while wake_rx.try_recv().is_ok() {}
-                    }
-                }
-                Err(err @ (RiotError::ClientClosed | RiotError::GameClosed)) => {
-                    sink.send(Update {
-                        game: Match::default(),
-                        connection: err.to_connection(),
-                        history: HistoryState::Idle,
-                        display_mode: offline_display.poll(),
-                    });
-                    break;
-                }
-                Err(err) => {
-                    consecutive_failures += 1;
-                    if consecutive_failures >= 3 {
+
+            let display_mode = session.display_mode();
+            if need_tick || session.fetch_due() {
+                need_tick = false;
+                match session.tick() {
+                    Ok((game, delay)) => {
+                        consecutive_failures = 0;
                         let update = Update {
-                            game: sink.last_game(),
-                            connection: err.to_connection(),
-                            history: sink.last_history(),
-                            display_mode: sink.last_display_mode(),
+                            game,
+                            connection: Connection::Connected,
+                            history: session.history_state(),
+                            display_mode,
                         };
                         if !sink.send(update) {
                             return;
                         }
+                        if wait_or_wake(&wake_rx, commands, delay.min(cfg.display_mode_poll)) {
+                            need_tick = true;
+                        }
                     }
-                    if consecutive_failures >= 20 {
+                    Err(err @ (RiotError::ClientClosed | RiotError::GameClosed)) => {
+                        sink.send(Update {
+                            game: Match::default(),
+                            connection: err.to_connection(),
+                            history: HistoryState::Idle,
+                            display_mode: offline_display.poll(),
+                        });
                         break;
                     }
-                    let wait = match err {
-                        RiotError::RateLimited(wait) => wait.min(Duration::from_secs(30)),
-                        _ => cfg.reconnect_delay,
+                    Err(err) => {
+                        consecutive_failures += 1;
+                        if consecutive_failures >= 3 {
+                            let update = Update {
+                                game: sink.last_game(),
+                                connection: err.to_connection(),
+                                history: sink.last_history(),
+                                display_mode,
+                            };
+                            if !sink.send(update) {
+                                return;
+                            }
+                        }
+                        if consecutive_failures >= 20 {
+                            break;
+                        }
+                        let wait = match err {
+                            RiotError::RateLimited(wait) => wait.min(Duration::from_secs(30)),
+                            _ => cfg.reconnect_delay,
+                        };
+                        thread::sleep(wait);
+                        need_tick = true;
+                    }
+                }
+            } else {
+                // Lightweight 400ms display-mode check with zero HTTP or Match rebuild overhead.
+                if display_mode != sink.last_display_mode() {
+                    let update = Update {
+                        game: sink.last_game(),
+                        connection: Connection::Connected,
+                        history: sink.last_history(),
+                        display_mode,
                     };
-                    thread::sleep(wait);
+                    if !sink.send(update) {
+                        return;
+                    }
+                }
+                let wait = session.time_until_fetch().min(cfg.display_mode_poll);
+                if wait_or_wake(&wake_rx, commands, wait) {
+                    need_tick = true;
                 }
             }
         }
 
         *wake_slot.lock().unwrap() = None;
         thread::sleep(cfg.reconnect_delay);
+    }
+}
+
+/// Waits up to `timeout` for a wake signal, coalescing burst worker wakeups cleanly.
+fn wait_or_wake(
+    wake_rx: &Receiver<()>,
+    commands: &Mutex<VecDeque<SourceCmd>>,
+    timeout: Duration,
+) -> bool {
+    if wake_rx.recv_timeout(timeout).is_ok() {
+        if commands.lock().unwrap().is_empty() {
+            thread::sleep(Duration::from_millis(60));
+        }
+        while wake_rx.try_recv().is_ok() {}
+        true
+    } else {
+        false
     }
 }
 

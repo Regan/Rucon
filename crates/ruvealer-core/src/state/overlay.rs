@@ -13,8 +13,8 @@ pub enum OverlayEffect {
 }
 
 /// Coordinates automatic overlay pop-ups (Agent Select + Match Loading screen),
-/// Exclusive Fullscreen gating, and manual global hotkey toggles.
-/// The overlay never auto-closes on its own except when Exclusive Fullscreen is detected.
+/// Windowed Fullscreen display-mode gating, and manual global hotkey toggles.
+/// The overlay never auto-closes on its own except when VALORANT leaves Windowed Fullscreen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OverlayState {
     auto_enabled: bool,
@@ -45,7 +45,7 @@ impl OverlayState {
         self.auto_enabled
     }
 
-    /// Returns `false` when VALORANT is configured for Exclusive Fullscreen.
+    /// Returns `true` only when VALORANT is in Windowed Fullscreen (or config is unknown).
     #[must_use]
     pub const fn supported(&self) -> bool {
         self.supported
@@ -57,7 +57,7 @@ impl OverlayState {
     }
 
     /// Updates whether the current VALORANT display mode supports an external overlay.
-    /// Immediately closes any open overlay if Exclusive Fullscreen is detected.
+    /// Immediately closes any open overlay when switching to FullScreen or Windowed.
     pub fn on_display_mode(&mut self, mode: DisplayMode) -> OverlayEffect {
         let supported = mode.supports_overlay();
         if self.supported == supported {
@@ -99,7 +99,7 @@ impl OverlayState {
     }
 
     /// Toggles the overlay from the global hotkey or header button.
-    /// No-op when Exclusive Fullscreen is active (unless closing an already visible window).
+    /// No-op when VALORANT is not in Windowed Fullscreen (unless closing an already visible window).
     pub fn toggle_manual(&mut self) -> OverlayEffect {
         if self.visible {
             self.visible = false;
@@ -191,14 +191,14 @@ mod tests {
     }
 
     #[test]
-    fn exclusive_fullscreen_disables_and_hides_overlay_until_windowed_fullscreen() {
+    fn non_windowed_fullscreen_modes_disable_and_hide_overlay() {
         let mut s = OverlayState::new();
         assert_eq!(s.toggle_manual(), OverlayEffect::Show);
         assert!(s.visible());
 
-        // Switching VALORANT to Exclusive Fullscreen immediately hides and blocks overlay.
+        // Switching VALORANT to FullScreen immediately hides and blocks overlay.
         assert_eq!(
-            s.on_display_mode(DisplayMode::ExclusiveFullscreen),
+            s.on_display_mode(DisplayMode::Fullscreen),
             OverlayEffect::Hide
         );
         assert!(!s.supported());
@@ -214,5 +214,15 @@ mod tests {
         assert!(s.supported());
         assert_eq!(s.toggle_manual(), OverlayEffect::Show);
         assert!(s.visible());
+
+        // Switching VALORANT to Windowed also immediately hides and blocks overlay.
+        assert_eq!(
+            s.on_display_mode(DisplayMode::Windowed),
+            OverlayEffect::Hide
+        );
+        assert!(!s.supported());
+        assert!(!s.visible());
+        assert_eq!(s.toggle_manual(), OverlayEffect::None);
+        assert_eq!(s.on_game_update(Phase::Select, None), OverlayEffect::None);
     }
 }
