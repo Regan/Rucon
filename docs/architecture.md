@@ -103,7 +103,7 @@ The [career queue](../crates/rucon-riot/src/services/careers/queue.rs) prioritiz
 
 1. **Rank** comes from the shared rank directory. Current RR and peak rank are independent of the recent match sample.
 2. **Recent games** come from the selected career queue. The worker requests up to `HISTORY_LIMIT` IDs, currently five. [Mode::career_mode](../crates/rucon-core/src/domain/match_state.rs) maps custom games, Deathmatch and unknown queues to Competitive.
-3. **Details** come from the shared match cache when possible. Rate limits and unavailable records can leave a partial sample. The Games column reports the number actually summarized.
+3. **Details** come from the shared match cache when possible. Rate limits and unavailable records can leave a partial sample. Each team heading shows the queue and sample limit. The actual number of games is tracked per player for aggregation.
 
 [`summarize`](../crates/rucon-core/src/domain/stats.rs) skips games with zero rounds and uses the newest eligible records. It divides total kills by total deaths with a minimum denominator of one, combat score by rounds, and head hits by all recorded hits. With no hit locations, headshot percentage is absent. Wins are counted per game.
 
@@ -143,9 +143,10 @@ The desktop and overlay use the [same roster renderer](../crates/rucon-app/src/u
 
 | Input | Effect |
 |---|---|
-| Enter agent select with Auto enabled | Open the overlay if supported. |
-| Enter a live game with Auto enabled | Open after agent select, or when the score is missing or 0–0. Starting Rucon during an ongoing game with rounds played avoids an automatic popup. |
+| Enter agent select with **Auto-show overlay** enabled | Open the overlay if supported. |
+| Enter a live game with **Auto-show overlay** enabled | Open after agent select, or when the score is missing or 0–0. Starting Rucon during an ongoing game with rounds played avoids an automatic popup. |
 | Press the registered shortcut or click Overlay | Toggle visibility. Closing the popup leaves the main window open. |
+| Turn off **Auto-show overlay** | Suppress automatic opening on phase changes. Keep the current popup state, manual button and shortcut. |
 | Detect Fullscreen or Windowed | Close the popup and unregister the shortcut. |
 | Detect Windowed Fullscreen | Enable the controls and attempt hotkey registration. An unknown display mode also permits the overlay. |
 

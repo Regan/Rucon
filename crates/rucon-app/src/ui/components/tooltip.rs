@@ -65,10 +65,6 @@ pub(crate) fn stat_glossary(term: &str) -> Option<(&'static str, &'static str)> 
         "K" => Some(("Kills", "Total enemies eliminated")),
         "D" => Some(("Deaths", "Total times eliminated")),
         "A" => Some(("Assists", "Total damaging or utility assists")),
-        "GAMES" => Some((
-            "Matches Sampled",
-            "Recent matches averaged for these career stats",
-        )),
         "PEAK" => Some(("Peak Rank", "Highest competitive rank achieved")),
         _ => None,
     }
@@ -118,7 +114,6 @@ mod tests {
             "K",
             "D",
             "A",
-            "GAMES",
             "PEAK",
         ] {
             let (title, detail) = stat_glossary(term).unwrap_or_else(|| panic!("missing {term}"));

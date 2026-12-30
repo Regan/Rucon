@@ -108,12 +108,7 @@ impl Render for OverlayWindow {
             .child(controls);
 
         let body: AnyElement = if phase == Phase::Waiting {
-            let subtitle = match hotkey_label {
-                Some(hk) => format!(
-                    "Auto-shows in Agent Select & match loading screen  ·  Press {hk} anytime to toggle"
-                ),
-                None => "Auto-shows in Agent Select & match loading screen".into(),
-            };
+            let subtitle = "Join a match to see stats of your teammates and opponents.";
             div()
                 .flex_1()
                 .flex()

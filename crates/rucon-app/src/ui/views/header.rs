@@ -58,33 +58,14 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
             .tooltip(move |_, cx| tooltip_view("In-Game Overlay", overlay_tip.clone(), cx))
             .on_click(cx.listener(|window, _, _, cx| window.toggle_overlay(cx)));
 
-        let auto_enabled = overlay.auto_enabled();
-        let auto_btn = button(
-            "toggle-auto-overlay",
-            if auto_enabled {
-                "Auto: On"
-            } else {
-                "Auto: Off"
-            },
-            auto_enabled,
-        )
-        .tooltip(|_, cx| {
-            tooltip_view(
-                "Auto-Show Overlay",
-                "Automatically show overlay in Agent Select & match loading screen.",
-                cx,
-            )
-        })
-        .on_click(cx.listener(|window, _, _, cx| window.toggle_auto_overlay(cx)));
-
         row()
-            .gap(px(6.))
+            .gap(px(12.))
             .child(overlay_btn)
-            .child(auto_btn)
+            .child(auto_overlay_switch(overlay.auto_enabled(), cx))
             .into_any_element()
     } else {
         let mode_label = tracker.display_mode().label();
-        let tip_title = format!("Overlay Disabled — {mode_label} Mode");
+        let tip_title = format!("Overlay disabled in {mode_label} mode");
         row()
             .id("overlay-disabled")
             .justify_center()
@@ -97,7 +78,7 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
             .tooltip(move |_, cx| {
                 tooltip_view(
                     tip_title.clone(),
-                    "The overlay and global hotkey only work in Windowed Fullscreen (not FullScreen or Windowed). Switch Display Mode in VALORANT Settings → Video → General — Rucon auto-detects changes.",
+                    "Set VALORANT to Windowed Fullscreen to enable the overlay and shortcut. Rucon detects the change automatically.",
                     cx,
                 )
             })
@@ -142,4 +123,44 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
                     .child(label(status, 13., colors::TEXT_SECONDARY)),
             ),
         )
+}
+
+fn auto_overlay_switch(enabled: bool, cx: &Context<TrackerWindow>) -> Stateful<Div> {
+    let (track, knob) = if enabled {
+        (colors::ACCENT_MINT, colors::BG_APP)
+    } else {
+        (colors::BTN_BORDER_ACTIVE, colors::TEXT_PRIMARY)
+    };
+    let switch = row()
+        .w(px(32.))
+        .h(px(18.))
+        .px(px(3.))
+        .rounded_full()
+        .bg(rgb(track))
+        .when(enabled, Styled::justify_end)
+        .child(div().size(px(12.)).rounded_full().bg(rgb(knob)));
+
+    const LABEL: &str = "Auto-show overlay";
+    row()
+        .id("toggle-auto-overlay")
+        .role(Role::Switch)
+        .aria_label(LABEL)
+        .aria_toggled(if enabled { Toggled::True } else { Toggled::False })
+        .focusable()
+        .tab_index(0)
+        .h(px(30.))
+        .px(px(5.))
+        .gap(px(8.))
+        .rounded(px(5.))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(colors::BTN_BG_PRESSED)))
+        .focus_visible(|s| s.bg(rgb(colors::BTN_BG_HOVER)))
+        .child(label(LABEL, 13., colors::TEXT_PRIMARY))
+        .child(switch)
+        .tooltip(|_, cx| tooltip_view(
+            LABEL,
+            "Open the overlay automatically during agent select and match loading. You can still toggle it manually.",
+            cx,
+        ))
+        .on_click(cx.listener(|window, _, _, cx| window.toggle_auto_overlay(cx)))
 }

@@ -102,7 +102,7 @@ impl Render for TrackerWindow {
 
 fn display_mode_advice_banner(mode: DisplayMode) -> Div {
     let message = format!(
-        "VALORANT is in {} mode. Switch to Windowed Fullscreen (Settings → Video → General → Display Mode) to enable the overlay and hotkey.",
+        "VALORANT is in {} mode. Choose Windowed Fullscreen in Settings → Video → General → Display Mode.",
         mode.label()
     );
     row()
@@ -119,6 +119,6 @@ fn display_mode_advice_banner(mode: DisplayMode) -> Div {
                 .rounded_full()
                 .bg(rgb(colors::ACCENT_GOLD)),
         )
-        .child(bold("Overlay disabled:", 12., colors::ACCENT_GOLD))
+        .child(bold("Overlay disabled", 12., colors::ACCENT_GOLD))
         .child(label(message, 12., colors::TEXT_PRIMARY))
 }

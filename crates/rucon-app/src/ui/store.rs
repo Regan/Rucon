@@ -223,14 +223,16 @@ impl AppStore {
 mod tests {
     use super::AppStore;
     use crate::ui::{TrackerWindow, layout};
-    use gpui::{AppContext, Modifiers, Task, TestAppContext, VisualTestContext, point, px, size};
+    use gpui::{
+        AppContext, Entity, KeyUpEvent, Keystroke, Modifiers, Task, TestAppContext,
+        VisualTestContext, WindowHandle, point, px, size,
+    };
     use rucon_core::{MatchCommands, OverlayState, Tracker};
 
     struct NoCommands;
     impl MatchCommands for NoCommands {}
 
-    #[gpui::test]
-    fn close_button_removes_only_the_popup_and_allows_reopening(cx: &mut TestAppContext) {
+    fn open_tracker(cx: &mut TestAppContext) -> (Entity<AppStore>, WindowHandle<TrackerWindow>) {
         // Exercise the actual windows without a live session or a system-wide hotkey.
         let store = cx.new(|_| AppStore {
             tracker: Tracker::default(),
@@ -246,6 +248,33 @@ mod tests {
         let main = cx.open_window(size(px(layout::WINDOW_WIDTH), px(height)), |window, cx| {
             TrackerWindow::new(store.clone(), height as u32, window, cx)
         });
+        (store, main)
+    }
+
+    #[gpui::test]
+    fn auto_show_switch_toggles_without_opening_the_popup(cx: &mut TestAppContext) {
+        let (store, main) = open_tracker(cx);
+        let mut view = VisualTestContext::from_window(main.into(), cx);
+        let enabled = || store.read_with(cx, |s, _| s.overlay.auto_enabled());
+        assert!(enabled());
+        view.update(gpui::Window::focus_next);
+        view.simulate_keystrokes("space");
+        view.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("space").unwrap(),
+        });
+        assert!(!enabled());
+        let label = point(
+            px(layout::WINDOW_WIDTH - 210.),
+            px(layout::HEADER_HEIGHT / 2.),
+        );
+        view.simulate_click(label, Modifiers::default());
+        assert!(enabled());
+        assert_eq!(cx.windows(), vec![main.into()]);
+    }
+
+    #[gpui::test]
+    fn close_button_removes_only_the_popup_and_allows_reopening(cx: &mut TestAppContext) {
+        let (store, main) = open_tracker(cx);
         for _ in 0..2 {
             store.update(cx, AppStore::toggle_overlay);
             cx.run_until_parked();

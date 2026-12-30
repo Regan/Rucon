@@ -50,7 +50,7 @@ impl DisplayMode {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Fullscreen => "FullScreen",
+            Self::Fullscreen => "Fullscreen",
             Self::WindowedFullscreen => "Windowed Fullscreen",
             Self::Windowed => "Windowed",
             Self::Unknown => "Unknown",

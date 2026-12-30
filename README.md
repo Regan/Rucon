@@ -63,7 +63,7 @@ Colored brackets mark likely parties based on current party information and past
 
 Rucon calculates each player’s stats locally from **up to five recent VALORANT matches** in the current queue. In Swiftplay, for example, the roster shows each player’s recent Swiftplay results alongside their Competitive rank. Deathmatch, custom games and unknown queues fall back to Competitive. Team Deathmatch uses its own queue.
 
-**Games** counts the matches that contributed to the row. It can increase as results arrive. Rucon skips games with zero rounds and uses totals across the sample for K/D, ACS and HS %.
+The sample can be smaller while results load or if a player has fewer eligible matches. Rucon skips games with zero rounds and uses totals across the sample for K/D, ACS and HS %.
 
 | Column | How to read it |
 |---|---|
@@ -93,7 +93,7 @@ In VALORANT, open **Settings → Video → General** and set **Display Mode** to
 | Control | What it does |
 |---|---|
 | **Overlay** or **Alt+R** | Shows or hides the roster. If the shortcut is taken, Rucon tries **Alt+T**, **Alt+Shift+R**, then **F9**. Check the header for the active shortcut. |
-| **Auto** | Enabled by default. Opens the overlay during agent select and match loading. Turn it off to open the overlay manually. |
+| **Auto-show overlay** | The switch starts on. Rucon opens the overlay during agent select and match loading. Turn it off to open the overlay manually with the button or shortcut. |
 | **×** | Closes the overlay while the desktop app stays open. |
 
 Rucon draws the overlay in a separate, always-on-top Windows window. Detecting **Fullscreen** or **Windowed** closes the overlay and releases the shortcut. Returning to **Windowed Fullscreen** enables both controls again.
@@ -161,9 +161,31 @@ Set the workspace version in [Cargo.toml](Cargo.toml), update `Cargo.lock` and c
 
 Open the [latest release](https://github.com/Regan/Rucon/releases/latest) and expand **Assets**. Choose **Rucon-windows-x64.zip**, extract it, then open **rucon.exe**. The green **Code** button downloads the source files.
 
-**Why is the overlay missing?**
+### Why is the overlay missing?
 
-In VALORANT, go to **Settings → Video → General** and choose **Windowed Fullscreen**. Click **Overlay** in Rucon to open it manually. If the button shows a different shortcut, use the one it displays.
+Check the top right of the desktop window. You can keep the live roster open in all three cases.
+
+| What you see | What to do |
+|---|---|
+| **Auto-show overlay** switched off | Click **Overlay** or use the shortcut shown on the button. Turn the switch on to open the roster automatically at the next agent select or match loading screen. |
+| **Overlay off** with an amber banner | VALORANT is running in **Fullscreen** or **Windowed**. In **Settings → Video → General**, set **Display Mode** to **Windowed Fullscreen**. Rucon detects the change and restores the controls automatically. |
+
+<details>
+  <summary><b>Auto-show switched off · manual controls available</b></summary>
+  <img src="docs/images/overlay-manual.png" alt="Manual overlay button and shortcut available with Auto-show overlay switched off" width="100%" />
+</details>
+
+<details>
+  <summary><b>Overlay disabled · Fullscreen</b></summary>
+  <img src="docs/images/overlay-fullscreen.png" alt="Agent select with a Fullscreen warning and the Overlay off indicator" width="100%" />
+</details>
+
+<details>
+  <summary><b>Overlay disabled · Windowed</b></summary>
+  <img src="docs/images/overlay-windowed.png" alt="Live roster with a Windowed display mode warning and the Overlay off indicator" width="100%" />
+</details>
+
+### Other questions
 
 **Why does Cargo say “package ID specification … did not match any packages” and exit with code 101?**
 

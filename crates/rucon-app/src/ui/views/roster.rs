@@ -155,7 +155,7 @@ fn render_section(
         .child(bold(heading, 12., accent))
         .child(label(
             format!(
-                "{}   /   Last {HISTORY_LIMIT} matches",
+                "{}   /   Up to {HISTORY_LIMIT} recent matches",
                 ctx.career_mode.label()
             ),
             12.,
@@ -202,7 +202,7 @@ fn columns(ffa: bool, id_offset: usize) -> Div {
         "roster-stat",
         id_offset,
         &LIVE.headings(),
-        &["K/D", "WIN %", "ACS", "HS %", "GAMES"],
+        &["K/D", "WIN %", "ACS", "HS %"],
     )
     .child(row().pl(px(12.)).w(px(PEAK_WIDTH)).child(glossary_label(
         ("roster-peak", id_offset),
@@ -272,7 +272,6 @@ fn player_row(
                 format!("{}%", c.win),
                 c.acs.to_string(),
                 format_hs(c.hs),
-                c.games.to_string(),
             ] {
                 line = line.child(stat_cell().child(bold(value, 14., colors::TEXT_PRIMARY)));
             }
