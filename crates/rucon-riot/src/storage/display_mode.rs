@@ -3,8 +3,8 @@
 //! Monitors both the machine-wide `WindowsClient/GameUserSettings.ini` and the
 //! active account's `<puuid>-<region>/WindowsClient/GameUserSettings.ini` (plus
 //! legacy `Windows/` paths and `RiotLocalMachine.ini`'s `LastKnownUser` when offline),
-//! reading whichever non-empty file was most recently saved and caching by
-//! `(path, mtime, len)` so 400ms polling performs only lightweight `stat` calls.
+//! preferring the connected account over shared defaults. The selected file is
+//! cached by `(path, mtime, len)` to keep 400ms polling inexpensive.
 
 use rucon_core::DisplayMode;
 use std::{
@@ -13,43 +13,40 @@ use std::{
     time::SystemTime,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Source {
+    ActiveRegion,
+    ActiveAccount,
+    Fallback,
+}
+
 pub(crate) struct DisplayModeWatcher {
-    candidates: Vec<PathBuf>,
+    candidates: Vec<(Source, PathBuf)>,
     cached: Option<(PathBuf, SystemTime, u64, DisplayMode)>,
 }
 
 impl DisplayModeWatcher {
     pub(crate) fn new(config_root: &Path, account: Option<(&str, &str)>) -> Self {
         let mut candidates = Vec::new();
-        push_unique(
-            &mut candidates,
-            config_root.join("WindowsClient/GameUserSettings.ini"),
-        );
-        push_unique(
-            &mut candidates,
-            config_root.join("Windows/GameUserSettings.ini"),
-        );
+        let mut add_folder = |source, base: &Path| {
+            for platform in ["WindowsClient", "Windows"] {
+                let path = base.join(platform).join("GameUserSettings.ini");
+                if !candidates.iter().any(|(_, existing)| *existing == path) {
+                    candidates.push((source, path));
+                }
+            }
+        };
+        add_folder(Source::Fallback, config_root);
 
-        let puuid = match account {
+        let (puuid, source) = match account {
             Some((puuid, region)) if !puuid.is_empty() => {
                 if !region.is_empty() {
                     let folder = format!("{puuid}-{}", region.to_ascii_lowercase());
-                    push_unique(
-                        &mut candidates,
-                        config_root
-                            .join(&folder)
-                            .join("WindowsClient/GameUserSettings.ini"),
-                    );
-                    push_unique(
-                        &mut candidates,
-                        config_root
-                            .join(folder)
-                            .join("Windows/GameUserSettings.ini"),
-                    );
+                    add_folder(Source::ActiveRegion, &config_root.join(folder));
                 }
-                Some(puuid.to_owned())
+                (Some(puuid.to_owned()), Source::ActiveAccount)
             }
-            _ => read_last_known_user(config_root),
+            _ => (read_last_known_user(config_root), Source::Fallback),
         };
 
         // Also discover `<puuid>-*` folders in case the account folder suffix differs from `region`
@@ -63,12 +60,7 @@ impl DisplayModeWatcher {
                         continue;
                     };
                     if name.to_ascii_lowercase().starts_with(&prefix) {
-                        let base = entry.path();
-                        push_unique(
-                            &mut candidates,
-                            base.join("WindowsClient/GameUserSettings.ini"),
-                        );
-                        push_unique(&mut candidates, base.join("Windows/GameUserSettings.ini"));
+                        add_folder(source, &entry.path());
                     }
                 }
             }
@@ -80,19 +72,20 @@ impl DisplayModeWatcher {
         }
     }
 
-    /// Returns the display mode from the most recently modified non-empty `GameUserSettings.ini`.
+    /// Shared settings may be saved again as a match loads. A newer timestamp
+    /// only wins between equally authoritative files, never across accounts.
     pub(crate) fn poll(&mut self) -> DisplayMode {
-        let mut stats: Vec<(&PathBuf, SystemTime, u64)> = self
+        let mut stats: Vec<_> = self
             .candidates
             .iter()
-            .filter_map(|path| {
+            .filter_map(|(source, path)| {
                 let meta = fs::metadata(path).ok()?;
                 let len = meta.len();
                 if len == 0 {
                     return None;
                 }
                 let mtime = meta.modified().ok()?;
-                Some((path, mtime, len))
+                Some((*source, path, mtime, len))
             })
             .collect();
 
@@ -101,11 +94,9 @@ impl DisplayModeWatcher {
             return DisplayMode::Unknown;
         }
 
-        // Check newest non-empty files first so a transient unreadable/mid-write file
-        // falls back cleanly instead of flickering to Unknown.
-        stats.sort_by_key(|a| std::cmp::Reverse(a.1));
+        stats.sort_by_key(|&(source, _, mtime, _)| (source, std::cmp::Reverse(mtime)));
 
-        for (path, mtime, len) in stats {
+        for (_, path, mtime, len) in stats {
             if let Some((cached_path, cached_mtime, cached_len, mode)) = &self.cached
                 && cached_path == path
                 && *cached_mtime == mtime
@@ -123,12 +114,6 @@ impl DisplayModeWatcher {
         }
 
         self.cached.as_ref().map_or(DisplayMode::Unknown, |c| c.3)
-    }
-}
-
-fn push_unique(list: &mut Vec<PathBuf>, path: PathBuf) {
-    if !list.contains(&path) {
-        list.push(path);
     }
 }
 
@@ -199,6 +184,75 @@ fn parse_display_mode(ini: &str) -> DisplayMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_account_controls_the_overlay_through_loading_and_live_rounds() {
+        use rucon_core::{OverlayEffect, OverlayState, Phase};
+        let root = std::env::temp_dir().join(format!("rucon-live-mode-{}", std::process::id()));
+        let save = |folder: &str, settings: &str, tick: u64| {
+            let folder = root.join(folder);
+            fs::create_dir_all(&folder).unwrap();
+            let path = folder.join("GameUserSettings.ini");
+            let ini = format!("[/Script/ShooterGame.ShooterGameUserSettings]\n{settings}\n");
+            fs::write(&path, ini).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(
+                    SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + tick),
+                )
+                .unwrap();
+        };
+        let account = "abc-eu/WindowsClient";
+        let borderless = "LastConfirmedFullscreenMode=1\nFullscreenMode=1";
+        save("WindowsClient", "FullscreenMode=2", 0);
+        save(account, borderless, 1);
+        let mut watcher = DisplayModeWatcher::new(&root, Some(("abc", "EU")));
+        let mut overlay = OverlayState::new();
+        assert_eq!(watcher.poll(), DisplayMode::WindowedFullscreen);
+        overlay.on_display_mode(watcher.poll());
+        assert_eq!(
+            overlay.on_game_update(Phase::Select, None),
+            OverlayEffect::Show
+        );
+        overlay.on_game_update(Phase::Live, Some([0, 0]));
+
+        // The shared file can be rewritten after the player's borderless settings.
+        save(
+            "WindowsClient",
+            "LastConfirmedFullscreenMode=2\nFullscreenMode=2",
+            3,
+        );
+        save("abc-other/WindowsClient", "FullscreenMode=0", 3);
+        assert_eq!(watcher.poll(), DisplayMode::WindowedFullscreen);
+        overlay.on_display_mode(watcher.poll());
+        overlay.on_game_update(Phase::Live, Some([1, 0]));
+        assert!(overlay.supported() && overlay.visible());
+
+        for (tick, settings, mode) in [
+            (4, "FullscreenMode=0", DisplayMode::Fullscreen),
+            (
+                6,
+                "ResolutionSizeX=2368\nLastConfirmedFullscreenMode=1",
+                DisplayMode::Fullscreen,
+            ),
+            (8, "FullscreenMode=2", DisplayMode::Windowed),
+        ] {
+            save(account, settings, tick);
+            save("WindowsClient", borderless, tick + 1);
+            assert_eq!(watcher.poll(), mode);
+            assert_eq!(overlay.on_display_mode(watcher.poll()), OverlayEffect::Hide);
+            assert!(!overlay.supported());
+            assert_eq!(overlay.toggle_manual(), OverlayEffect::None);
+            save(account, borderless, tick + 1);
+            assert_eq!(watcher.poll(), DisplayMode::WindowedFullscreen);
+            overlay.on_display_mode(watcher.poll());
+            assert!(overlay.supported());
+            assert_eq!(overlay.toggle_manual(), OverlayEffect::Show);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn parses_windowed_fullscreen_omitted_fullscreen_and_windowed() {
@@ -276,14 +330,15 @@ FullscreenMode=2
         let mut offline = DisplayModeWatcher::new(&root, None);
         assert_eq!(offline.poll(), DisplayMode::Fullscreen);
 
-        // Updating shared WindowsClient config to Windowed Fullscreen flips immediately.
+        // Without a settings file for the connected player, shared changes apply.
         std::thread::sleep(std::time::Duration::from_millis(25));
         fs::write(
             shared_dir.join("GameUserSettings.ini"),
             "[/Script/ShooterGame.ShooterGameUserSettings]\nFullscreenMode=1\n",
         )
         .unwrap();
-        let mut watcher = DisplayModeWatcher::new(&root, Some(("abc", "EU")));
+        assert_eq!(offline.poll(), DisplayMode::WindowedFullscreen);
+        let mut watcher = DisplayModeWatcher::new(&root, Some(("other", "EU")));
         assert_eq!(watcher.poll(), DisplayMode::WindowedFullscreen);
 
         // Updating to Windowed flips immediately.

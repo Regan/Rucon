@@ -74,7 +74,7 @@ The sample can be smaller while results load or if a player has fewer eligible m
 
 ## Match history
 
-Open **Match History** to see up to 10 matches at a time. Scroll down for older matches. **Refresh** checks up to 12 of your most recent matches across queues. Rucon keeps up to 30 scoreboards [on disk](docs/architecture.md#local-storage).
+Open **Match History** to see up to 10 matches at a time. When more matches are available, use the mouse wheel or drag the scrollbar on the right to see older results. **Refresh** checks up to 12 of your most recent matches across queues. Rucon keeps up to 30 scoreboards [on disk](docs/architecture.md#local-storage).
 
 For Competitive matches, look under the score for your **RR change**. Green **+18 RR** means you gained 18 points. Red **-14 RR** means you lost 14. Rucon shows **0 RR** when your rating stayed the same and leaves the change blank if VALORANT has no result for that match. The RR beside your rank shows your current rating.
 

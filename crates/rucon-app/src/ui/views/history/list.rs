@@ -90,15 +90,24 @@ pub(super) fn render_list(
         .id("history-list")
         .flex()
         .flex_col()
-        .min_h_0()
-        .h(px(layout::history_list_height(entries.len())))
+        .h_full()
+        .pr(px(24.))
         .gap(px(layout::HISTORY_CARD_GAP))
         .overflow_y_scroll()
         .track_scroll(scroll);
     for (i, entry) in entries.iter().enumerate() {
         list = list.child(history_card(entry, i, cx));
     }
-    body.child(list)
+    // Extend the scroll target into the right gutter so the wheel works over the thumb.
+    body.child(
+        div()
+            .relative()
+            .min_h_0()
+            .h(px(layout::history_list_height(entries.len())))
+            .mr(px(-24.))
+            .child(list)
+            .child(super::scrollbar::render(scroll.clone())),
+    )
 }
 
 fn history_card(entry: &HistoryEntry, i: usize, cx: &Context<TrackerWindow>) -> Stateful<Div> {

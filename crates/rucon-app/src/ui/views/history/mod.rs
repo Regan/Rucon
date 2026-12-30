@@ -2,6 +2,7 @@
 
 mod list;
 mod scoreboard;
+mod scrollbar;
 
 use crate::{
     assets::vectors,

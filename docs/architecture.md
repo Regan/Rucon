@@ -113,7 +113,7 @@ Career requests carry a generation number. Late results from a superseded reques
 
 The [history service](../crates/rucon-riot/src/services/history/mod.rs) loads cached scoreboards for the active account when the session starts. Opening **Match History** from an idle or error state requests a list. **Refresh** requests it again. The service asks for the latest 12 matches across queues and publishes available scoreboards as it goes. Selecting a match queues missing rank and RR lookups for that scoreboard.
 
-The [history list](../crates/rucon-app/src/ui/views/history/list.rs) displays up to 10 rows at a time. The heading and refresh control stay fixed while the cards scroll. The desktop window holds the scroll position so opening a scoreboard and going back preserves the selected row’s position. Scrolling uses the matches already loaded and makes no additional requests.
+The [history list](../crates/rucon-app/src/ui/views/history/list.rs) displays up to 10 rows at a time. The heading and refresh control stay fixed while the cards scroll. The [scrollbar](../crates/rucon-app/src/ui/views/history/scrollbar.rs) appears when the cards overflow. It shares the desktop window’s scroll position with the mouse wheel, so opening a scoreboard and going back preserves the selected row’s position. Scrolling uses the matches already loaded and makes no additional requests.
 
 When Competitive entries lack an RR change, the history worker makes at most one [competitive updates](https://valapidocs.techchrism.me/endpoint/competitive-updates) request for the signed-in player after loading the cards. It checks the account ID and joins `RankedRatingEarned` to the matching `MatchID`. This keeps gains and losses accurate across rank changes. The cache stores this signed value separately from current RR. Older cache entries load with no change recorded. A failed lookup leaves the cards usable.
 
@@ -156,6 +156,8 @@ The desktop and overlay use the [same roster renderer](../crates/rucon-app/src/u
 | Detect Windowed Fullscreen | Enable the controls and attempt hotkey registration. An unknown display mode also permits the overlay. |
 
 The connected session checks for display mode changes on a 400 ms schedule using [DisplayModeWatcher](../crates/rucon-riot/src/storage/display_mode.rs). The [hotkey handler](../crates/rucon-app/src/hotkey.rs) tries Alt+R, Alt+T, Alt+Shift+R and F9 in order. The header shows the registered shortcut when available.
+
+While connected, the watcher prefers the active account’s regional `GameUserSettings.ini`, then other folders for that account, then shared settings. Modification time breaks ties within a priority group. This prevents a shared file saved during loading from overriding the account’s display mode. Offline, the newest usable settings for the last known account or shared configuration apply. Detection uses saved VALORANT settings and does not inspect the running game’s graphics device.
 
 ## Local storage
 

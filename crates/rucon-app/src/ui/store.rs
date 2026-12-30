@@ -6,7 +6,9 @@ use crate::{
     ui::{overlay::OverlayWindow, theme::layout},
 };
 use gpui::{prelude::*, *};
-use rucon_core::{Action, MatchCommands, MatchEvents, OverlayEffect, OverlayState, Tracker};
+use rucon_core::{
+    Action, MatchCommands, MatchEvents, OverlayEffect, OverlayState, Tracker, Update,
+};
 
 pub(crate) struct AppStore {
     tracker: Tracker,
@@ -40,25 +42,7 @@ impl AppStore {
                 let Some(update) = update else {
                     break;
                 };
-                let alive = this.update(cx, |store, cx| {
-                    let prev_supported = store.overlay.supported();
-                    let changed = store.tracker.receive(update);
-                    let mode_effect = store.overlay.on_display_mode(store.tracker.display_mode());
-                    store.apply_overlay_effect(mode_effect, cx);
-                    let hotkey_changed = store.sync_hotkey();
-                    let game_effect = store
-                        .overlay
-                        .on_game_update(store.tracker.game().phase, store.tracker.game().score);
-                    store.apply_overlay_effect(game_effect, cx);
-                    if changed
-                        || prev_supported != store.overlay.supported()
-                        || hotkey_changed
-                        || mode_effect != OverlayEffect::None
-                        || game_effect != OverlayEffect::None
-                    {
-                        cx.notify();
-                    }
-                });
+                let alive = this.update(cx, |store, cx| store.receive_update(update, cx));
                 if alive.is_err() {
                     break;
                 }
@@ -99,6 +83,25 @@ impl AppStore {
             _events_task: events_task,
             _hotkey_task: hotkey_task,
             _open_overlay_task: None,
+        }
+    }
+
+    fn receive_update(&mut self, update: Update, cx: &mut Context<Self>) {
+        let prev_supported = self.overlay.supported();
+        let changed = self.tracker.receive(update);
+        let mode_effect = self.overlay.on_display_mode(self.tracker.display_mode());
+        self.apply_overlay_effect(mode_effect, cx);
+        let hotkey_changed = self.sync_hotkey();
+        let game = self.tracker.game();
+        let game_effect = self.overlay.on_game_update(game.phase, game.score);
+        self.apply_overlay_effect(game_effect, cx);
+        if changed
+            || prev_supported != self.overlay.supported()
+            || hotkey_changed
+            || mode_effect != OverlayEffect::None
+            || game_effect != OverlayEffect::None
+        {
+            cx.notify();
         }
     }
 
@@ -254,10 +257,10 @@ mod tests {
         (store, main)
     }
 
-    #[gpui::test]
-    fn history_shows_ten_rows_and_keeps_its_scroll_position_after_back(cx: &mut TestAppContext) {
+    fn open_history(
+        cx: &mut TestAppContext,
+    ) -> (Entity<AppStore>, WindowHandle<TrackerWindow>, f32) {
         let (store, main) = open_tracker(cx);
-        let mut view = VisualTestContext::from_window(main.into(), cx);
         let entries = (1..=12)
             .map(|i| {
                 HistoryEntry {
@@ -281,8 +284,41 @@ mod tests {
             assert_eq!(layout::window_height(s.tracker()), height);
             height
         });
+        let view = VisualTestContext::from_window(main.into(), cx);
         view.simulate_resize(size(px(layout::WINDOW_WIDTH), px(height)));
         view.run_until_parked();
+        (store, main, height)
+    }
+
+    #[gpui::test]
+    fn history_scrollbar_drags_outside_the_track_and_jumps_back_on_click(cx: &mut TestAppContext) {
+        let (store, main, height) = open_history(cx);
+        let mut view = VisualTestContext::from_window(main.into(), cx);
+        let top = layout::HEADER_HEIGHT + layout::HEADING_HEIGHT;
+        let start = point(px(layout::WINDOW_WIDTH - 12.), px(top + 14.));
+        let end = point(px(layout::WINDOW_WIDTH - 60.), px(top + 200.));
+        let left = gpui::MouseButton::Left;
+        let modifiers = Modifiers::default();
+        view.simulate_mouse_down(start, left, modifiers);
+        view.simulate_mouse_move(end, left, modifiers);
+        view.simulate_mouse_up(end, left, modifiers);
+        let bottom = point(px(130.), px(height - layout::HISTORY_BOTTOM_PAD - 8.));
+        view.simulate_click(bottom, modifiers);
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.tracker().selected_match(), Some("12"));
+        });
+        view.simulate_click(point(px(54.), px(top - 28.)), modifiers);
+        view.simulate_click(start, modifiers);
+        view.simulate_click(bottom, modifiers);
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.tracker().selected_match(), Some("10"));
+        });
+    }
+
+    #[gpui::test]
+    fn history_shows_ten_rows_and_keeps_its_scroll_position_after_back(cx: &mut TestAppContext) {
+        let (store, main, height) = open_history(cx);
+        let mut view = VisualTestContext::from_window(main.into(), cx);
         let last_row = point(px(130.), px(height - layout::HISTORY_BOTTOM_PAD - 4.));
         let back = point(
             px(54.),
@@ -305,6 +341,50 @@ mod tests {
                 });
                 view.run_until_parked();
             }
+        }
+    }
+
+    #[gpui::test]
+    fn overlay_survives_loading_and_recovers_after_restricted_display_modes(
+        cx: &mut TestAppContext,
+    ) {
+        use rucon_core::{Match, Phase};
+        let (store, _main) = open_tracker(cx);
+        let send = |cx: &mut TestAppContext, display_mode, phase, score| {
+            store.update(cx, |s, cx| {
+                s.receive_update(
+                    Update {
+                        display_mode,
+                        game: Match {
+                            phase,
+                            score,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let borderless = DisplayMode::WindowedFullscreen;
+        send(cx, borderless, Phase::Select, None);
+        let popup = store.read_with(cx, |s, _| s.overlay_window.unwrap());
+        for score in [[0, 0], [1, 0], [4, 3]] {
+            send(cx, borderless, Phase::Live, Some(score));
+            assert!(cx.windows().contains(&popup.into()));
+        }
+        for blocked in [DisplayMode::Fullscreen, DisplayMode::Windowed] {
+            send(cx, blocked, Phase::Live, Some([4, 3]));
+            store.update(cx, AppStore::toggle_overlay);
+            cx.run_until_parked();
+            assert_eq!(cx.windows().len(), 1);
+            assert!(!store.read_with(cx, |s, _| s.overlay.supported()));
+            send(cx, borderless, Phase::Live, Some([4, 3]));
+            assert!(store.read_with(cx, |s, _| s.overlay.supported()));
+            store.update(cx, AppStore::toggle_overlay);
+            cx.run_until_parked();
+            assert_eq!(cx.windows().len(), 2);
         }
     }
 
