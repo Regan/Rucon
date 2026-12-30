@@ -3,7 +3,10 @@
 
 use crate::{
     config::RiotConfig,
-    dto::match_data::{MatchDetailsResponse, MatchHistoryResponse},
+    dto::{
+        match_data::{MatchDetailsResponse, MatchHistoryResponse},
+        mmr::RankSummary,
+    },
     error::RiotError,
     services::{names::NameDirectory, ranks::RankDirectory},
     storage::Catalog,
@@ -143,10 +146,8 @@ fn fetch_all(
     *shared.state.lock().unwrap() = HistoryState::Loading(existing);
     let _ = wake.send(());
 
-    // Fetch the local player's current competitive rank once so non-comp match cards show it.
-    let local_rank = ranks
-        .get_or_fetch(client, &client.puuid)
-        .and_then(|s| s.rank);
+    // Fetch the local player's current competitive rank & RR once so match cards show both.
+    let local_summary = ranks.get_or_fetch(client, &client.puuid);
 
     let list = with_rate_limit_retry(2, Duration::from_secs(6), || {
         client.pd::<MatchHistoryResponse>(&format!(
@@ -176,7 +177,7 @@ fn fetch_all(
             return;
         }
         if let Some(mut cached) = shared.cache.lock().unwrap().get(&id).cloned() {
-            apply_cached_ranks(ranks, &mut cached, local_rank);
+            apply_cached_ranks(ranks, &mut cached, local_summary);
             entries.push(cached);
             *shared.state.lock().unwrap() = HistoryState::Loading(entries.clone());
             let _ = wake.send(());
@@ -190,7 +191,7 @@ fn fetch_all(
             Ok(details) => {
                 if let Some(mut entry) = build_entry(&details, &client.puuid, &catalog) {
                     hydrate_names(client, names, &mut entry);
-                    apply_cached_ranks(ranks, &mut entry, local_rank);
+                    apply_cached_ranks(ranks, &mut entry, local_summary);
                     shared
                         .cache
                         .lock()
@@ -226,8 +227,8 @@ fn fetch_all(
     let _ = wake.send(());
 }
 
-/// Fills missing ranks (e.g. Swiftplay/Unrated/DM where Riot sends `competitiveTier: 0`)
-/// concurrently across scoped worker threads when the user opens a match's scoreboard.
+/// Fills missing ranks and current RR concurrently across scoped worker threads
+/// when the user opens a match's scoreboard.
 fn hydrate_match_ranks(
     client: &RiotClient,
     ranks: &RankDirectory,
@@ -244,7 +245,9 @@ fn hydrate_match_ranks(
         entry
             .players
             .iter()
-            .filter(|p| p.rank.is_none())
+            .filter(|p| {
+                p.rank.is_none() || (p.rr.is_none() && p.rank.is_some_and(RankTier::is_ranked))
+            })
             .map(|p| p.puuid.clone())
             .collect()
     };
@@ -264,11 +267,11 @@ fn hydrate_match_ranks(
                     let Some(puuid) = pending.lock().unwrap().pop_front() else {
                         return;
                     };
-                    let Some(rank) = ranks.get_or_fetch(client, &puuid).and_then(|s| s.rank) else {
+                    let Some(summary) = ranks.get_or_fetch(client, &puuid) else {
                         continue;
                     };
                     if let Some(cached) = shared.cache.lock().unwrap().get_mut(match_id) {
-                        set_player_rank(cached, &puuid, rank);
+                        set_player_rank(cached, &puuid, summary);
                     }
                     {
                         let mut state = shared.state.lock().unwrap();
@@ -279,7 +282,7 @@ fn hydrate_match_ranks(
                         if let Some(v) = list
                             && let Some(entry) = v.iter_mut().find(|e| e.match_id == match_id)
                         {
-                            set_player_rank(entry, &puuid, rank);
+                            set_player_rank(entry, &puuid, summary);
                         }
                     }
                     let _ = wake.send(());
@@ -289,12 +292,23 @@ fn hydrate_match_ranks(
     });
 }
 
-fn set_player_rank(entry: &mut HistoryEntry, puuid: &str, rank: RankTier) {
+fn apply_rank_summary(rank: &mut Option<RankTier>, rr: &mut Option<u16>, summary: RankSummary) {
+    if let Some(current) = summary.rank
+        && (rank.is_none() || current.is_ranked())
+    {
+        *rank = Some(current);
+    }
+    if rank.is_some_and(RankTier::is_ranked) && summary.rr.is_some() {
+        *rr = summary.rr;
+    }
+}
+
+fn set_player_rank(entry: &mut HistoryEntry, puuid: &str, summary: RankSummary) {
     for p in &mut entry.players {
-        if p.puuid == puuid && p.rank.is_none() {
-            p.rank = Some(rank);
-            if p.local && entry.local_rank.is_none() {
-                entry.local_rank = Some(rank);
+        if p.puuid == puuid {
+            apply_rank_summary(&mut p.rank, &mut p.rr, summary);
+            if p.local {
+                apply_rank_summary(&mut entry.local_rank, &mut entry.local_rr, summary);
             }
         }
     }
@@ -303,18 +317,19 @@ fn set_player_rank(entry: &mut HistoryEntry, puuid: &str, rank: RankTier) {
 fn apply_cached_ranks(
     ranks: &RankDirectory,
     entry: &mut HistoryEntry,
-    local_rank: Option<RankTier>,
+    local_summary: Option<RankSummary>,
 ) {
-    if entry.local_rank.is_none() {
-        entry.local_rank = local_rank;
+    if let Some(summary) = local_summary {
+        apply_rank_summary(&mut entry.local_rank, &mut entry.local_rr, summary);
     }
     for p in &mut entry.players {
-        if p.rank.is_none() {
-            p.rank = if p.local {
-                local_rank
-            } else {
-                ranks.get(&p.puuid).and_then(|s| s.rank)
-            };
+        let summary = if p.local {
+            local_summary
+        } else {
+            ranks.get(&p.puuid)
+        };
+        if let Some(summary) = summary {
+            apply_rank_summary(&mut p.rank, &mut p.rr, summary);
         }
     }
 }
@@ -386,6 +401,7 @@ fn build_entry(
                 teammate: ally,
                 party,
                 rank,
+                rr: None,
                 kills: saturating_u16(s.kills),
                 deaths: saturating_u16(s.deaths),
                 assists: saturating_u16(s.assists),
@@ -444,6 +460,7 @@ fn build_entry(
         local_acs: local.acs,
         local_hs: local.hs,
         local_rank: local.rank,
+        local_rr: None,
         players,
     })
 }
@@ -543,5 +560,37 @@ mod tests {
         let entry = build_entry(&raw, "me", &Catalog::default()).unwrap();
         assert_eq!(entry.local_rank, None);
         assert_eq!(entry.players[0].rank, None);
+    }
+
+    #[test]
+    fn rank_summary_hydrates_rank_and_current_rr_without_clobbering_historical_comp_rank() {
+        let mut rank = None;
+        let mut rr = None;
+        apply_rank_summary(
+            &mut rank,
+            &mut rr,
+            RankSummary {
+                rank: RankTier::from_tier(18),
+                rr: Some(64),
+                peak: None,
+            },
+        );
+        assert_eq!(rank, RankTier::from_tier(18));
+        assert_eq!(rr, Some(64));
+
+        // Current Unrated does not overwrite a known historical Competitive rank.
+        let mut comp_rank = RankTier::from_tier(13);
+        let mut comp_rr = None;
+        apply_rank_summary(
+            &mut comp_rank,
+            &mut comp_rr,
+            RankSummary {
+                rank: Some(RankTier::UNRATED),
+                rr: None,
+                peak: None,
+            },
+        );
+        assert_eq!(comp_rank, RankTier::from_tier(13));
+        assert_eq!(comp_rr, None);
     }
 }

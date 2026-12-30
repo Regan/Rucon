@@ -1,12 +1,12 @@
 //! Live match and Agent Select roster view, supporting both team and FFA (Deathmatch) modes.
 
 use crate::{
-    assets::{self, vectors::PartySegment},
+    assets,
     ui::{
         TrackerWindow,
         components::{
-            bold, button, format_hs, label, party_cell, party_rails, player_link, rank_badge, row,
-            stat_cell, table_row,
+            PartyCellData, bold, button, format_hs, glossary_label, label, party_cell, party_rails,
+            player_link, rank_badge, row, stat_cell, table_row,
         },
         theme::{colors, layout},
     },
@@ -178,7 +178,10 @@ fn render_section(
         ));
     }
 
-    let mut block = div().flex_shrink_0().child(title).child(columns(ctx.ffa));
+    let mut block = div()
+        .flex_shrink_0()
+        .child(title)
+        .child(columns(ctx.ffa, id_offset));
     if players.is_empty() {
         return block.child(
             row()
@@ -204,29 +207,48 @@ fn render_section(
     block
 }
 
-fn columns(ffa: bool) -> Div {
+fn columns(ffa: bool, id_offset: usize) -> Div {
     let left_pad = if ffa { 67. } else { 81. };
     let mut bar = row()
         .h(px(layout::TABLE_HEADER_HEIGHT))
         .pl(px(left_pad))
         .pr(px(8.))
         .bg(rgb(colors::BG_SURFACE));
-    for (title, width) in [
+    for (col_idx, (title, width)) in [
         ("PLAYER", PLAYER_WIDTH),
         ("AGENT", AGENT_WIDTH),
         ("RANK", RANK_WIDTH),
-    ] {
-        bar = bar.child(bold(title, 11., colors::TEXT_SECONDARY).w(px(width)));
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        bar = bar.child(row().w(px(width)).child(glossary_label(
+            ("roster-col", id_offset + col_idx),
+            title,
+            11.,
+            colors::TEXT_SECONDARY,
+            true,
+        )));
     }
-    for title in ["K/D", "WIN %", "ACS", "HS %", "GAMES"] {
-        bar = bar.child(stat_cell().child(bold(title, 11., colors::TEXT_SECONDARY)));
+    for (col_idx, title) in ["K/D", "WIN %", "ACS", "HS %", "GAMES"]
+        .into_iter()
+        .enumerate()
+    {
+        bar = bar.child(stat_cell().child(glossary_label(
+            ("roster-stat", id_offset + col_idx),
+            title,
+            11.,
+            colors::TEXT_SECONDARY,
+            true,
+        )));
     }
-    bar.child(
-        row()
-            .pl(px(12.))
-            .w(px(PEAK_WIDTH))
-            .child(bold("PEAK", 11., colors::TEXT_SECONDARY)),
-    )
+    bar.child(row().pl(px(12.)).w(px(PEAK_WIDTH)).child(glossary_label(
+        ("roster-peak", id_offset),
+        "PEAK",
+        11.,
+        colors::TEXT_SECONDARY,
+        true,
+    )))
 }
 
 fn player_row(
@@ -234,13 +256,13 @@ fn player_row(
     row_index: usize,
     click_id: usize,
     ctx: RosterContext,
-    party_segments: Vec<PartySegment>,
+    party: PartyCellData,
 ) -> Div {
     let height = ctx.row_height();
     let mut line = table_row(height, row_index, p.local, p.teammate, ctx.ffa);
 
     if !ctx.ffa {
-        line = line.child(party_cell(party_segments, height));
+        line = line.child(party_cell(("roster-party", click_id), party, height));
     }
 
     let (name, tag) = display_name(p, ctx.revealed);

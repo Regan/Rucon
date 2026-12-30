@@ -1,12 +1,12 @@
 //! Match History list and full Post-Game Scoreboard detail view.
 
 use crate::{
-    assets::{self, vectors::PartySegment},
+    assets,
     ui::{
         TrackerWindow,
         components::{
-            bold, button, format_hs, label, party_cell, party_rails, player_link, rank_badge, row,
-            stat_cell, table_row,
+            PartyCellData, bold, button, format_hs, glossary_label, label, party_cell, party_rails,
+            player_link, rank_badge, row, stat_cell, table_row,
         },
         theme::{colors, layout},
     },
@@ -176,15 +176,16 @@ fn history_card(entry: &HistoryEntry, i: usize, cx: &Context<TrackerWindow>) -> 
             div()
                 .w(px(124.))
                 .pl(px(10.))
-                .child(rank_badge(entry.local_rank, None)),
+                .child(rank_badge(entry.local_rank, entry.local_rr)),
         )
-        .child(metric_stack("K / D / A", format!("{k} / {d} / {a}")))
-        .child(metric_stack("K/D", format!("{kd:.2}")))
         .child(metric_stack(
-            if entry.mode.is_ffa() { "SCORE" } else { "ACS" },
-            entry.local_acs.to_string(),
+            "K / D / A",
+            format!("{k} / {d} / {a}"),
+            i * 4,
         ))
-        .child(metric_stack("HS %", hs));
+        .child(metric_stack("K/D", format!("{kd:.2}"), i * 4 + 1))
+        .child(metric_stack("ACS", entry.local_acs.to_string(), i * 4 + 2))
+        .child(metric_stack("HS %", hs, i * 4 + 3));
 
     if let Some(url) = entry.tracker_url() {
         card = card.child(
@@ -287,7 +288,7 @@ const fn outcome_style(outcome: Outcome, verbose: bool) -> (&'static str, u32) {
     }
 }
 
-fn metric_stack(title: &'static str, value: String) -> Div {
+fn metric_stack(title: &'static str, value: String, tooltip_id: usize) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -295,30 +296,51 @@ fn metric_stack(title: &'static str, value: String) -> Div {
         .flex_col()
         .items_center()
         .gap(px(2.))
-        .child(label(title, 10., colors::TEXT_MUTED))
+        .child(glossary_label(
+            ("history-metric", tooltip_id),
+            title,
+            10.,
+            colors::TEXT_MUTED,
+            false,
+        ))
         .child(bold(value, 14., colors::TEXT_PRIMARY))
 }
 
-fn scoreboard_columns(ffa: bool) -> Div {
+fn scoreboard_columns(ffa: bool, id_offset: usize) -> Div {
     let mut bar = row()
         .h(px(layout::TABLE_HEADER_HEIGHT))
         .pl(px(if ffa { 67. } else { 81. }))
         .pr(px(8.))
         .bg(rgb(colors::BG_SURFACE));
-    for (title, w) in [
+    for (col_idx, (title, w)) in [
         ("PLAYER", SB_PLAYER_WIDTH),
         ("AGENT", SB_AGENT_WIDTH),
         ("RANK", SB_RANK_WIDTH),
-    ] {
-        bar = bar.child(bold(title, 11., colors::TEXT_SECONDARY).w(px(w)));
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        bar = bar.child(row().w(px(w)).child(glossary_label(
+            ("sb-col", id_offset + col_idx),
+            title,
+            11.,
+            colors::TEXT_SECONDARY,
+            true,
+        )));
     }
     let headers: &[&str] = if ffa {
-        &["SCORE", "K", "D", "A", "K/D"]
+        &["ACS", "K", "D", "A", "K/D"]
     } else {
         &["ACS", "K", "D", "A", "K/D", "HS %", "ADR"]
     };
-    for &title in headers {
-        bar = bar.child(stat_cell().child(bold(title, 11., colors::TEXT_SECONDARY)));
+    for (col_idx, &title) in headers.iter().enumerate() {
+        bar = bar.child(stat_cell().child(glossary_label(
+            ("sb-stat", id_offset + col_idx),
+            title,
+            11.,
+            colors::TEXT_SECONDARY,
+            true,
+        )));
     }
     bar
 }
@@ -333,7 +355,7 @@ fn scoreboard_section(
     let mut block = div()
         .flex_shrink_0()
         .child(row().h(px(34.)).child(bold(heading, 12., accent)))
-        .child(scoreboard_columns(ffa));
+        .child(scoreboard_columns(ffa, id_offset));
     let party_ids: Vec<Option<u8>> = if ffa {
         vec![None; players.len()]
     } else {
@@ -350,7 +372,7 @@ fn scoreboard_row(
     i: usize,
     click_id: usize,
     ffa: bool,
-    party_segments: Vec<PartySegment>,
+    party: PartyCellData,
 ) -> Div {
     let (name_text, tag_text) = match &p.riot_id {
         Some(id) => (id.name().to_owned(), format!("#{}", id.tag())),
@@ -368,7 +390,11 @@ fn scoreboard_row(
     let mut line = table_row(layout::LIVE_ROW_HEIGHT, i, p.local, p.teammate, ffa);
 
     if !ffa {
-        line = line.child(party_cell(party_segments, layout::LIVE_ROW_HEIGHT));
+        line = line.child(party_cell(
+            ("sb-party", click_id),
+            party,
+            layout::LIVE_ROW_HEIGHT,
+        ));
     }
 
     line = line
@@ -404,7 +430,7 @@ fn scoreboard_row(
             .w(px(SB_AGENT_WIDTH))
             .truncate(),
         )
-        .child(div().w(px(SB_RANK_WIDTH)).child(rank_badge(p.rank, None)));
+        .child(div().w(px(SB_RANK_WIDTH)).child(rank_badge(p.rank, p.rr)));
 
     let mut stats = vec![
         p.acs.to_string(),

@@ -18,6 +18,7 @@ pub struct ScoreboardPlayer {
     /// Shared party color index for players who queued together (parties of 2+).
     pub party: Option<u8>,
     pub rank: Option<RankTier>,
+    pub rr: Option<u16>,
     pub kills: u16,
     pub deaths: u16,
     pub assists: u16,
@@ -50,6 +51,7 @@ pub struct HistoryEntry {
     pub local_acs: u16,
     pub local_hs: Option<u8>,
     pub local_rank: Option<RankTier>,
+    pub local_rr: Option<u16>,
     pub players: Vec<ScoreboardPlayer>,
 }
 

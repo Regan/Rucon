@@ -6,6 +6,7 @@ pub(crate) mod colors {
     pub(crate) const BG_APP: u32 = 0x0e151e;
     pub(crate) const BG_SURFACE: u32 = 0x141f2b;
     pub(crate) const BG_CARD: u32 = 0x121c26;
+    pub(crate) const BG_TOOLTIP: u32 = 0x1b2836;
     pub(crate) const ROW_EVEN: u32 = 0x17232f;
     pub(crate) const ROW_ODD: u32 = 0x141e29;
     pub(crate) const ROW_HOVER: u32 = 0x1f2f3f;
@@ -38,7 +39,7 @@ pub(crate) mod colors {
     pub(crate) const LINK_ACTIVE_TINT: u32 = 0xffffff1e;
 
     pub(crate) const PARTY_PALETTE: [u32; 5] =
-        [ACCENT_MINT, ACCENT_GOLD, 0xb59aff, 0xff7ea8, 0x70dcea];
+        [ACCENT_GOLD, 0x70dcea, 0xb59aff, 0xff7ea8, 0xff9b6a];
 }
 
 pub(crate) mod layout {

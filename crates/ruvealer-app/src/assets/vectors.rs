@@ -1,10 +1,20 @@
 //! Procedural vector shapes rendered directly onto GPUI canvases.
 
 use crate::ui::theme::colors;
-use gpui::{Bounds, IntoElement, PathBuilder, Pixels, Window, canvas, point, prelude::*, px, rgb};
+use gpui::{Bounds, IntoElement, PathBuilder, Pixels, Window, canvas, point, prelude::*, px, rgba};
 use std::f32::consts::TAU;
 
 fn draw(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    points: &[(f32, f32)],
+    width: f32,
+    color: u32,
+) {
+    draw_rgba(window, bounds, points, width, (color << 8) | 0xff);
+}
+
+fn draw_rgba(
     window: &mut Window,
     bounds: Bounds<Pixels>,
     points: &[(f32, f32)],
@@ -28,8 +38,33 @@ fn draw(
         path.close();
     }
     if let Ok(built) = path.build() {
-        window.paint_path(built, rgb(color));
+        window.paint_path(built, rgba(color));
     }
+}
+
+fn draw_dashed(window: &mut Window, bounds: Bounds<Pixels>, x: f32, y0: f32, y1: f32, color: u32) {
+    let faded = (color << 8) | 0x58;
+    let pitch = 6.0;
+    let dash = 2.8;
+    let mut y = (y0 / pitch).floor() * pitch + 1.5;
+    while y < y1 {
+        let a = y.max(y0);
+        let b = (y + dash).min(y1);
+        if b > a + 0.4 {
+            draw_rgba(window, bounds, &[(x, a), (x, b)], 1.5, faded);
+        }
+        y += pitch;
+    }
+}
+
+fn draw_dot(window: &mut Window, bounds: Bounds<Pixels>, cx: f32, cy: f32, r: f32, color: u32) {
+    let points: Vec<(f32, f32)> = (0..12)
+        .map(|i| {
+            let a = TAU * i as f32 / 12.0;
+            (cx + r * a.cos(), cy + r * a.sin())
+        })
+        .collect();
+    draw(window, bounds, &points, 0., color);
 }
 
 pub(crate) fn brand_mark() -> impl IntoElement {
@@ -141,26 +176,47 @@ pub(crate) struct PartySegment {
     pub(crate) x: f32,
     pub(crate) stroke: f32,
     pub(crate) top: bool,
+    pub(crate) top_solid: bool,
     pub(crate) bottom: bool,
+    pub(crate) bottom_solid: bool,
     pub(crate) member: bool,
 }
 
-/// Vertical bracket column connecting players queued in the same party,
-/// supporting both adjacent stacks and non-adjacent/interleaved scoreboard rows.
+/// Vertical bracket column connecting players queued in the same party.
+///
+/// Adjacent party members join with a solid full-brightness spine, while gaps
+/// spanning non-party solo rows bridge with a subtle faded dashed line so solos
+/// are unmistakably excluded. Actual party members display a bright terminal dot
+/// pointing into their portrait.
 pub(crate) fn party_rail(segments: Vec<PartySegment>, height: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |b, _, w, _| {
             let mid = height * 0.5;
             for seg in &segments {
-                let y0 = if seg.top { 0.0 } else { mid };
-                let y1 = if seg.bottom { height } else { mid };
-                if y1 > y0 {
-                    draw(w, b, &[(seg.x, y0), (seg.x, y1)], seg.stroke, seg.color);
+                if seg.top {
+                    if seg.top_solid {
+                        draw(w, b, &[(seg.x, 0.0), (seg.x, mid)], seg.stroke, seg.color);
+                    } else {
+                        draw_dashed(w, b, seg.x, 0.0, mid, seg.color);
+                    }
+                }
+                if seg.bottom {
+                    if seg.bottom_solid {
+                        draw(
+                            w,
+                            b,
+                            &[(seg.x, mid), (seg.x, height)],
+                            seg.stroke,
+                            seg.color,
+                        );
+                    } else {
+                        draw_dashed(w, b, seg.x, mid, height, seg.color);
+                    }
                 }
                 if seg.member {
                     let half = seg.stroke * 0.5;
-                    draw(w, b, &[(seg.x, mid), (13.0, mid)], seg.stroke, seg.color);
+                    draw(w, b, &[(seg.x, mid), (12.0, mid)], seg.stroke, seg.color);
                     draw(
                         w,
                         b,
@@ -173,6 +229,7 @@ pub(crate) fn party_rail(segments: Vec<PartySegment>, height: f32) -> impl IntoE
                         0.,
                         seg.color,
                     );
+                    draw_dot(w, b, 12.2, mid, 2.4, seg.color);
                 }
             }
         },
