@@ -9,8 +9,10 @@
 [![Safety](https://img.shields.io/badge/unsafe__code-forbid-2ea043?style=flat-square)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078d4?style=flat-square&logo=windows&logoColor=white)](#quick-start)
 
+**[Download Rucon for Windows x64](https://github.com/Regan/Rucon/releases/latest/download/Rucon-windows-x64.zip)** · [All releases](https://github.com/Regan/Rucon/releases)
+
 **See your teammates’ ranks and recent stats in VALORANT agent select, then compare both teams when the match loads.**<br />
-Rucon tracks your lobby automatically and shows the same roster in the desktop app and in-game overlay. Built with Rust and GPUI for Windows. No Overwolf required.
+Rucon tracks your lobby automatically and shows the same roster in the desktop app and in-game overlay. It runs on Windows without Overwolf.
 
 [Quick start](#quick-start) · [Screenshots](#screenshots) · [Stats](#reading-the-roster) · [Match history](#match-history) · [Overlay](#overlay) · [Architecture](#architecture) · [Development](#development) · [Troubleshooting](#troubleshooting)
 
@@ -18,14 +20,16 @@ Rucon tracks your lobby automatically and shows the same roster in the desktop a
 
 ## Quick start
 
-On **64-bit Windows**, install stable Rust and a Windows linker. Open PowerShell in the folder containing the workspace [Cargo.toml](Cargo.toml), then build and launch the release executable.
+### Download and play
 
-```powershell
-cargo build --release --locked -p rucon
-.\target\release\rucon.exe
-```
+You need a **Windows x64 PC** with VALORANT installed. The download contains a ready-to-run app. You can skip Rust, Git and the command line.
 
-Start VALORANT and leave Rucon open on **Live**. You can launch either app first. Rucon connects to your Riot Client session automatically.
+1. [Download Rucon-windows-x64.zip](https://github.com/Regan/Rucon/releases/latest/download/Rucon-windows-x64.zip). On the [releases page](https://github.com/Regan/Rucon/releases/latest), choose that file under **Assets**. The source archives are for developers.
+2. In **Downloads**, right-click the ZIP, select **Extract All**, and choose a folder you want to keep.
+3. Open the extracted folder and double-click **rucon.exe**. Leave the **Live** tab open.
+4. Start VALORANT, sign in as usual and join a match. Rucon detects your Riot Client session automatically.
+
+### Your first match
 
 | VALORANT phase | What appears in Rucon |
 |---|---|
@@ -33,11 +37,13 @@ Start VALORANT and leave Rucon open on **Live**. You can launch either app first
 | Agent select | Your team’s agent picks, lock count, available Riot IDs, ranks and recent stats. |
 | Live match | Both teams, agent portraits and the current score when available. Deathmatch uses one lobby table. |
 
-For the [in-game overlay](#overlay), set VALORANT to **Windowed Fullscreen**. **Alt+R** toggles the roster by default.
+To see the roster over the game, set VALORANT to **Windowed Fullscreen**. Look at the **Overlay** button for your shortcut. Rucon tries **Alt+R** first. The [screenshots](#screenshots) show **Alt+T** because Alt+R was already in use.
+
+**To update**, close Rucon, download the latest ZIP and replace the old `rucon.exe` with the extracted copy. Your [local match history](docs/architecture.md#local-storage) lives in a separate folder.
 
 ## Screenshots
 
-These screenshots use fictional player data from an earlier build. The current app displays the live connection status in the header.
+These screenshots show Rucon’s desktop and overlay windows with fictional players and match results.
 
 ### VALORANT live match
 
@@ -83,6 +89,8 @@ In VALORANT, open **Settings → Video → General** and set **Display Mode** to
 
 Rucon draws the overlay in a separate, always-on-top Windows window. Detecting **Fullscreen** or **Windowed** closes the overlay and releases the shortcut. Returning to **Windowed Fullscreen** enables both controls again.
 
+![Rucon overlay with both teams, the active shortcut and the close button at the top right](docs/images/overlay.png)
+
 ## Architecture
 
 Background workers load VALORANT data while the desktop window and overlay display the latest available roster. Both views share one session and one set of caches.
@@ -96,6 +104,15 @@ Background workers load VALORANT data while the desktop window and overlay displ
 The [architecture guide](docs/architecture.md) covers [live updates](docs/architecture.md#live-updates), [career stats](docs/architecture.md#career-stats), [shared requests](docs/architecture.md#shared-match-requests) and [module ownership](docs/architecture.md#module-index).
 
 ## Development
+
+### Build from source
+
+Rucon uses Rust and GPUI. Install stable Rust and a Windows linker, then run these commands from the folder containing the workspace [Cargo.toml](Cargo.toml).
+
+```powershell
+cargo build --release --locked -p rucon
+.\target\release\rucon.exe
+```
 
 ### Running from RustRover
 
@@ -123,7 +140,21 @@ The [CI workflow](.github/workflows/ci.yml) checks the Windows build and tests, 
 
 The default suite skips the live connection test. With VALORANT running, you can run it separately with `cargo test -p rucon-riot --release --locked live_probe -- --ignored --nocapture`.
 
+### Publishing a release
+
+Set the workspace version in [Cargo.toml](Cargo.toml), update `Cargo.lock` and commit both to `main`. Tag the release commit with the same version prefixed by `v` (for example, `v0.4.0`) and push the tag to GitHub.
+
+[GitHub Actions](.github/workflows/ci.yml) checks the tag against the desktop package version. After the Windows checks and dependency audit pass, it publishes `Rucon-windows-x64.zip` containing only `rucon.exe`, plus a separate SHA-256 checksum. The download link above always points to the latest release.
+
 ## Troubleshooting
+
+**I downloaded a folder full of code. Where is the app?**
+
+Open the [latest release](https://github.com/Regan/Rucon/releases/latest) and expand **Assets**. Choose **Rucon-windows-x64.zip**, extract it, then open **rucon.exe**. The green **Code** button downloads the source files.
+
+**Why is the overlay missing?**
+
+In VALORANT, go to **Settings → Video → General** and choose **Windowed Fullscreen**. Click **Overlay** in Rucon to open it manually. If the button shows a different shortcut, use the one it displays.
 
 **Why does Cargo say “package ID specification … did not match any packages” and exit with code 101?**
 
