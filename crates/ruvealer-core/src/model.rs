@@ -117,8 +117,8 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn riot_id(&self) -> Option<(&str, &str)> {
-        if self.hidden {
+    pub fn riot_id(&self, revealed: bool) -> Option<(&str, &str)> {
+        if self.hidden && !revealed {
             return None;
         }
         self.name
@@ -126,9 +126,9 @@ impl Player {
             .filter(|(name, tag)| !name.trim().is_empty() && !tag.trim().is_empty())
     }
 
-    /// Tracker.gg profile for a visible Riot ID.
-    pub fn tracker_url(&self) -> Option<String> {
-        let (name, tag) = self.riot_id()?;
+    /// Tracker.gg profile for a visible (or revealed) Riot ID.
+    pub fn tracker_url(&self, revealed: bool) -> Option<String> {
+        let (name, tag) = self.riot_id(revealed)?;
         Some(format!(
             "https://tracker.gg/valorant/profile/riot/{}%23{}/overview",
             encode(name.trim()),
@@ -163,6 +163,10 @@ impl Match {
     pub fn team(&self, teammate: bool) -> impl Iterator<Item = &Player> + Clone {
         self.players.iter().filter(move |p| p.teammate == teammate)
     }
+
+    pub fn has_hidden(&self) -> bool {
+        self.players.iter().any(|p| p.hidden)
+    }
 }
 
 #[cfg(test)]
@@ -170,22 +174,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tracker_links_encode_riot_ids_and_skip_hidden_players() {
+    fn tracker_links_encode_riot_ids_and_respect_reveal() {
         let mut p = Player {
             name: "Ace Of #EU1".into(),
             ..Default::default()
         };
         assert_eq!(
-            p.tracker_url().unwrap(),
+            p.tracker_url(false).unwrap(),
             "https://tracker.gg/valorant/profile/riot/Ace%20Of%23EU1/overview"
         );
         p.name = "Ünï#ab".into();
-        assert!(p.tracker_url().unwrap().contains("%C3%9Cn%C3%AF%23ab"));
+        assert!(p.tracker_url(false).unwrap().contains("%C3%9Cn%C3%AF%23ab"));
         p.hidden = true;
-        assert!(p.tracker_url().is_none());
+        assert!(p.tracker_url(false).is_none());
+        assert!(p.tracker_url(true).unwrap().contains("%C3%9Cn%C3%AF%23ab"));
         p.hidden = false;
         p.name = "NoTag".into();
-        assert!(p.tracker_url().is_none());
+        assert!(p.tracker_url(true).is_none());
     }
 
     #[test]

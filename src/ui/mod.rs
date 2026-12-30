@@ -50,11 +50,11 @@ impl TrackerWindow {
 }
 
 impl Render for TrackerWindow {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = if self.tracker.game().phase == Phase::Waiting {
             self.waiting()
         } else {
-            self.roster()
+            self.roster(cx)
         };
         div()
             .size_full()

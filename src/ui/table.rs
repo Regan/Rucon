@@ -61,12 +61,14 @@ pub(super) fn columns() -> Div {
     )
 }
 
-fn name_cell(p: &Player, i: usize) -> AnyElement {
-    let (name, tag) = display_name(p);
-    let color = if p.hidden || p.name.is_empty() {
+fn name_cell(p: &Player, i: usize, revealed: bool) -> AnyElement {
+    let (name, tag) = display_name(p, revealed);
+    let color = if (p.hidden && !revealed) || p.name.is_empty() {
         MID
     } else if p.local {
         MINT
+    } else if p.hidden {
+        GOLD
     } else {
         TEXT
     };
@@ -77,8 +79,8 @@ fn name_cell(p: &Player, i: usize) -> AnyElement {
         .gap(px(4.))
         .child(bold(name, 14., color).truncate())
         .child(label(tag, 11., MUTED).truncate());
-    match p.tracker_url() {
-        // Clicking any visible Riot ID opens the player's Tracker.gg profile.
+    match p.tracker_url(revealed) {
+        // Clicking any visible or revealed Riot ID opens the player's Tracker.gg profile.
         Some(url) => content
             .id(("player-name", i))
             .cursor_pointer()
@@ -101,7 +103,7 @@ fn agent_cell(p: &Player, select: bool) -> Div {
     label(text, 13., color).w(px(AGENT_WIDTH)).truncate()
 }
 
-pub(super) fn player(p: &Player, i: usize, select: bool, mode: Mode) -> Div {
+pub(super) fn player(p: &Player, i: usize, select: bool, mode: Mode, revealed: bool) -> Div {
     let mut line = row()
         .h(px(if select { 54. } else { 44. }))
         .pl(px(6.))
@@ -131,7 +133,7 @@ pub(super) fn player(p: &Player, i: usize, select: bool, mode: Mode) -> Div {
                     p.teammate,
                 )),
         )
-        .child(name_cell(p, i + if p.teammate { 0 } else { 100 }))
+        .child(name_cell(p, i + if p.teammate { 0 } else { 100 }, revealed))
         .child(agent_cell(p, select))
         .child(div().w(px(RANK_WIDTH)).child(rank(p.rank)));
 
@@ -158,11 +160,11 @@ pub(super) fn player(p: &Player, i: usize, select: bool, mode: Mode) -> Div {
     line.child(div().w(px(RANK_WIDTH)).pl(px(12.)).child(rank(p.peak)))
 }
 
-fn display_name(p: &Player) -> (String, String) {
-    if p.hidden {
+fn display_name(p: &Player, revealed: bool) -> (String, String) {
+    if p.hidden && !revealed {
         return ("Hidden player".into(), String::new());
     }
-    match p.riot_id() {
+    match p.riot_id(revealed) {
         Some((n, t)) => (n.to_string(), format!("#{t}")),
         None if p.local => ("You".into(), String::new()),
         None => ("Loading …".into(), String::new()),
@@ -174,13 +176,17 @@ mod tests {
     use super::{Player, display_name};
 
     #[test]
-    fn names_split_tags_and_never_reveal_hidden_players() {
+    fn names_split_tags_and_reveal_hidden_players_on_demand() {
         let mut player = Player {
             name: "Ace#123".into(),
             ..Default::default()
         };
-        assert_eq!(display_name(&player), ("Ace".into(), "#123".into()));
+        assert_eq!(display_name(&player, false), ("Ace".into(), "#123".into()));
         player.hidden = true;
-        assert_eq!(display_name(&player), ("Hidden player".into(), String::new()));
+        assert_eq!(
+            display_name(&player, false),
+            ("Hidden player".into(), String::new())
+        );
+        assert_eq!(display_name(&player, true), ("Ace".into(), "#123".into()));
     }
 }

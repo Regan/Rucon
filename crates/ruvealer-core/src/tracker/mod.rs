@@ -1,6 +1,6 @@
 mod preview;
 
-use crate::{Connection, Match, Update};
+use crate::{Connection, Match, Phase, Update};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preview {
@@ -12,6 +12,7 @@ pub enum Preview {
 pub struct Tracker {
     current: Update,
     preview: Option<Match>,
+    revealed: bool,
 }
 
 impl Tracker {
@@ -35,12 +36,26 @@ impl Tracker {
         &self.current.connection
     }
 
+    pub fn revealed(&self) -> bool {
+        self.revealed
+    }
+
+    pub fn toggle_reveal(&mut self) {
+        self.revealed = !self.revealed;
+    }
+
     /// Returns true when the UI needs to redraw.
     pub fn receive(&mut self, next: Update) -> bool {
         if self.current == next {
             return false;
         }
-        if self.current.game.phase != next.game.phase {
+        let previous = self.current.game.phase;
+        if previous != next.game.phase {
+            let keep_reveal =
+                previous == Phase::Select && next.game.phase == Phase::Live && !self.previewing();
+            if !keep_reveal {
+                self.revealed = false;
+            }
             self.preview = None;
         }
         self.current = next;

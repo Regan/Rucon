@@ -10,6 +10,7 @@ Lightweight VALORANT live match tracker built with Rust and GPUI.
   - During **Agent select**, shows teammates' career stats for the current queue along with agent pick/lock state.
   - During a **Live match**, shows both teams' career stats and the live round score. (Riot's API does not expose live per-player in-match K/D/A, so no empty scoreboard tab is shown.)
 - Player names are clickable and open each player's [Tracker.gg](https://tracker.gg/valorant) profile in your default browser.
+- When any player in the lobby has a hidden (incognito) name, a **Reveal** button appears to unmask their Riot ID and make it clickable.
 - Agent portraits are embedded in the executable; agent/map UUID metadata is fetched from [valorant-api.com](https://valorant-api.com) and cached locally.
 
 ## Build and test

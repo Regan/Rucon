@@ -1,6 +1,6 @@
 use super::{
     TrackerWindow,
-    components::{bold, label, row},
+    components::{bold, button, label, row},
     table,
     theme::*,
 };
@@ -8,7 +8,7 @@ use gpui::{prelude::*, *};
 use ruvealer_core::{HISTORY_LIMIT, Phase};
 
 impl TrackerWindow {
-    pub(super) fn roster(&self) -> Div {
+    pub(super) fn roster(&self, cx: &Context<Self>) -> Div {
         let data = self.tracker.game();
         let select = data.phase == Phase::Select;
         let mut heading = row().gap(px(14.)).child(bold(
@@ -27,10 +27,23 @@ impl TrackerWindow {
                 .child(bold(b.to_string(), 21., RED));
         }
 
+        let mut bar = row().h(px(60.)).justify_between().child(heading);
+        if data.has_hidden() {
+            let revealed = self.tracker.revealed();
+            bar = bar.child(
+                button("reveal", if revealed { "Revealed" } else { "Reveal" }, revealed).on_click(
+                    cx.listener(|window, _, _, cx| {
+                        window.tracker.toggle_reveal();
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+
         let mut body = div()
             .px(px(24.))
             .pb(px(16.))
-            .child(row().h(px(60.)).child(heading))
+            .child(bar)
             .child(self.team(true));
         if select {
             body = body
@@ -77,7 +90,13 @@ impl TrackerWindow {
             );
         }
         for (i, player) in players.enumerate() {
-            block = block.child(table::player(player, i, data.phase == Phase::Select, career));
+            block = block.child(table::player(
+                player,
+                i,
+                data.phase == Phase::Select,
+                career,
+                self.tracker.revealed(),
+            ));
         }
         block
     }

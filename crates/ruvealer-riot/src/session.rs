@@ -430,13 +430,14 @@ impl Session {
         p.incognito && p.puuid != self.riot.puuid && !self.party.1.contains(&p.puuid)
     }
 
-    /// Names are only requested for players who show them in game.
+    /// Resolves Riot IDs for all players in the lobby, including incognito players
+    /// so they can be shown if the user clicks Reveal.
     fn resolve_names(&mut self) {
         let missing: Vec<_> = self
             .roster
             .players
             .iter()
-            .filter(|p| !self.hidden(p) && !self.names.contains_key(&p.puuid))
+            .filter(|p| !self.names.contains_key(&p.puuid))
             .map(|p| p.puuid.clone())
             .collect();
         if missing.is_empty() {
@@ -468,11 +469,7 @@ impl Session {
                 let (stats, ranks) = self.careers.get(&p.puuid, r.mode);
                 Player {
                     puuid: p.puuid.clone(),
-                    name: if hidden {
-                        String::new()
-                    } else {
-                        self.names.get(&p.puuid).cloned().unwrap_or_default()
-                    },
+                    name: self.names.get(&p.puuid).cloned().unwrap_or_default(),
                     agent: p.agent.clone(),
                     local,
                     teammate: p.teammate,

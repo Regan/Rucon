@@ -24,10 +24,39 @@ fn identical_updates_do_not_redraw() {
 fn a_real_phase_transition_discards_the_preview() {
     let mut tracker = Tracker::new(Some(Preview::Live));
     assert_eq!(tracker.game().players.len(), 10);
-    assert!(tracker.game().players.iter().all(|p| p.tracker_url().is_some() || p.hidden));
+    assert!(tracker.game().has_hidden());
+    assert!(
+        tracker
+            .game()
+            .players
+            .iter()
+            .all(|p| p.tracker_url(false).is_some() || p.hidden)
+    );
+    assert!(
+        tracker
+            .game()
+            .players
+            .iter()
+            .all(|p| p.tracker_url(true).is_some())
+    );
+    tracker.toggle_reveal();
+    assert!(tracker.revealed());
     assert!(tracker.receive(update(Phase::Select)));
     assert!(!tracker.previewing());
+    assert!(!tracker.revealed());
     assert!(tracker.game().players.is_empty());
+}
+
+#[test]
+fn reveal_survives_select_to_live_and_resets_in_menus() {
+    let mut tracker = Tracker::default();
+    tracker.receive(update(Phase::Select));
+    tracker.toggle_reveal();
+    assert!(tracker.revealed());
+    tracker.receive(update(Phase::Live));
+    assert!(tracker.revealed());
+    tracker.receive(update(Phase::Waiting));
+    assert!(!tracker.revealed());
 }
 
 #[test]
