@@ -2,19 +2,29 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
 };
+
+struct ResizeJob {
+    src: PathBuf,
+    dst: PathBuf,
+    size: u32,
+}
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let assets_dir = manifest_dir.join("../../assets");
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
 
-    embed_agents(&assets_dir.join("agents"), &out_dir);
-    embed_ranks(&assets_dir.join("ranks"), &out_dir);
+    let mut jobs = Vec::new();
+    collect_agents(&assets_dir.join("agents"), &out_dir, &mut jobs);
+    collect_ranks(&assets_dir.join("ranks"), &out_dir, &mut jobs);
+    run_resize_jobs(&jobs);
     embed_windows_icon(&assets_dir.join("icon.png"), &out_dir);
 }
 
-fn embed_agents(dir: &Path, out: &Path) {
+fn collect_agents(dir: &Path, out: &Path, jobs: &mut Vec<ResizeJob>) {
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut entries = Vec::new();
     for file in fs::read_dir(dir).unwrap() {
@@ -24,20 +34,21 @@ fn embed_agents(dir: &Path, out: &Path) {
         }
         let name = path.file_stem().unwrap().to_str().unwrap();
         assert!(name.bytes().all(|b| b.is_ascii_lowercase()));
-        let icon =
-            image::open(&path)
-                .unwrap()
-                .resize_exact(96, 96, image::imageops::FilterType::Lanczos3);
-        icon.save(out.join(format!("agent_{name}.png"))).unwrap();
+        let dst = out.join(format!("agent_{name}.png"));
         entries.push(format!(
             r#"("{name}", include_bytes!(concat!(env!("OUT_DIR"), "/agent_{name}.png")) as &[u8])"#
         ));
+        jobs.push(ResizeJob {
+            src: path,
+            dst,
+            size: 96,
+        });
     }
     entries.sort();
     fs::write(out.join("agents.rs"), format!("&[{}]", entries.join(","))).unwrap();
 }
 
-fn embed_ranks(dir: &Path, out: &Path) {
+fn collect_ranks(dir: &Path, out: &Path, jobs: &mut Vec<ResizeJob>) {
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut entries = Vec::new();
     for file in fs::read_dir(dir).unwrap() {
@@ -47,21 +58,50 @@ fn embed_ranks(dir: &Path, out: &Path) {
         }
         let name = path.file_stem().unwrap().to_str().unwrap();
         let tier = rank_tier(name).unwrap_or_else(|| panic!("unknown rank asset: {name}"));
-        let icon =
-            image::open(&path)
-                .unwrap()
-                .resize_exact(64, 64, image::imageops::FilterType::Lanczos3);
-        icon.save(out.join(format!("rank_{name}.png"))).unwrap();
+        let dst = out.join(format!("rank_{name}.png"));
         entries.push((
             tier,
             format!(
                 r#"({tier}u8, include_bytes!(concat!(env!("OUT_DIR"), "/rank_{name}.png")) as &[u8])"#
             ),
         ));
+        jobs.push(ResizeJob {
+            src: path,
+            dst,
+            size: 64,
+        });
     }
     entries.sort_by_key(|(tier, _)| *tier);
     let formatted: Vec<_> = entries.into_iter().map(|(_, s)| s).collect();
     fs::write(out.join("ranks.rs"), format!("&[{}]", formatted.join(","))).unwrap();
+}
+
+fn run_resize_jobs(jobs: &[ResizeJob]) {
+    if jobs.is_empty() {
+        return;
+    }
+    let workers = thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(jobs.len());
+    let next = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(job) = jobs.get(idx) else {
+                        return;
+                    };
+                    let icon = image::open(&job.src).unwrap().resize_exact(
+                        job.size,
+                        job.size,
+                        image::imageops::FilterType::Lanczos3,
+                    );
+                    icon.save(&job.dst).unwrap();
+                }
+            });
+        }
+    });
 }
 
 fn embed_windows_icon(icon_png: &Path, out: &Path) {

@@ -16,7 +16,7 @@ use ruvealer_core::{
 use std::{
     cmp::Reverse,
     collections::{HashMap, VecDeque},
-    sync::{Arc, Condvar, Mutex, mpsc::Sender},
+    sync::{Arc, Condvar, Mutex, RwLock, mpsc::Sender},
     thread,
     time::Duration,
 };
@@ -29,7 +29,7 @@ enum Command {
 struct Shared {
     state: Mutex<HistoryState>,
     cache: Mutex<HashMap<String, HistoryEntry>>,
-    catalog: Mutex<Catalog>,
+    catalog: Arc<RwLock<Catalog>>,
     commands: Mutex<(VecDeque<Command>, bool)>,
     ready: Condvar,
 }
@@ -50,14 +50,14 @@ impl MatchHistoryService {
         client: Arc<RiotClient>,
         names: Arc<NameDirectory>,
         ranks: Arc<RankDirectory>,
-        catalog: Catalog,
+        catalog: Arc<RwLock<Catalog>>,
         cfg: RiotConfig,
         wake: Sender<()>,
     ) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(HistoryState::Idle),
             cache: Mutex::new(HashMap::new()),
-            catalog: Mutex::new(catalog),
+            catalog,
             commands: Mutex::new((VecDeque::new(), false)),
             ready: Condvar::new(),
         });
@@ -67,13 +67,6 @@ impl MatchHistoryService {
             .spawn(move || worker(&client, &names, &ranks, &worker_shared, cfg, &wake))
             .expect("failed to start match history worker");
         Self { shared }
-    }
-
-    pub(crate) fn update_catalog(&self, catalog: &Catalog) {
-        let mut guard = self.shared.catalog.lock().unwrap();
-        if guard.is_empty() && !catalog.is_empty() {
-            *guard = catalog.clone();
-        }
     }
 
     pub(crate) fn request(&self) {
@@ -125,7 +118,14 @@ fn worker(
         match cmd {
             Command::RefreshList => fetch_all(client, names, ranks, shared, cfg, wake),
             Command::HydrateMatchRanks(match_id) => {
-                hydrate_match_ranks(client, ranks, shared, &match_id, wake);
+                hydrate_match_ranks(
+                    client,
+                    ranks,
+                    shared,
+                    &match_id,
+                    cfg.history_rank_workers,
+                    wake,
+                );
             }
         }
     }
@@ -168,7 +168,7 @@ fn fetch_all(
         }
     };
 
-    let catalog = shared.catalog.lock().unwrap().clone();
+    let catalog = shared.catalog.read().unwrap().clone();
     let mut entries = Vec::with_capacity(ids.len());
 
     for id in ids {
@@ -227,15 +227,16 @@ fn fetch_all(
 }
 
 /// Fills missing ranks (e.g. Swiftplay/Unrated/DM where Riot sends `competitiveTier: 0`)
-/// on demand when the user opens a match's scoreboard.
+/// concurrently across scoped worker threads when the user opens a match's scoreboard.
 fn hydrate_match_ranks(
     client: &RiotClient,
     ranks: &RankDirectory,
     shared: &Shared,
     match_id: &str,
+    workers: usize,
     wake: &Sender<()>,
 ) {
-    let missing_puuids: Vec<String> = {
+    let missing_puuids: VecDeque<String> = {
         let cache = shared.cache.lock().unwrap();
         let Some(entry) = cache.get(match_id) else {
             return;
@@ -251,33 +252,41 @@ fn hydrate_match_ranks(
         return;
     }
 
-    for puuid in missing_puuids {
-        if shared.commands.lock().unwrap().1 {
-            return;
+    let worker_count = workers.max(1).min(missing_puuids.len());
+    let pending = Mutex::new(missing_puuids);
+    thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                loop {
+                    if shared.commands.lock().unwrap().1 {
+                        return;
+                    }
+                    let Some(puuid) = pending.lock().unwrap().pop_front() else {
+                        return;
+                    };
+                    let Some(rank) = ranks.get_or_fetch(client, &puuid).and_then(|s| s.rank) else {
+                        continue;
+                    };
+                    if let Some(cached) = shared.cache.lock().unwrap().get_mut(match_id) {
+                        set_player_rank(cached, &puuid, rank);
+                    }
+                    {
+                        let mut state = shared.state.lock().unwrap();
+                        let list = match &mut *state {
+                            HistoryState::Loading(v) | HistoryState::Ready(v) => Some(v),
+                            _ => None,
+                        };
+                        if let Some(v) = list
+                            && let Some(entry) = v.iter_mut().find(|e| e.match_id == match_id)
+                        {
+                            set_player_rank(entry, &puuid, rank);
+                        }
+                    }
+                    let _ = wake.send(());
+                }
+            });
         }
-        let Some(summary) = ranks.get_or_fetch(client, &puuid) else {
-            continue;
-        };
-        let Some(rank) = summary.rank else {
-            continue;
-        };
-        // Update both the cached entry and the published HistoryState in place.
-        if let Some(cached) = shared.cache.lock().unwrap().get_mut(match_id) {
-            set_player_rank(cached, &puuid, rank);
-        }
-        let mut state = shared.state.lock().unwrap();
-        let list = match &mut *state {
-            HistoryState::Loading(v) | HistoryState::Ready(v) => Some(v),
-            _ => None,
-        };
-        if let Some(v) = list
-            && let Some(entry) = v.iter_mut().find(|e| e.match_id == match_id)
-        {
-            set_player_rank(entry, &puuid, rank);
-        }
-        drop(state);
-        let _ = wake.send(());
-    }
+    });
 }
 
 fn set_player_rank(entry: &mut HistoryEntry, puuid: &str, rank: RankTier) {

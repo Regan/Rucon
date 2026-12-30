@@ -1,4 +1,4 @@
-//! Riot Client local & remote API adapter implementing `ruvealer_core::MatchSource`.
+//! Riot Client local & remote API adapter implementing `MatchEvents` & `MatchCommands`.
 //!
 //! Reads the Riot Client lockfile to authenticate against local (`127.0.0.1`)
 //! and authorized VALORANT shard endpoints (`glz`, `pd`, `shared`).
@@ -12,7 +12,7 @@ mod transport;
 
 use config::{AppPaths, RiotConfig};
 use error::RiotError;
-use ruvealer_core::{Connection, HistoryState, Match, MatchSource, Update};
+use ruvealer_core::{Connection, HistoryState, Match, MatchCommands, MatchEvents, Update};
 use services::LiveSession;
 use std::{
     collections::VecDeque,
@@ -30,17 +30,49 @@ enum SourceCmd {
     HydrateMatchRanks(String),
 }
 
-/// Supervised background adapter streaming live match and history snapshots.
-pub struct RiotSource {
+/// Blocking event stream fed by the background Riot session supervisor.
+pub struct RiotEvents {
     rx: Receiver<Update>,
+}
+
+impl MatchEvents for RiotEvents {
+    fn next_update(&mut self) -> Option<Update> {
+        let first = self.rx.recv().ok()?;
+        Some(self.rx.try_iter().last().unwrap_or(first))
+    }
+}
+
+/// Non-blocking command handle waking the background Riot supervisor immediately.
+pub struct RiotCommands {
     commands: Arc<Mutex<VecDeque<SourceCmd>>>,
     wake_tx: Arc<Mutex<Option<Sender<()>>>>,
 }
 
+impl RiotCommands {
+    fn enqueue(&self, cmd: SourceCmd) {
+        self.commands.lock().unwrap().push_back(cmd);
+        if let Some(wake) = self.wake_tx.lock().unwrap().as_ref() {
+            let _ = wake.send(());
+        }
+    }
+}
+
+impl MatchCommands for RiotCommands {
+    fn request_history(&self) {
+        self.enqueue(SourceCmd::RefreshHistory);
+    }
+
+    fn request_match_ranks(&self, match_id: &str) {
+        self.enqueue(SourceCmd::HydrateMatchRanks(match_id.to_owned()));
+    }
+}
+
+/// Entrypoint spawning the background Riot session supervisor thread.
+/// The thread exits cleanly once `RiotEvents` is dropped.
+pub struct RiotSource;
+
 impl RiotSource {
-    /// Spawns the background Riot session supervisor thread.
-    /// The thread exits cleanly once `RiotSource` is dropped.
-    pub fn start() -> Self {
+    pub fn start() -> (RiotEvents, RiotCommands) {
         let (tx, rx) = channel();
         let commands = Arc::new(Mutex::new(VecDeque::new()));
         let wake_tx = Arc::new(Mutex::new(None));
@@ -53,32 +85,7 @@ impl RiotSource {
             .spawn(move || supervise(&tx, &cmd_queue, &wake_slot, paths, cfg))
             .expect("failed to start Riot session thread");
 
-        Self {
-            rx,
-            commands,
-            wake_tx,
-        }
-    }
-
-    fn enqueue(&self, cmd: SourceCmd) {
-        self.commands.lock().unwrap().push_back(cmd);
-        if let Some(wake) = self.wake_tx.lock().unwrap().as_ref() {
-            let _ = wake.send(());
-        }
-    }
-}
-
-impl MatchSource for RiotSource {
-    fn poll(&mut self) -> Option<Update> {
-        self.rx.try_iter().last()
-    }
-
-    fn request_history(&mut self) {
-        self.enqueue(SourceCmd::RefreshHistory);
-    }
-
-    fn request_match_ranks(&mut self, match_id: &str) {
-        self.enqueue(SourceCmd::HydrateMatchRanks(match_id.to_owned()));
+        (RiotEvents { rx }, RiotCommands { commands, wake_tx })
     }
 }
 
@@ -162,7 +169,9 @@ fn supervise(
                         return;
                     }
                     if wake_rx.recv_timeout(delay).is_ok() {
-                        thread::sleep(Duration::from_millis(120));
+                        if commands.lock().unwrap().is_empty() {
+                            thread::sleep(Duration::from_millis(60));
+                        }
                         while wake_rx.try_recv().is_ok() {}
                     }
                 }
@@ -208,6 +217,26 @@ mod tests {
     use super::*;
     use ruvealer_core::Stats;
     use std::time::Instant;
+
+    #[test]
+    fn events_coalesce_bursts_to_latest_snapshot_and_close_cleanly() {
+        let (tx, rx) = channel();
+        let mut events = RiotEvents { rx };
+        tx.send(Update {
+            connection: Connection::ClientClosed,
+            ..Default::default()
+        })
+        .unwrap();
+        tx.send(Update {
+            connection: Connection::Connected,
+            ..Default::default()
+        })
+        .unwrap();
+        let latest = events.next_update().unwrap();
+        assert_eq!(latest.connection, Connection::Connected);
+        drop(tx);
+        assert_eq!(events.next_update(), None);
+    }
 
     /// Live smoke test against a running Riot Client / VALORANT instance.
     /// Run with: `cargo test -p ruvealer-riot live_probe -- --ignored --nocapture`

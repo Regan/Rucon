@@ -1,89 +1,71 @@
-//! Root GPUI window coordinating background polling, dynamic auto-sizing, and view dispatch.
+//! Root GPUI window coordinating event-driven updates, dynamic auto-sizing, and view dispatch.
 
 use crate::ui::{
     theme::{colors, layout},
     views,
 };
 use gpui::{prelude::*, *};
-use ruvealer_core::{Action, MatchSource, Phase, Tab, Tracker};
-use std::{
-    collections::VecDeque,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-
-const UI_POLL_INTERVAL: Duration = Duration::from_millis(250);
-
-enum SourceRequest {
-    RefreshHistory,
-    HydrateMatchRanks(String),
-}
+use ruvealer_core::{Action, MatchCommands, MatchEvents, Phase, Tab, Tracker};
 
 pub(crate) struct TrackerWindow {
     pub(super) tracker: Tracker,
     sized_height: u32,
-    requests: Arc<Mutex<VecDeque<SourceRequest>>>,
-    // Dropping the window cancels the async poll task.
-    _polling: Task<()>,
+    commands: Box<dyn MatchCommands>,
+    // Dropping the window cancels the async event listener task.
+    _listening: Task<()>,
 }
 
 impl TrackerWindow {
     pub(crate) fn new(
         tracker: Tracker,
-        mut source: impl MatchSource + 'static,
+        mut events: impl MatchEvents,
+        commands: impl MatchCommands,
         cx: &mut Context<Self>,
     ) -> Self {
         let sized_height = layout::window_height(&tracker) as u32;
-        let requests = Arc::new(Mutex::new(VecDeque::new()));
-        let queue = requests.clone();
 
-        let polling = cx.spawn(async move |this, cx| {
+        let listening = cx.spawn(async move |this, cx| {
             loop {
-                while let Some(req) = queue.lock().unwrap().pop_front() {
-                    match req {
-                        SourceRequest::RefreshHistory => source.request_history(),
-                        SourceRequest::HydrateMatchRanks(id) => source.request_match_ranks(&id),
-                    }
-                }
-                let update = source.poll();
+                let (next_events, update) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let update = events.next_update();
+                        (events, update)
+                    })
+                    .await;
+                events = next_events;
+                let Some(update) = update else {
+                    break;
+                };
                 let alive = this.update(cx, |window, cx| {
-                    if let Some(update) = update
-                        && window.tracker.receive(update)
-                    {
+                    if window.tracker.receive(update) {
                         cx.notify();
                     }
                 });
                 if alive.is_err() {
                     break;
                 }
-                cx.background_executor().timer(UI_POLL_INTERVAL).await;
             }
         });
 
         Self {
             tracker,
             sized_height,
-            requests,
-            _polling: polling,
+            commands: Box::new(commands),
+            _listening: listening,
         }
     }
 
     pub(super) fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
         if let Action::OpenMatch(ref match_id) = action {
-            self.requests
-                .lock()
-                .unwrap()
-                .push_back(SourceRequest::HydrateMatchRanks(match_id.clone()));
+            self.commands.request_match_ranks(match_id);
         }
         self.tracker.dispatch(action);
         cx.notify();
     }
 
     pub(super) fn request_history(&self) {
-        self.requests
-            .lock()
-            .unwrap()
-            .push_back(SourceRequest::RefreshHistory);
+        self.commands.request_history();
     }
 }
 

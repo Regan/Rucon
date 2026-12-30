@@ -1,8 +1,12 @@
 //! Agent and map metadata fetched from `valorant-api.com`, cached on disk.
+//!
+//! Cold fetches request `/agents`, `/maps`, and `/version` concurrently via
+//! scoped threads; warm startups load the disk cache immediately and refresh
+//! asynchronously in the background.
 
 use crate::transport::RiotClient;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fs, path::Path};
+use std::{collections::HashMap, fs, path::Path, thread};
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(crate) struct Catalog {
@@ -33,47 +37,67 @@ struct VersionData {
 }
 
 impl Catalog {
-    pub(crate) fn load(client: &RiotClient, cache_path: &Path) -> Self {
-        let fetched = (|| {
-            let agents: ApiResponse<Vec<CatalogItem>> = client
-                .public("https://valorant-api.com/v1/agents?isPlayableCharacter=true")
-                .ok()?;
-            let maps: ApiResponse<Vec<CatalogItem>> =
-                client.public("https://valorant-api.com/v1/maps").ok()?;
-            let version = client
-                .public::<ApiResponse<VersionData>>("https://valorant-api.com/v1/version")
-                .map(|v| v.data.riot_client_version)
-                .unwrap_or_default();
-            Some(Self {
-                agents: agents
-                    .data
-                    .into_iter()
-                    .map(|a| (a.uuid.to_ascii_lowercase(), a.display_name))
-                    .collect(),
-                maps: maps
-                    .data
-                    .into_iter()
-                    .filter_map(|m| Some((m.map_url?.to_ascii_lowercase(), m.display_name)))
-                    .collect(),
-                version,
-            })
-        })();
+    /// Loads the cached catalog from disk without making any network requests.
+    pub(crate) fn load_cached(cache_path: &Path) -> Self {
+        fs::read(cache_path)
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or_default()
+    }
 
-        match fetched {
-            Some(catalog) if !catalog.agents.is_empty() => {
-                if let Ok(json) = serde_json::to_vec(&catalog) {
-                    if let Some(dir) = cache_path.parent() {
-                        let _ = fs::create_dir_all(dir);
-                    }
-                    let _ = fs::write(cache_path, json);
-                }
-                catalog
-            }
-            _ => fs::read(cache_path)
-                .ok()
-                .and_then(|raw| serde_json::from_slice(&raw).ok())
-                .unwrap_or_default(),
+    /// Fetches agents, maps, and client version concurrently and persists to disk.
+    pub(crate) fn fetch_remote(client: &RiotClient, cache_path: &Path) -> Option<Self> {
+        let (agents, maps, version) = thread::scope(|s| {
+            let agents = s.spawn(|| {
+                client
+                    .public::<ApiResponse<Vec<CatalogItem>>>(
+                        "https://valorant-api.com/v1/agents?isPlayableCharacter=true",
+                    )
+                    .ok()
+            });
+            let maps = s.spawn(|| {
+                client
+                    .public::<ApiResponse<Vec<CatalogItem>>>("https://valorant-api.com/v1/maps")
+                    .ok()
+            });
+            let version = s.spawn(|| {
+                client
+                    .public::<ApiResponse<VersionData>>("https://valorant-api.com/v1/version")
+                    .map(|v| v.data.riot_client_version)
+                    .unwrap_or_default()
+            });
+            (
+                agents.join().ok().flatten(),
+                maps.join().ok().flatten(),
+                version.join().unwrap_or_default(),
+            )
+        });
+
+        let agents = agents?;
+        let maps = maps?;
+        let catalog = Self {
+            agents: agents
+                .data
+                .into_iter()
+                .map(|a| (a.uuid.to_ascii_lowercase(), a.display_name))
+                .collect(),
+            maps: maps
+                .data
+                .into_iter()
+                .filter_map(|m| Some((m.map_url?.to_ascii_lowercase(), m.display_name)))
+                .collect(),
+            version,
+        };
+        if catalog.agents.is_empty() {
+            return None;
         }
+        if let Ok(json) = serde_json::to_vec(&catalog) {
+            if let Some(dir) = cache_path.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
+            let _ = fs::write(cache_path, json);
+        }
+        Some(catalog)
     }
 
     pub(crate) fn is_empty(&self) -> bool {

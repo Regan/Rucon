@@ -19,7 +19,8 @@ use ruvealer_core::{HistoryState, Match, Mode, Phase, Player, RankTier, assign_p
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, OnceLock, mpsc::Sender},
+    sync::{Arc, OnceLock, RwLock, mpsc::Sender},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -80,7 +81,7 @@ pub(crate) struct LiveSession {
     names: Arc<NameDirectory>,
     careers: CareerService,
     history: MatchHistoryService,
-    catalog: Catalog,
+    catalog: Arc<RwLock<Catalog>>,
     catalog_at: Instant,
     party: (String, HashSet<String>),
     presence_parties: HashMap<String, String>,
@@ -97,8 +98,35 @@ impl LiveSession {
         cfg: RiotConfig,
         wake: Sender<()>,
     ) -> Self {
-        let catalog = Catalog::load(&client, &paths.catalog_cache);
-        client.set_version(catalog.version());
+        // Warm startup loads the disk cache immediately (0ms) and refreshes asynchronously.
+        let cached = Catalog::load_cached(&paths.catalog_cache);
+        let has_cache = !cached.is_empty();
+        let initial = if has_cache {
+            cached
+        } else {
+            Catalog::fetch_remote(&client, &paths.catalog_cache).unwrap_or_default()
+        };
+        client.set_version(initial.version());
+        let catalog = Arc::new(RwLock::new(initial));
+
+        if has_cache {
+            let (bg_client, bg_catalog, bg_path, bg_wake) = (
+                client.clone(),
+                catalog.clone(),
+                paths.catalog_cache.clone(),
+                wake.clone(),
+            );
+            let _ = thread::Builder::new()
+                .name("riot-catalog-refresh".into())
+                .spawn(move || {
+                    if let Some(fresh) = Catalog::fetch_remote(&bg_client, &bg_path) {
+                        bg_client.set_version(fresh.version());
+                        *bg_catalog.write().unwrap() = fresh;
+                        let _ = bg_wake.send(());
+                    }
+                });
+        }
+
         let names = Arc::new(NameDirectory::default());
         let ranks = Arc::new(RankDirectory::default());
         let match_storage =
@@ -201,9 +229,13 @@ impl LiveSession {
     }
 
     fn fetch(&mut self) -> Result<Duration> {
-        if self.catalog.is_empty() && self.catalog_at.elapsed() > self.cfg.catalog_retry {
-            self.catalog = Catalog::load(&self.client, &self.paths.catalog_cache);
-            self.history.update_catalog(&self.catalog);
+        if self.catalog.read().unwrap().is_empty()
+            && self.catalog_at.elapsed() > self.cfg.catalog_retry
+        {
+            if let Some(fresh) = Catalog::fetch_remote(&self.client, &self.paths.catalog_cache) {
+                self.client.set_version(fresh.version());
+                *self.catalog.write().unwrap() = fresh;
+            }
             self.catalog_at = Instant::now();
         }
         let presence = self.presence()?;
@@ -275,6 +307,7 @@ impl LiveSession {
         self.pregame_id = Some(id.clone());
         self.core = None;
 
+        let catalog = self.catalog.read().unwrap();
         let players = game
             .ally_team
             .map(|t| t.players)
@@ -284,7 +317,7 @@ impl LiveSession {
                 agent: if p.character_id.is_empty() {
                     String::new()
                 } else {
-                    self.catalog.agent(&p.character_id)
+                    catalog.agent(&p.character_id)
                 },
                 locked: p.character_selection_state.eq_ignore_ascii_case("locked"),
                 incognito: p.player_identity.unwrap_or_default().incognito,
@@ -304,7 +337,7 @@ impl LiveSession {
             match_id: id,
             phase: Phase::Select,
             mode: Mode::from_queue(queue),
-            map: self.catalog.map(&game.map_id),
+            map: catalog.map(&game.map_id),
             score: None,
             players,
         }))
@@ -363,12 +396,13 @@ impl LiveSession {
             .find(|p| &p.subject == me)
             .map(|p| p.team_id.clone())
             .unwrap_or_else(|| "Blue".into());
+        let catalog = self.catalog.read().unwrap();
         let players = game
             .players
             .into_iter()
             .filter(|p| !p.is_coach)
             .map(|p| RawPlayer {
-                agent: self.catalog.agent(&p.character_id),
+                agent: catalog.agent(&p.character_id),
                 // FFA modes (Deathmatch) place everyone into one unified lobby.
                 teammate: mode.is_ffa() || p.team_id == my_team,
                 locked: true,
@@ -382,7 +416,7 @@ impl LiveSession {
             match_id: id,
             phase: Phase::Live,
             mode,
-            map: self.catalog.map(&game.map_id),
+            map: catalog.map(&game.map_id),
             score: None,
             players,
         };

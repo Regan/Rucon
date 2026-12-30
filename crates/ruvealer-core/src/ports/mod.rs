@@ -2,16 +2,19 @@
 
 use crate::domain::{HistoryState, Match};
 
-/// Inbound data port: supplies complete immutable snapshots, never incremental deltas.
-pub trait MatchSource {
-    /// Returns the newest snapshot if state changed since the previous poll.
-    fn poll(&mut self) -> Option<Update>;
+/// Blocking event stream delivering immutable state snapshots from an adapter.
+pub trait MatchEvents: Send + 'static {
+    /// Blocks until a newer snapshot is available, returning `None` when closed.
+    fn next_update(&mut self) -> Option<Update>;
+}
 
+/// Non-blocking outbound command port sent from the UI to the background adapter.
+pub trait MatchCommands: Send + Sync + 'static {
     /// Requests an on-demand refresh of the local player's match history.
-    fn request_history(&mut self) {}
+    fn request_history(&self) {}
 
     /// Requests rank lookups for players in a specific historical match scoreboard.
-    fn request_match_ranks(&mut self, _match_id: &str) {}
+    fn request_match_ranks(&self, _match_id: &str) {}
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]

@@ -18,7 +18,7 @@ fn main() {
         Some("--select") => Some(Preview::Select),
         _ => None,
     };
-    let source = RiotSource::start();
+    let (events, commands) = RiotSource::start();
     let tracker = Tracker::new(preview);
     let initial_height = layout::window_height(&tracker);
 
@@ -40,7 +40,7 @@ fn main() {
                     )),
                     ..Default::default()
                 },
-                move |_, cx| cx.new(move |cx| TrackerWindow::new(tracker, source, cx)),
+                move |_, cx| cx.new(move |cx| TrackerWindow::new(tracker, events, commands, cx)),
             )
             .detach_and_log_err(cx);
             cx.activate(true);

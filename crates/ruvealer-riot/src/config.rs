@@ -38,6 +38,7 @@ pub(crate) struct RiotConfig {
     pub(crate) career_loading_timeout: Duration,
     pub(crate) detail_pace: Duration,
     pub(crate) career_workers: usize,
+    pub(crate) history_rank_workers: usize,
     pub(crate) history_list_limit: usize,
     pub(crate) max_cached_matches: usize,
 }
@@ -58,7 +59,8 @@ impl Default for RiotConfig {
             career_retry: Duration::from_secs(60),
             career_loading_timeout: Duration::from_secs(90),
             detail_pace: Duration::from_millis(60),
-            career_workers: 2,
+            career_workers: 4,
+            history_rank_workers: 4,
             history_list_limit: 12,
             max_cached_matches: 500,
         }

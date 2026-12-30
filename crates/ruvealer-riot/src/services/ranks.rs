@@ -19,12 +19,12 @@ use std::{
 struct RankStore {
     entries: HashMap<String, (RankSummary, Instant, String)>,
     pending: HashSet<String>,
-    seasons: Option<Arc<SeasonIndex>>,
 }
 
 #[derive(Default)]
 pub(crate) struct RankDirectory {
     store: Mutex<RankStore>,
+    seasons: Mutex<Option<Arc<SeasonIndex>>>,
 }
 
 impl RankDirectory {
@@ -82,14 +82,15 @@ impl RankDirectory {
     }
 
     fn seasons(&self, client: &RiotClient) -> Arc<SeasonIndex> {
-        if let Some(s) = self.store.lock().unwrap().seasons.clone() {
-            return s;
+        let mut guard = self.seasons.lock().unwrap();
+        if let Some(s) = guard.as_ref() {
+            return s.clone();
         }
         let Ok(content) = client.shared::<ContentResponse>("/content-service/v3/content") else {
             return Arc::default();
         };
         let index = Arc::new(SeasonIndex::from_content(&content));
-        self.store.lock().unwrap().seasons = Some(index.clone());
+        *guard = Some(index.clone());
         index
     }
 }
