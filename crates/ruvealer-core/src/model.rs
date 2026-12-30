@@ -164,8 +164,11 @@ impl Match {
         self.players.iter().filter(move |p| p.teammate == teammate)
     }
 
-    pub fn has_hidden(&self) -> bool {
-        self.players.iter().any(|p| p.hidden)
+    /// True if any hidden player has a resolved Riot ID that can be revealed.
+    pub fn has_revealable_hidden(&self) -> bool {
+        self.players
+            .iter()
+            .any(|p| p.hidden && p.riot_id(true).is_some())
     }
 }
 

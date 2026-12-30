@@ -187,7 +187,7 @@ pub(crate) struct Session {
     careers: Careers,
     catalog: Catalog,
     catalog_at: Instant,
-    names: HashMap<String, String>,
+    names: HashMap<String, Option<String>>,
     party: (String, HashSet<String>),
     pregame: Option<String>,
     core: Option<(String, Instant, Roster)>,
@@ -448,10 +448,8 @@ impl Session {
             .pd_put::<Vec<NameEntry>>("/name-service/v2/players", &missing)
         {
             for e in entries {
-                if !e.game_name.is_empty() {
-                    self.names
-                        .insert(e.subject, format!("{}#{}", e.game_name, e.tag_line));
-                }
+                let name = (!e.game_name.is_empty()).then(|| format!("{}#{}", e.game_name, e.tag_line));
+                self.names.insert(e.subject, name);
             }
         }
     }
@@ -469,7 +467,11 @@ impl Session {
                 let (stats, ranks) = self.careers.get(&p.puuid, r.mode);
                 Player {
                     puuid: p.puuid.clone(),
-                    name: self.names.get(&p.puuid).cloned().unwrap_or_default(),
+                    name: self
+                        .names
+                        .get(&p.puuid)
+                        .and_then(|n| n.clone())
+                        .unwrap_or_default(),
                     agent: p.agent.clone(),
                     local,
                     teammate: p.teammate,

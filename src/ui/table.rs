@@ -161,7 +161,7 @@ pub(super) fn player(p: &Player, i: usize, select: bool, mode: Mode, revealed: b
 }
 
 fn display_name(p: &Player, revealed: bool) -> (String, String) {
-    if p.hidden && !revealed {
+    if p.hidden && (!revealed || p.name.is_empty()) {
         return ("Hidden player".into(), String::new());
     }
     match p.riot_id(revealed) {
@@ -188,5 +188,10 @@ mod tests {
             ("Hidden player".into(), String::new())
         );
         assert_eq!(display_name(&player, true), ("Ace".into(), "#123".into()));
+        player.name.clear();
+        assert_eq!(
+            display_name(&player, true),
+            ("Hidden player".into(), String::new())
+        );
     }
 }

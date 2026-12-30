@@ -28,7 +28,7 @@ impl TrackerWindow {
         }
 
         let mut bar = row().h(px(60.)).justify_between().child(heading);
-        if data.has_hidden() {
+        if data.has_revealable_hidden() {
             let revealed = self.tracker.revealed();
             bar = bar.child(
                 button("reveal", if revealed { "Revealed" } else { "Reveal" }, revealed).on_click(

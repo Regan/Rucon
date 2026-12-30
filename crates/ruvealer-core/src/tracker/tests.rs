@@ -24,7 +24,7 @@ fn identical_updates_do_not_redraw() {
 fn a_real_phase_transition_discards_the_preview() {
     let mut tracker = Tracker::new(Some(Preview::Live));
     assert_eq!(tracker.game().players.len(), 10);
-    assert!(tracker.game().has_hidden());
+    assert!(tracker.game().has_revealable_hidden());
     assert!(
         tracker
             .game()
