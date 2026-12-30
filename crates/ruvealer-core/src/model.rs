@@ -132,12 +132,16 @@ impl Player {
     /// Tracker.gg profile for a visible (or revealed) Riot ID.
     pub fn tracker_url(&self, revealed: bool) -> Option<String> {
         let (name, tag) = self.riot_id(revealed)?;
-        Some(format!(
-            "https://tracker.gg/valorant/profile/riot/{}%23{}/overview",
-            encode(name.trim()),
-            encode(tag.trim())
-        ))
+        Some(tracker_profile_url(name, tag))
     }
+}
+
+pub(crate) fn tracker_profile_url(name: &str, tag: &str) -> String {
+    format!(
+        "https://tracker.gg/valorant/profile/riot/{}%23{}/overview",
+        encode(name.trim()),
+        encode(tag.trim())
+    )
 }
 
 fn encode(s: &str) -> String {

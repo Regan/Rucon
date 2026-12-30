@@ -5,7 +5,7 @@ use crate::client::Riot;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, env, fs, path::PathBuf};
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub(crate) struct Catalog {
     agents: HashMap<String, String>,
     maps: HashMap<String, String>,

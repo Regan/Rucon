@@ -1,5 +1,8 @@
 use super::Preview;
-use crate::{Career, Match, Mode, Phase, Player, Stats};
+use crate::{
+    Career, HistoryEntry, HistoryState, Match, Mode, Outcome, Phase, Player, ScoreboardPlayer,
+    Stats,
+};
 
 // Fictional players, only shown with the --preview or --select flags.
 pub(super) fn sample(preview: Preview) -> Match {
@@ -57,4 +60,114 @@ pub(super) fn sample(preview: Preview) -> Match {
         score: (phase == Phase::Live).then_some([8, 6]),
         players,
     }
+}
+
+pub(super) fn sample_history() -> HistoryState {
+    let players = vec![
+        ScoreboardPlayer {
+            puuid: "p0".into(),
+            name: "Kestrel#007".into(),
+            agent: "Jett".into(),
+            local: true,
+            teammate: true,
+            party: Some(0),
+            rank: Some(22),
+            kills: 24,
+            deaths: 14,
+            assists: 5,
+            acs: 278,
+            hs: 32,
+            adr: 174,
+        },
+        ScoreboardPlayer {
+            puuid: "p1".into(),
+            name: "Orbit#SUN".into(),
+            agent: "Omen".into(),
+            local: false,
+            teammate: true,
+            party: Some(0),
+            rank: Some(21),
+            kills: 18,
+            deaths: 15,
+            assists: 9,
+            acs: 224,
+            hs: 25,
+            adr: 146,
+        },
+        ScoreboardPlayer {
+            puuid: "p2".into(),
+            name: "Nova#321".into(),
+            agent: "Sova".into(),
+            local: false,
+            teammate: true,
+            party: None,
+            rank: Some(20),
+            kills: 15,
+            deaths: 16,
+            assists: 11,
+            acs: 198,
+            hs: 21,
+            adr: 132,
+        },
+        ScoreboardPlayer {
+            puuid: "p3".into(),
+            name: "Solstice#003".into(),
+            agent: "Raze".into(),
+            local: false,
+            teammate: false,
+            party: Some(1),
+            rank: Some(23),
+            kills: 21,
+            deaths: 17,
+            assists: 4,
+            acs: 252,
+            hs: 28,
+            adr: 161,
+        },
+        ScoreboardPlayer {
+            puuid: "p4".into(),
+            name: "Pine#122".into(),
+            agent: "Breach".into(),
+            local: false,
+            teammate: false,
+            party: Some(1),
+            rank: Some(20),
+            kills: 13,
+            deaths: 18,
+            assists: 8,
+            acs: 174,
+            hs: 19,
+            adr: 115,
+        },
+    ];
+    HistoryState::Ready(vec![
+        HistoryEntry {
+            match_id: "sample-m1".into(),
+            map: "Ascent".into(),
+            mode: Mode::Competitive,
+            started_ms: 0,
+            outcome: Outcome::Win,
+            score: [13, 9],
+            local_agent: "Jett".into(),
+            local_kda: [24, 14, 5],
+            local_acs: 278,
+            local_hs: 32,
+            local_rank: Some(22),
+            players: players.clone(),
+        },
+        HistoryEntry {
+            match_id: "sample-m2".into(),
+            map: "Pearl".into(),
+            mode: Mode::Swiftplay,
+            started_ms: 0,
+            outcome: Outcome::Loss,
+            score: [3, 5],
+            local_agent: "Clove".into(),
+            local_kda: [9, 7, 3],
+            local_acs: 245,
+            local_hs: 27,
+            local_rank: Some(22),
+            players,
+        },
+    ])
 }

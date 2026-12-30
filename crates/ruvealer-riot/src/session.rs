@@ -5,9 +5,10 @@ use crate::{
     careers::Careers,
     catalog::Catalog,
     client::{Error, Result, Riot},
+    match_history::MatchHistory,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use ruvealer_core::{Match, Mode, Phase, Player};
+use ruvealer_core::{HistoryState, Match, Mode, Phase, Player};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -227,6 +228,7 @@ impl CoreCache {
 pub(crate) struct Session {
     riot: Arc<Riot>,
     careers: Careers,
+    history: MatchHistory,
     catalog: Catalog,
     catalog_at: Instant,
     names: HashMap<String, Option<String>>,
@@ -243,7 +245,8 @@ impl Session {
         let catalog = Catalog::load(&riot);
         riot.set_version(catalog.version());
         Self {
-            careers: Careers::new(riot.clone(), wake),
+            careers: Careers::new(riot.clone(), wake.clone()),
+            history: MatchHistory::new(riot.clone(), catalog.clone(), wake),
             riot,
             catalog,
             catalog_at: Instant::now(),
@@ -255,6 +258,14 @@ impl Session {
             roster: Roster::default(),
             next_fetch: Instant::now(),
         }
+    }
+
+    pub(crate) fn request_history(&self) {
+        self.history.request();
+    }
+
+    pub(crate) fn history_state(&self) -> HistoryState {
+        self.history.state()
     }
 
     /// Refreshes remote state when due, then rebuilds the match from caches.
@@ -307,6 +318,7 @@ impl Session {
     fn fetch(&mut self) -> Result<Duration> {
         if self.catalog.is_empty() && self.catalog_at.elapsed() > CATALOG_RETRY {
             self.catalog = Catalog::load(&self.riot);
+            self.history.update_catalog(&self.catalog);
             self.catalog_at = Instant::now();
         }
         let presence = self.presence()?;

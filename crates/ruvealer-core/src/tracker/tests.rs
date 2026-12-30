@@ -9,6 +9,7 @@ fn update(phase: Phase) -> Update {
             ..Default::default()
         },
         connection: Connection::Connected,
+        ..Default::default()
     }
 }
 
@@ -57,6 +58,23 @@ fn reveal_survives_select_to_live_and_resets_in_menus() {
     assert!(tracker.revealed());
     tracker.receive(update(Phase::Waiting));
     assert!(!tracker.revealed());
+}
+
+#[test]
+fn history_tab_and_match_selection_work_independently_of_live_phase() {
+    let mut tracker = Tracker::new(Some(Preview::Live));
+    assert_eq!(tracker.tab(), Tab::Live);
+    assert!(!tracker.history().entries().is_empty());
+    let first_id = tracker.history().entries()[0].match_id.clone();
+    tracker.open_match(first_id.clone());
+    assert_eq!(tracker.tab(), Tab::History);
+    assert_eq!(tracker.selected_match(), Some(first_id.as_str()));
+    tracker.close_match();
+    assert_eq!(tracker.selected_match(), None);
+    tracker.open_match(first_id);
+    tracker.set_tab(Tab::Live);
+    assert_eq!(tracker.tab(), Tab::Live);
+    assert_eq!(tracker.selected_match(), None);
 }
 
 #[test]

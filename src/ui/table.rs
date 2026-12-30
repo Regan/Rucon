@@ -13,11 +13,11 @@ const RANK_WIDTH: f32 = 144.;
 const PEAK_WIDTH: f32 = 136.;
 const PARTY_COLORS: [u32; 5] = [MINT, GOLD, 0xb59aff, 0xff7ea8, 0x70dcea];
 
-fn party_color(id: u8) -> u32 {
+pub(super) fn party_color(id: u8) -> u32 {
     PARTY_COLORS[usize::from(id) % PARTY_COLORS.len()]
 }
 
-fn rank(tier: Option<u8>, rr: Option<u16>) -> Div {
+pub(super) fn rank(tier: Option<u8>, rr: Option<u16>) -> Div {
     let Some(t) = tier.filter(|t| (3..=27).contains(t)) else {
         if tier == Some(0) {
             let mut r = row().gap(px(7.));

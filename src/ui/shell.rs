@@ -1,14 +1,15 @@
 use super::{
     TrackerWindow, art,
-    components::{bold, label, row},
+    components::{bold, button, label, row},
     theme::*,
 };
 use gpui::{prelude::*, *};
-use ruvealer_core::{Connection, Phase};
+use ruvealer_core::{Connection, HistoryState, Phase, Tab};
 
 impl TrackerWindow {
-    pub(super) fn header(&self) -> Div {
+    pub(super) fn header(&self, cx: &Context<Self>) -> Div {
         let phase = self.tracker.game().phase;
+        let tab = self.tracker.tab();
         let (status, color) = if self.tracker.previewing() {
             ("Sample data", GOLD)
         } else {
@@ -23,6 +24,24 @@ impl TrackerWindow {
                 },
             }
         };
+        let live_tab = button("tab-live", "Live", tab == Tab::Live).on_click(cx.listener(
+            |window, _, _, cx| {
+                window.tracker.set_tab(Tab::Live);
+                cx.notify();
+            },
+        ));
+        let history_tab = button("tab-history", "Match History", tab == Tab::History).on_click(
+            cx.listener(|window, _, _, cx| {
+                window.tracker.set_tab(Tab::History);
+                if matches!(
+                    window.tracker.history(),
+                    HistoryState::Idle | HistoryState::Error(_)
+                ) {
+                    window.request_history();
+                }
+                cx.notify();
+            }),
+        );
         row()
             .h(px(60.))
             .flex_shrink_0()
@@ -37,7 +56,8 @@ impl TrackerWindow {
                     .child(art::mark())
                     .child(bold("RUVEALER", 18., TEXT))
                     .child(div().mx(px(6.)).w(px(1.)).h(px(18.)).bg(rgb(0x344352)))
-                    .child(bold("VALORANT", 11., MID)),
+                    .child(bold("VALORANT", 11., MID))
+                    .child(row().ml(px(18.)).gap(px(8.)).child(live_tab).child(history_tab)),
             )
             .child(
                 row()

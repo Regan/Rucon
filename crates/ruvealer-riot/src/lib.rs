@@ -8,14 +8,16 @@
 mod careers;
 mod catalog;
 mod client;
+mod match_history;
 mod session;
 
 use client::{Error, Riot};
-use ruvealer_core::{Connection, Match, MatchSource, Update};
+use ruvealer_core::{Connection, HistoryState, Match, MatchSource, Update};
 use session::Session;
 use std::{
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
     thread,
@@ -26,23 +28,39 @@ const RECONNECT: Duration = Duration::from_secs(3);
 
 pub struct RiotSource {
     rx: Receiver<Update>,
+    history_flag: Arc<AtomicBool>,
+    wake_tx: Arc<std::sync::Mutex<Option<Sender<()>>>>,
 }
 
 impl RiotSource {
     /// Starts the polling thread. It stops when this value is dropped.
     pub fn start() -> Self {
         let (tx, rx) = channel();
+        let history_flag = Arc::new(AtomicBool::new(false));
+        let wake_tx = Arc::new(std::sync::Mutex::new(None));
+        let (flag, wake_slot) = (history_flag.clone(), wake_tx.clone());
         thread::Builder::new()
             .name("riot-session".into())
-            .spawn(move || run(&tx))
+            .spawn(move || run(&tx, &flag, &wake_slot))
             .expect("failed to start the Riot session thread");
-        Self { rx }
+        Self {
+            rx,
+            history_flag,
+            wake_tx,
+        }
     }
 }
 
 impl MatchSource for RiotSource {
     fn poll(&mut self) -> Option<Update> {
         self.rx.try_iter().last()
+    }
+
+    fn request_history(&mut self) {
+        self.history_flag.store(true, Ordering::SeqCst);
+        if let Some(wake) = self.wake_tx.lock().unwrap().as_ref() {
+            let _ = wake.send(());
+        }
     }
 }
 
@@ -64,6 +82,12 @@ impl Sink<'_> {
     fn last_game(&self) -> Match {
         self.last.as_ref().map(|u| u.game.clone()).unwrap_or_default()
     }
+    fn last_history(&self) -> HistoryState {
+        self.last
+            .as_ref()
+            .map(|u| u.history.clone())
+            .unwrap_or_default()
+    }
 }
 
 fn closed(e: &Error) -> Connection {
@@ -74,7 +98,11 @@ fn closed(e: &Error) -> Connection {
     }
 }
 
-fn run(tx: &Sender<Update>) {
+fn run(
+    tx: &Sender<Update>,
+    history_flag: &AtomicBool,
+    wake_slot: &std::sync::Mutex<Option<Sender<()>>>,
+) {
     let mut sink = Sink { tx, last: None };
     loop {
         let riot = match Riot::connect() {
@@ -83,6 +111,7 @@ fn run(tx: &Sender<Update>) {
                 let update = Update {
                     game: Match::default(),
                     connection: closed(&e),
+                    history: HistoryState::Idle,
                 };
                 if !sink.send(update) {
                     return;
@@ -92,22 +121,27 @@ fn run(tx: &Sender<Update>) {
             }
         };
         let (wake_tx, wake) = channel();
+        *wake_slot.lock().unwrap() = Some(wake_tx.clone());
         let mut session = Session::new(riot, wake_tx);
         let mut failures = 0u32;
         loop {
+            if history_flag.swap(false, Ordering::SeqCst) {
+                session.request_history();
+            }
             match session.tick() {
                 Ok((game, delay)) => {
                     failures = 0;
                     let update = Update {
                         game,
                         connection: Connection::Connected,
+                        history: session.history_state(),
                     };
                     if !sink.send(update) {
                         return;
                     }
-                    // Career workers wake the loop early so results appear promptly.
+                    // Career / history workers wake the loop early so results appear promptly.
                     if wake.recv_timeout(delay).is_ok() {
-                        thread::sleep(Duration::from_millis(150));
+                        thread::sleep(Duration::from_millis(120));
                         while wake.try_recv().is_ok() {}
                     }
                 }
@@ -115,6 +149,7 @@ fn run(tx: &Sender<Update>) {
                     sink.send(Update {
                         game: Match::default(),
                         connection: closed(&e),
+                        history: HistoryState::Idle,
                     });
                     break;
                 }
@@ -125,6 +160,7 @@ fn run(tx: &Sender<Update>) {
                         let update = Update {
                             game: sink.last_game(),
                             connection: closed(&e),
+                            history: sink.last_history(),
                         };
                         if !sink.send(update) {
                             return;
@@ -141,6 +177,7 @@ fn run(tx: &Sender<Update>) {
                 }
             }
         }
+        *wake_slot.lock().unwrap() = None;
         thread::sleep(RECONNECT);
     }
 }
