@@ -1,58 +1,75 @@
 # Rucon architecture
 
-[Back to the README](../README.md) · [Workspace](#workspace) · [Live updates](#live-updates) · [Career stats](#career-stats) · [Overlay](#overlay) · [Local storage](#local-storage) · [Module index](#module-index)
+[Back to the README](../README.md) · [Workspace](#workspace) · [Data sources](#data-sources) · [Live updates](#live-updates) · [Career stats](#career-stats) · [Match history](#match-history) · [Overlay](#overlay) · [Local storage](#local-storage) · [Module index](#module-index)
 
-Rucon is a Windows desktop application built with Rust and GPUI. The desktop window and overlay share a single match state. The Riot integration owns network and disk access. The core library defines what each update means and how it changes the interface.
+Rucon tracks VALORANT matches in a native Windows app. The desktop window and overlay render the same state. One background session owns the Riot Client connection, fetches match records and manages the caches. Opening the overlay adds a view to the running session.
 
 ## Workspace
 
-![Rucon workspace showing the GPUI application, core rules and Riot integration](images/architecture.png)
+The [workspace manifest](../Cargo.toml) defines the shared version, dependencies and lints. All three crates inherit `unsafe_code = "forbid"`. The arrows show which crates depend on each other.
 
-| Directory | Cargo package | Workspace dependencies |
-|---|---|---|
-| [`crates/rucon-app`](../crates/rucon-app) | `rucon` | `rucon-core`, `rucon-riot` |
-| [`crates/rucon-riot`](../crates/rucon-riot) | `rucon-riot` | `rucon-core` |
-| [`crates/rucon-core`](../crates/rucon-core) | `rucon-core` | None |
+```mermaid
+flowchart LR
+    App["rucon · GPUI desktop and overlay"] --> Core["rucon-core · Match rules and interfaces"]
+    App --> Riot["rucon-riot · Client, workers and storage"]
+    Riot --> Core
+```
 
-The [workspace manifest](../Cargo.toml) defines the shared version, dependency versions and lints. All three crates inherit `unsafe_code = "forbid"`. The desktop package and its binary are both named `rucon`. Run `cargo build --release --locked -p rucon` to produce `target\release\rucon.exe`.
+| Manifest | Cargo package | Rust target | Responsibility |
+|---|---|---|---|
+| [crates/rucon-app](../crates/rucon-app/Cargo.toml) | `rucon` | `rucon` binary | Owns the GPUI event loop, views and global shortcut. |
+| [crates/rucon-riot](../crates/rucon-riot/Cargo.toml) | `rucon-riot` | `rucon_riot` library | Translates Riot responses into core types and runs background work. |
+| [crates/rucon-core](../crates/rucon-core/Cargo.toml) | `rucon-core` | `rucon_core` library | Defines match state, statistics, party grouping and overlay rules. It has no external dependencies. |
 
-[`main.rs`](../crates/rucon-app/src/main.rs) connects the two [core interfaces](../crates/rucon-core/src/ports/mod.rs) returned by `RiotSource::start()` to the GPUI store.
+Cargo takes the package and binary names from the app manifest. Run `cargo run --package rucon --bin rucon` from the workspace root or use the [RustRover configuration](../README.md#running-from-rustrover). Run `cargo test -p rucon-core --locked` to check domain rules without compiling GPUI or starting VALORANT.
 
-- **MatchEvents** delivers complete snapshots containing the current match, connection status, personal history and display mode.
+### Startup and ownership
+
+[`main.rs`](../crates/rucon-app/src/main.rs) starts [`RiotSource`](../crates/rucon-riot/src/lib.rs) once. It passes two [core interfaces](../crates/rucon-core/src/ports/mod.rs) to `AppStore` and keeps the returned `SessionGuard` alive until GPUI exits.
+
+- **MatchEvents** delivers the latest complete snapshot of the match, connection status, personal history and display mode.
 - **MatchCommands** queues requests to refresh personal history or fill in missing ranks for a selected scoreboard.
+- **SessionGuard** closes the mailbox and joins the supervisor on shutdown.
 
-The core has no external dependencies. Run `cargo test -p rucon-core --locked` to test its rules without compiling GPUI or connecting to a running client.
+## Data sources
+
+| Source | What Rucon uses it for |
+|---|---|
+| Local Riot Client | [Session access](../crates/rucon-riot/src/transport/client.rs), presence information and change notifications. |
+| VALORANT services | Pregame and live rosters, parties, player names, ranks, seasons, match lists and match details. |
+| VALORANT-API | The [catalog](../crates/rucon-riot/src/storage/catalog.rs) fetches agent names, map names and version metadata. The desktop build embeds the agent portraits and rank icons. |
+| Local VALORANT settings | The display mode watcher reads the game configuration to decide whether to enable the overlay. |
+
+Player and match links open Tracker.gg in the default browser. The career workers calculate statistics from Riot match records.
 
 ## Live updates
 
-![How the Riot session and background workers deliver snapshots to the two GPUI windows](images/data-flow.png)
-
-The diagrams capture an earlier version of the design. The module index and runtime behavior below describe the current implementation. Treat latency figures as illustrative. Actual timing depends on the client, cached data, network availability and rate limits.
-
 ### From agent select to a rendered row
 
-1. A local WebSocket event marks the session for refresh. The session checks the current game phase and reads the relevant roster. Scheduled checks also run if no event arrives.
-2. The session starts career work while it resolves names and party information. Agent select supplies teammates. The live match can add opponents. Deathmatch uses a single lobby table.
-3. `SnapshotSink` skips identical updates. `RiotEvents::next_update` waits on a single-slot mailbox. During bursts, a new snapshot replaces the pending one. GPUI runs the blocking wait on its background executor.
-4. [`AppStore`](../crates/rucon-app/src/ui/store.rs) passes the snapshot to `Tracker::receive` and evaluates the overlay and hotkey state. Both windows observe the same store. The overlay only redraws when its roster revision or hotkey changes. Scoreboards are immutable shared snapshots, so live score updates can reuse an entire history list. Worker completions can update individual rows as results become available.
+1. The [local WebSocket](../crates/rucon-riot/src/transport/ws.rs) tells the session when presence or client state changes. [`LiveSession`](../crates/rucon-riot/src/services/session.rs) reads local presence for the phase, queue and score, when available. It also checks on a schedule in case an event is missed.
+2. The session retrieves the roster from VALORANT services. Agent select supplies the allied team. The live match can supply both teams. The session starts career requests while it resolves names and party membership. The [roster builder](../crates/rucon-riot/src/services/session/roster.rs) groups teammates and opponents, or builds one table for Deathmatch.
+3. `SnapshotSink` skips identical snapshots. The [mailbox](../crates/rucon-riot/src/runtime.rs) holds one pending update. A newer snapshot replaces an unread one, so the UI can skip intermediate states during a burst of results.
+4. GPUI waits for updates on a background executor. [`AppStore`](../crates/rucon-app/src/ui/store.rs) passes each snapshot to `Tracker::receive` and applies overlay and shortcut changes. The overlay observes the roster revision and hotkey. A score update can reuse the shared history list.
 
 ```mermaid
 sequenceDiagram
     participant Client as Riot Client
     participant Session as LiveSession
     participant Workers as Career workers
+    participant Mailbox as Latest snapshot
     participant Store as AppStore
-    participant UI as Window and overlay
-    Client->>Session: Presence or session change
-    Session->>Workers: Request ranks and recent games
-    Session->>Store: Publish available roster
-    Store->>UI: Render current state
-    loop As more data arrives
-        Workers-->>Session: Notify session of new results
-        Session->>Store: Publish changed snapshot
-        Store->>UI: Refresh views
+    Client->>Session: Presence change
+    Session->>Workers: Queue rank and game lookups
+    Session->>Mailbox: Publish available roster
+    Mailbox-->>Store: Deliver current snapshot
+    loop As results arrive
+        Workers-->>Session: Signal new results
+        Session->>Mailbox: Replace pending snapshot if changed
+        Mailbox-->>Store: Deliver latest snapshot
     end
 ```
+
+The session reuses a live roster until the map or queue changes, or the score resets to 0–0 after at least one round. Without presence data it can reuse a live roster for up to 15 seconds. Returning to the menus clears the pregame ID and live roster cache.
 
 ### Background work
 
@@ -64,29 +81,53 @@ sequenceDiagram
 | `riot-career-0..3` | Shares a priority queue for ranks, recent match IDs and missing details. |
 | `riot-history` | Loads personal history and uses up to four scoped workers to fill in ranks for a scoreboard. |
 
-The [default configuration](../crates/rucon-riot/src/config.rs) sets a 1.5-second agent select check. With a connected WebSocket, the menu and live match fallback interval is 10 seconds. Without it, menu checks run every 2 seconds and live checks every 3 seconds. The session can wake sooner for events or commands. It reuses a matching live roster when possible.
+The [default configuration](../crates/rucon-riot/src/config.rs) sets a 1.5-second agent select check. With a connected WebSocket, the menu and live match fallback interval is 10 seconds. Without it, menu checks run every 2 seconds and live checks every 3 seconds. Events and commands can wake the session sooner. The supervisor groups worker notifications that arrive close together, with a default delay of 60 ms when no commands are pending.
 
 ### Session lifetime
 
-The application owns a session guard for the lifetime of the GPUI event loop. Closing the mailbox wakes a blocked reader and signals the session supervisor. When a session ends, the supervisor cancels queued work, waits for active workers and flushes pending match summaries. An HTTP request already in progress may take until its timeout to finish.
+Closing the mailbox wakes a blocked reader and signals the session supervisor. When a session ends, the supervisor cancels queued work, waits for active workers and flushes pending match summaries. An HTTP request already in progress may take until its timeout to finish.
 
-The event source uses live data only. Offline tests provide synthetic match records through the same repository interface used by the network adapter.
+The application always starts the live source. Offline tests supply synthetic records through the same repository interface as the network adapter.
 
 ## Career stats
 
-![The three career queue priorities for rank, recent match IDs and match details](images/career-pipeline.png)
-
-The [career queue](../crates/rucon-riot/src/services/careers/queue.rs) gives pending rank lookups priority over history lists, then processes missing match details in passes across players. A player with five missing matches need not finish loading before another player gets a first result.
+The [career queue](../crates/rucon-riot/src/services/careers/queue.rs) prioritizes pending rank lookups, followed by history lists and then match details. Workers process missing details in passes across players. This lets several rows show their first results while other matches are still loading.
 
 1. **Rank** comes from the shared rank directory. Current RR and peak rank are independent of the recent match sample.
 2. **Recent games** come from the selected career queue. The worker requests up to `HISTORY_LIMIT` IDs, currently five. [Mode::career_mode](../crates/rucon-core/src/domain/match_state.rs) maps custom games, Deathmatch and unknown queues to Competitive.
-3. **Details** come from the shared match cache when possible. Career workers serialize missing detail requests and use a 60 ms pacing delay. Rate limits and unavailable records can leave a partial sample. The Games column reports the number actually summarized.
+3. **Details** come from the shared match cache when possible. Rate limits and unavailable records can leave a partial sample. The Games column reports the number actually summarized.
 
 [`summarize`](../crates/rucon-core/src/domain/stats.rs) skips games with zero rounds and uses the newest eligible records. It divides total kills by total deaths with a minimum denominator of one, combat score by rounds, and head hits by all recorded hits. With no hit locations, headshot percentage is absent. Wins are counted per game.
 
-The [match repository](../crates/rucon-riot/src/repositories/matches.rs) serializes network misses across both the career and personal history services. It checks the five-entry response cache again after acquiring the request lock. A rate limit pauses new requests. Three consecutive transport failures also open the circuit for 15 seconds. Cached responses remain available.
-
 Career requests carry a generation number. Late results from a superseded request cannot overwrite a replacement. Ready and empty results stay associated with the current match. A new match can reuse results for up to five minutes. Unavailable results become eligible for retry after 60 seconds and stalled loads after 90 seconds.
+
+## Match history
+
+The [history service](../crates/rucon-riot/src/services/history/mod.rs) loads cached scoreboards for the active account when the session starts. Opening **Match History** from an idle or error state requests a list. **Refresh** requests it again. The service asks for the latest 12 matches across queues and publishes available scoreboards as it goes. Selecting a match queues missing rank and RR lookups for that scoreboard.
+
+| | Live roster | Personal match history |
+|---|---|---|
+| Scope | Each player in the current lobby | Signed-in player |
+| Requested records | Up to five per player in the selected career queue | Up to 12 across queues per refresh |
+| Result | Aggregated recent statistics | One scoreboard per match |
+| Disk cache | Up to 500 compact match summaries | Up to 30 scoreboards |
+
+### Shared match requests
+
+```mermaid
+flowchart TD
+    Career["Career workers"] -->|Missing summary| Repo["MatchRepository"]
+    History["History worker"] -->|Missing scoreboard| Repo
+    Repo -->|Cache hit| Result["Shared match result"]
+    Repo -->|Cache miss| Gate["Wait for request lock and check cache again"]
+    Gate -->|Another worker filled the cache| Result
+    Gate -->|Still missing and requests allowed| Riot["VALORANT match details"]
+    Riot --> Result
+```
+
+The [match repository](../crates/rucon-riot/src/repositories/matches.rs) keeps five recent results in memory. It serializes network requests and waits 60 ms before each new lookup. Rechecking the cache under the lock lets two workers requesting the same match share a response.
+
+If a request still returns a rate limit after retries, the repository pauses new requests for the longer of 15 seconds and the server’s requested delay. Three consecutive transport failures also pause requests for 15 seconds. Cached results remain available during a pause. Failed lookups expire after 15 seconds.
 
 ## Overlay
 
@@ -104,7 +145,7 @@ The connected session checks for display mode changes on a 400 ms schedule using
 
 ## Local storage
 
-[`AppPaths::from_env`](../crates/rucon-riot/src/config.rs) places all three cache files under `%LOCALAPPDATA%\Rucon\`. The renamed build starts a new cache directory and leaves older directories untouched. These files may contain player IDs, ranks, party information and match results.
+[`AppPaths::from_env`](../crates/rucon-riot/src/config.rs) places all three cache files under `%LOCALAPPDATA%\Rucon\`. These files may contain player IDs, ranks, party information and match results.
 
 | File | Contents | Retention |
 |---|---|---|
@@ -114,7 +155,9 @@ The connected session checks for display mode changes on a 400 ms schedule using
 
 The in-memory match cache evicts the least recently used record when full. A pair index counts shared parties across retained matches. Removing a match decrements its counts. Grouping honors conflicting live party IDs even when historical links include a third player. Names, ranks and career records each have a 1,000-entry budget. Personal history checks the local player ID before reusing cached scoreboards.
 
-Career workers share immutable summaries with the disk writer. [The storage helper](../crates/rucon-riot/src/storage/mod.rs) reads legacy JSON, writes schema version 1 and caps each file at 16 MiB. It writes a unique sibling file before replacing the destination. If a write fails, the old file remains intact. Opt-in diagnostics record error categories without serializing player data or connection details.
+Career workers share immutable summaries with the disk writer. [The storage helper](../crates/rucon-riot/src/storage/mod.rs) reads legacy JSON, writes schema version 1 and caps each file at 16 MiB. It writes a unique sibling file before replacing the destination. If a write fails, the old file remains intact.
+
+Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log timestamps and event names in the same directory. The logger truncates `diagnostics.log` on the next entry after it reaches 256 KiB.
 
 ## Module index
 
@@ -155,12 +198,13 @@ Career workers share immutable summaries with the disk writer. [The storage help
 | [`services/careers/`](../crates/rucon-riot/src/services/careers/) | 4-worker priority pool (`mod.rs`) with off-lock disk saves and 3-stage `SharedQueue` (`queue.rs`). |
 | [`services/history/`](../crates/rucon-riot/src/services/history/) | Disk-cached personal match history loader and parallel rank lookups (`mod.rs`), plus pure DTO → scoreboard translation (`scoreboard.rs`). |
 | [`services/session.rs`](../crates/rucon-riot/src/services/session.rs) | `LiveSession` orchestrator with WebSocket updates, background lookups, roster reuse and Deathmatch handling. |
-| [`lib.rs`](../crates/rucon-riot/src/lib.rs) | Supervised `RiotSource` adapter returning `(RiotEvents, RiotCommands)`. |
+| [`lib.rs`](../crates/rucon-riot/src/lib.rs) | Session supervisor, snapshot deduplication and `RiotSource::start()` returning `(RiotEvents, RiotCommands, SessionGuard)`. |
 
 ### rucon-app
 
 | Module | Responsibility |
 |---|---|
+| [`main.rs`](../crates/rucon-app/src/main.rs) | Starts the Riot session, creates the shared store and opens the main GPUI window. |
 | [`build.rs`](../crates/rucon-app/build.rs) | Build script for 30 agent portraits (`96×96`), 26 rank emblems (`64×64`), and the Windows icon. |
 | [`assets/`](../crates/rucon-app/src/assets/) | `OnceLock<Arc<Image>>` binary-searched asset decoders and GPUI vector canvases (`brand_mark`, `radar`, `party_rail`). |
 | [`hotkey.rs`](../crates/rucon-app/src/hotkey.rs) | `GlobalHotkey` wrapping Win32 `RegisterHotKey` (`Alt+R` with automatic fallback chain). |
@@ -171,3 +215,10 @@ Career workers share immutable summaries with the disk writer. [The storage help
 | [`ui/overlay.rs`](../crates/rucon-app/src/ui/overlay.rs) | `OverlayWindow` borderless always-on-top (`WindowKind::PopUp`, `focus: false`) centered roster overlay. |
 | [`ui/views/`](../crates/rucon-app/src/ui/views/) | `header`, `waiting`, `roster` (shared by main window & overlay), and `history/` (`mod`, `list`, `scoreboard`). |
 | [`ui/components/player_table.rs`](../crates/rucon-app/src/ui/components/player_table.rs) | Shared identity cells, party brackets and column widths. |
+
+<details>
+  <summary>Earlier design diagrams</summary>
+
+The original [workspace](images/architecture.png), [event flow](images/data-flow.png) and [career queue](images/career-pipeline.png) diagrams predate the single-slot mailbox and shared match repository. They are retained for comparison. The diagrams above describe the current implementation.
+
+</details>

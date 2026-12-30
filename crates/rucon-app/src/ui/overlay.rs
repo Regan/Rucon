@@ -38,7 +38,7 @@ impl OverlayWindow {
         .detach();
         let close_store = store.clone();
         window.on_window_should_close(cx, move |_, cx| {
-            close_store.update(cx, AppStore::on_overlay_closed_externally);
+            close_store.update(cx, AppStore::on_overlay_closed);
             true
         });
         Self {
@@ -99,8 +99,11 @@ impl Render for OverlayWindow {
             button("overlay-close", "✕", false)
                 .h(px(26.))
                 .px(px(9.))
-                .on_click(move |_, _, cx| {
-                    dismiss_store.update(cx, AppStore::dismiss_overlay);
+                .on_click(move |_, window, cx| {
+                    // GPUI already borrowed this window to dispatch the click.
+                    // Looking it up again through its handle would fail.
+                    window.remove_window();
+                    dismiss_store.update(cx, AppStore::on_overlay_closed);
                 }),
         );
 

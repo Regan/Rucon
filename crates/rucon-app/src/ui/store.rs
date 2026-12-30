@@ -143,13 +143,9 @@ impl AppStore {
         cx.notify();
     }
 
-    pub(crate) fn dismiss_overlay(&mut self, cx: &mut Context<Self>) {
-        let effect = self.overlay.dismiss();
-        self.apply_overlay_effect(effect, cx);
-        cx.notify();
-    }
-
-    pub(crate) fn on_overlay_closed_externally(&mut self, cx: &mut Context<Self>) {
+    /// The popup is already closing, either from its own button or a native close.
+    pub(crate) fn on_overlay_closed(&mut self, cx: &mut Context<Self>) {
+        self._open_overlay_task = None;
         self.overlay_window = None;
         let _ = self.overlay.dismiss();
         cx.notify();
@@ -219,6 +215,54 @@ impl AppStore {
         self._open_overlay_task = None;
         if let Some(handle) = self.overlay_window.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppStore;
+    use crate::ui::{TrackerWindow, layout};
+    use gpui::{AppContext, Modifiers, Task, TestAppContext, VisualTestContext, point, px, size};
+    use rucon_core::{MatchCommands, OverlayState, Tracker};
+
+    struct NoCommands;
+    impl MatchCommands for NoCommands {}
+
+    #[gpui::test]
+    fn close_button_removes_only_the_popup_and_allows_reopening(cx: &mut TestAppContext) {
+        // Exercise the actual windows without a live session or a system-wide hotkey.
+        let store = cx.new(|_| AppStore {
+            tracker: Tracker::default(),
+            overlay: OverlayState::new(),
+            commands: Box::new(NoCommands),
+            overlay_window: None,
+            hotkey: None,
+            _events_task: Task::ready(()),
+            _hotkey_task: None,
+            _open_overlay_task: None,
+        });
+        let height = store.read_with(cx, |s, _| layout::window_height(s.tracker()));
+        let main = cx.open_window(size(px(layout::WINDOW_WIDTH), px(height)), |window, cx| {
+            TrackerWindow::new(store.clone(), height as u32, window, cx)
+        });
+        for _ in 0..2 {
+            store.update(cx, AppStore::toggle_overlay);
+            cx.run_until_parked();
+            let handle = store.read_with(cx, |s, _| s.overlay_window.unwrap());
+            assert_eq!(cx.windows().len(), 2);
+            let mut popup = VisualTestContext::from_window(handle.into(), cx);
+            // Click inside the rightmost header button, past the 18 px outer padding.
+            let close = point(
+                px(layout::OVERLAY_WIDTH - 32.),
+                px(layout::OVERLAY_HEADER_HEIGHT / 2.),
+            );
+            popup.simulate_click(close, Modifiers::default());
+            assert_eq!(cx.windows(), vec![main.into()]);
+            store.read_with(cx, |s, _| {
+                assert!(!s.overlay.visible());
+                assert!(s.overlay_window.is_none());
+            });
         }
     }
 }
