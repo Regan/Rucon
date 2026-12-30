@@ -31,16 +31,17 @@ fn main() {
         if path.extension().and_then(|v| v.to_str()) != Some("png") {
             continue;
         }
-        let tier: u8 = path.file_stem().unwrap().to_str().unwrap().parse().unwrap();
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let tier = rank_tier(name).unwrap_or_else(|| panic!("unknown rank asset: {name}"));
         let icon =
             image::open(&path)
                 .unwrap()
                 .resize_exact(64, 64, image::imageops::FilterType::Lanczos3);
-        icon.save(out.join(format!("rank_{tier}.png"))).unwrap();
+        icon.save(out.join(format!("rank_{name}.png"))).unwrap();
         ranks.push((
             tier,
             format!(
-                r#"({tier}u8, include_bytes!(concat!(env!("OUT_DIR"), "/rank_{tier}.png")) as &[u8])"#
+                r#"({tier}u8, include_bytes!(concat!(env!("OUT_DIR"), "/rank_{name}.png")) as &[u8])"#
             ),
         ));
     }
@@ -73,4 +74,31 @@ fn main() {
     } else {
         println!("cargo:warning=Could not build Windows icon, continuing without it");
     }
+}
+
+fn rank_tier(name: &str) -> Option<u8> {
+    match name {
+        "unranked" => return Some(0),
+        "radiant" => return Some(27),
+        _ => {}
+    }
+    let (group, div) = name.rsplit_once('_')?;
+    let base = match group {
+        "iron" => 3,
+        "bronze" => 6,
+        "silver" => 9,
+        "gold" => 12,
+        "platinum" => 15,
+        "diamond" => 18,
+        "ascendant" => 21,
+        "immortal" => 24,
+        _ => return None,
+    };
+    let offset = match div {
+        "1" => 0,
+        "2" => 1,
+        "3" => 2,
+        _ => return None,
+    };
+    Some(base + offset)
 }
