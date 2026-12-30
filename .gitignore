@@ -1,0 +1,9 @@
+/target
+/build.log
+/dist
+/.idea/
+/.vscode/
+*.pdb
+/Ruvealer-match.json
+/Ruvealer-profiles.json
+/ShooterGame*.log

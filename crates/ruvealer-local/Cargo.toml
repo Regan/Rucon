@@ -1,0 +1,16 @@
+[package]
+name = "ruvealer-local"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+ruvealer-core.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,0 +1,40 @@
+[workspace]
+members = ["crates/ruvealer-core", "crates/ruvealer-local"]
+default-members = [".", "crates/ruvealer-core", "crates/ruvealer-local"]
+resolver = "3"
+
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+
+[workspace.dependencies]
+ruvealer-core = { path = "crates/ruvealer-core" }
+ruvealer-local = { path = "crates/ruvealer-local" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[package]
+name = "ruvealer"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ruvealer-core.workspace = true
+ruvealer-local.workspace = true
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[build-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[profile.release]
+strip = "symbols"
+panic = "abort"
