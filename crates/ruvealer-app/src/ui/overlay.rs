@@ -7,7 +7,7 @@ use crate::{
     assets::vectors,
     ui::{
         components::{bold, button, label, row},
-        store::{AppStore, OVERLAY_AUTO_HIDE},
+        store::AppStore,
         theme::{colors, layout},
         views::roster,
     },
@@ -54,7 +54,6 @@ impl Render for OverlayWindow {
 
         let data = tracker.game();
         let phase = data.phase;
-        let auto_armed = store_ref.overlay().auto_hide_armed();
         let hotkey_label = store_ref.hotkey_label();
 
         let mut left = row().gap(px(10.)).child(vectors::brand_mark());
@@ -66,11 +65,9 @@ impl Render for OverlayWindow {
             left = left.child(roster::title_group(data));
         }
 
-        let hint_text = match (auto_armed, hotkey_label) {
-            (true, Some(hk)) => format!("Auto-hides in {}s  ·  {hk}", OVERLAY_AUTO_HIDE.as_secs()),
-            (true, None) => format!("Auto-hides in {}s", OVERLAY_AUTO_HIDE.as_secs()),
-            (false, Some(hk)) => format!("{hk} to hide"),
-            (false, None) => "Overlay".into(),
+        let hint_text = match hotkey_label {
+            Some(hk) => format!("{hk} to hide"),
+            None => "Overlay".into(),
         };
 
         let mut controls = row()

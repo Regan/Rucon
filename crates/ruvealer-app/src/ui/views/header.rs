@@ -3,7 +3,7 @@ use crate::{
     ui::{
         TrackerWindow,
         components::{bold, button, label, row, tooltip_view},
-        store::{AppStore, OVERLAY_AUTO_HIDE},
+        store::AppStore,
         theme::{colors, layout},
     },
 };
@@ -59,10 +59,6 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
         .on_click(cx.listener(|window, _, _, cx| window.toggle_overlay(cx)));
 
     let auto_enabled = overlay.auto_enabled();
-    let auto_tip = format!(
-        "Automatically show overlay in Agent Select & match loading screen, then hide after {}s.",
-        OVERLAY_AUTO_HIDE.as_secs()
-    );
     let auto_btn = button(
         "toggle-auto-overlay",
         if auto_enabled {
@@ -72,7 +68,13 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
         },
         auto_enabled,
     )
-    .tooltip(move |_, cx| tooltip_view("Auto-Show Overlay", auto_tip.clone(), cx))
+    .tooltip(|_, cx| {
+        tooltip_view(
+            "Auto-Show Overlay",
+            "Automatically show overlay in Agent Select & match loading screen.",
+            cx,
+        )
+    })
     .on_click(cx.listener(|window, _, _, cx| window.toggle_auto_overlay(cx)));
 
     row()

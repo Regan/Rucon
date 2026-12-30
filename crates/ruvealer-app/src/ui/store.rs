@@ -7,9 +7,6 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use ruvealer_core::{Action, MatchCommands, MatchEvents, OverlayEffect, OverlayState, Tracker};
-use std::time::Duration;
-
-pub(crate) const OVERLAY_AUTO_HIDE: Duration = Duration::from_secs(20);
 
 pub(crate) struct AppStore {
     tracker: Tracker,
@@ -20,7 +17,6 @@ pub(crate) struct AppStore {
     _events_task: Task<()>,
     _hotkey_task: Option<Task<()>>,
     _open_overlay_task: Option<Task<()>>,
-    _auto_hide_task: Option<Task<()>>,
 }
 
 impl AppStore {
@@ -94,7 +90,6 @@ impl AppStore {
             _events_task: events_task,
             _hotkey_task: hotkey_task,
             _open_overlay_task: None,
-            _auto_hide_task: None,
         }
     }
 
@@ -136,20 +131,17 @@ impl AppStore {
 
     pub(crate) fn on_overlay_closed_externally(&mut self, cx: &mut Context<Self>) {
         self.overlay_window = None;
-        self._auto_hide_task = None;
         let _ = self.overlay.dismiss();
         cx.notify();
     }
 
     pub(crate) fn toggle_auto_overlay(&mut self, cx: &mut Context<Self>) {
-        let effect = self.overlay.toggle_auto_enabled();
-        self.apply_overlay_effect(effect, cx);
+        self.overlay.toggle_auto_enabled();
         cx.notify();
     }
 
     /// Closes any open overlay window so quitting the main window exits cleanly.
     pub(crate) fn shutdown_overlay(&mut self, cx: &mut Context<Self>) {
-        self._auto_hide_task = None;
         let _ = self.overlay.dismiss();
         self.close_overlay_window(cx);
     }
@@ -157,27 +149,8 @@ impl AppStore {
     fn apply_overlay_effect(&mut self, effect: OverlayEffect, cx: &mut Context<Self>) {
         match effect {
             OverlayEffect::None => {}
-            OverlayEffect::ShowAuto(generation) => {
-                self.open_overlay_window(cx);
-                self._auto_hide_task = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(OVERLAY_AUTO_HIDE).await;
-                    let _ = this.update(cx, |store, cx| {
-                        let hide = store.overlay.on_auto_hide_timeout(generation);
-                        store.apply_overlay_effect(hide, cx);
-                        if hide != OverlayEffect::None {
-                            cx.notify();
-                        }
-                    });
-                }));
-            }
-            OverlayEffect::ShowManual => {
-                self._auto_hide_task = None;
-                self.open_overlay_window(cx);
-            }
-            OverlayEffect::Hide => {
-                self._auto_hide_task = None;
-                self.close_overlay_window(cx);
-            }
+            OverlayEffect::Show => self.open_overlay_window(cx),
+            OverlayEffect::Hide => self.close_overlay_window(cx),
         }
     }
 

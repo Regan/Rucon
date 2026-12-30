@@ -31,7 +31,7 @@ flowchart TD
 | `domain/match_state.rs` | `Phase`, `Mode` (including FFA/career queue mapping), `Stats`, `Player`, and `Match`. |
 | `domain/history.rs` | `Outcome`, `ScoreboardPlayer`, `HistoryEntry`, and `HistoryState`. |
 | `ports/mod.rs` | CQRS `MatchEvents` (blocking snapshot stream) & `MatchCommands` (non-blocking requests) ports, `Connection`, and immutable `Update` snapshots. |
-| `state/` | `Tracker` MVU reducer (`Action`), `OverlayState` auto-show/20s auto-hide/hotkey machine (`OverlayEffect`), and offline preview fixtures. |
+| `state/` | `Tracker` MVU reducer (`Action`), `OverlayState` auto-show & hotkey toggle machine (`OverlayEffect`), and offline preview fixtures. |
 
 ### `crates/ruvealer-riot`
 | Module | Responsibility |
@@ -56,7 +56,7 @@ flowchart TD
 | `hotkey.rs` | Global overlay shortcut (`Alt+R` with fallback) via standard Win32 `RegisterHotKey` (`WM_HOTKEY`, zero hooks). |
 | `ui/theme.rs` | Semantic color tokens, rank & party palettes, and window/overlay/table layout metrics. |
 | `ui/components.rs` | Reusable GPUI widgets (`button`, `rank_badge`, `player_link`, `party_cell`, `glossary_label`, `stat_cell`). |
-| `ui/store.rs` | Shared GPUI `AppStore` entity bridging `MatchEvents`, `MatchCommands`, global hotkey events, and 20s overlay auto-hide timers. |
+| `ui/store.rs` | Shared GPUI `AppStore` entity bridging `MatchEvents`, `MatchCommands`, and global hotkey events. |
 | `ui/window.rs` | `TrackerWindow` main view observing `AppStore` with phase/tab auto-height sizing. |
 | `ui/overlay.rs` | `OverlayWindow` borderless always-on-top (`WindowKind::PopUp`, `focus: false`) centered roster overlay. |
 | `ui/views/` | Focused view modules: `header`, `waiting`, `roster` (shared by main window & overlay), and `history` (list & post-game scoreboard). |
