@@ -78,8 +78,11 @@ jobs:
           archive=Rucon-windows-x64.zip
           unzip -t "$archive"
           test "$(unzip -Z1 "$archive")" = rucon.exe
+          unzip -p "$archive" rucon.exe > rucon.exe
+          test -s rucon.exe
+          sha256sum rucon.exe > rucon.exe.sha256
           sha256sum "$archive" > "$archive.sha256"
-          gh release create "$GITHUB_REF_NAME" "$archive" "$archive.sha256" \
+          gh release create "$GITHUB_REF_NAME" rucon.exe rucon.exe.sha256 "$archive" "$archive.sha256" \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Rucon $GITHUB_REF_NAME" \
-            --notes 'For 64-bit Windows, download **Rucon-windows-x64.zip**, select **Extract All**, then open **rucon.exe**. Start VALORANT and join a match. Set VALORANT to **Windowed Fullscreen** to use the overlay. The SHA-256 file is optional.'
+            --notes 'For 64-bit Windows, download **rucon.exe** under **Assets** and double-click it. Start VALORANT and join a match. Set VALORANT to **Windowed Fullscreen** to use the overlay. The optional ZIP contains the same app. Each download has a matching SHA-256 checksum.'
