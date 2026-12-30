@@ -26,6 +26,7 @@ const PACE: Duration = Duration::from_millis(60);
 struct Shared {
     state: Mutex<HistoryState>,
     cache: Mutex<HashMap<String, HistoryEntry>>,
+    names: Mutex<HashMap<String, Option<String>>>,
     catalog: Mutex<Catalog>,
     trigger: Mutex<(bool, bool)>, // (requested, closed)
     ready: Condvar,
@@ -47,6 +48,7 @@ impl MatchHistory {
         let shared = Arc::new(Shared {
             state: Mutex::new(HistoryState::Idle),
             cache: Mutex::new(HashMap::new()),
+            names: Mutex::new(HashMap::new()),
             catalog: Mutex::new(catalog),
             trigger: Mutex::new((false, false)),
             ready: Condvar::new(),
@@ -134,7 +136,8 @@ fn fetch_all(riot: &Riot, shared: &Shared, wake: &Sender<()>) {
         thread::sleep(PACE);
         match retry(|| riot.pd::<FullDetails>(&format!("/match-details/v1/matches/{id}"))) {
             Ok(details) => {
-                if let Some(entry) = build_entry(details, &riot.puuid, &catalog) {
+                if let Some(mut entry) = build_entry(details, &riot.puuid, &catalog) {
+                    resolve_missing_names(riot, shared, &mut entry);
                     shared
                         .cache
                         .lock()
@@ -168,6 +171,64 @@ fn fetch_all(riot: &Riot, shared: &Shared, wake: &Sender<()>) {
 
     *shared.state.lock().unwrap() = HistoryState::Ready(entries);
     let _ = wake.send(());
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct NameEntry {
+    subject: String,
+    #[serde(default)]
+    game_name: String,
+    #[serde(default)]
+    tag_line: String,
+}
+
+/// Match details often omit `gameName`/`tagLine`; batch-resolve missing PUUIDs
+/// via `/name-service/v2/players` and cache them across matches.
+fn resolve_missing_names(riot: &Riot, shared: &Shared, entry: &mut HistoryEntry) {
+    let missing: Vec<String> = {
+        let mut names = shared.names.lock().unwrap();
+        let mut missing = Vec::new();
+        for p in &mut entry.players {
+            if !p.name.is_empty() {
+                names
+                    .entry(p.puuid.clone())
+                    .or_insert_with(|| Some(p.name.clone()));
+            } else if let Some(cached) = names.get(&p.puuid) {
+                if let Some(name) = cached {
+                    p.name = name.clone();
+                }
+            } else {
+                missing.push(p.puuid.clone());
+            }
+        }
+        missing
+    };
+    if missing.is_empty() {
+        return;
+    }
+    if let Ok(resolved) =
+        retry(|| riot.pd_put::<Vec<NameEntry>>("/name-service/v2/players", &missing))
+    {
+        let mut names = shared.names.lock().unwrap();
+        for e in resolved {
+            let formatted = if e.game_name.is_empty() {
+                None
+            } else if e.tag_line.is_empty() {
+                Some(e.game_name)
+            } else {
+                Some(format!("{}#{}", e.game_name, e.tag_line))
+            };
+            names.insert(e.subject, formatted);
+        }
+        for p in &mut entry.players {
+            if p.name.is_empty()
+                && let Some(Some(name)) = names.get(&p.puuid)
+            {
+                p.name = name.clone();
+            }
+        }
+    }
 }
 
 fn retry<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
