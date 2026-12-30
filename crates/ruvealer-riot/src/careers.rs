@@ -16,7 +16,8 @@ use std::{
 };
 
 const WORKERS: usize = 2;
-const FRESH: Duration = Duration::from_secs(20 * 60);
+/// Re-check a player's career when seen again in a later match after this long.
+const FRESH: Duration = Duration::from_secs(5 * 60);
 const RETRY: Duration = Duration::from_secs(60);
 /// Act 1 of Episode 5 introduced Ascendant and shifted the upper tiers.
 const ASCENDANT_START: &str = "2022-06-22";
@@ -41,13 +42,13 @@ struct CachedMatch {
 
 #[derive(Default)]
 struct Store {
-    stats: HashMap<(String, Mode), (Stats, Instant)>,
-    ranks: HashMap<String, (Ranks, Instant)>,
+    stats: HashMap<(String, Mode), (Stats, Instant, String)>,
+    ranks: HashMap<String, (Ranks, Instant, String)>,
     matches: HashMap<String, CachedMatch>,
     seasons: Option<Arc<Seasons>>,
 }
 
-type Job = (String, Mode);
+type Job = (String, Mode, String);
 
 pub(crate) struct Careers {
     jobs: Sender<Job>,
@@ -68,17 +69,13 @@ impl Careers {
     }
 
     /// Returns what is known now and queues a fetch if needed.
-    pub(crate) fn get(&self, puuid: &str, mode: Mode) -> (Stats, Ranks) {
+    /// Already-loaded stats stay pinned for the rest of the current match.
+    pub(crate) fn get(&self, puuid: &str, mode: Mode, match_id: &str) -> (Stats, Ranks) {
         let mode = mode.career_mode();
         let mut store = self.store.lock().unwrap();
         let ranks = store.ranks.get(puuid).map(|r| r.0).unwrap_or_default();
         let key = (puuid.to_owned(), mode);
-        let stale = match store.stats.get(&key) {
-            None => true,
-            Some((Stats::Unavailable, at)) => at.elapsed() > RETRY,
-            Some((Stats::Loading, _)) => false,
-            Some((_, at)) => at.elapsed() > FRESH,
-        };
+        let stale = is_stale(store.stats.get(&key), match_id);
         if stale {
             let previous = store.stats.get(&key).map(|s| s.0);
             // Keep showing the previous figures while they refresh.
@@ -87,8 +84,10 @@ impl Careers {
                 _ => Stats::Loading,
             };
             // The new timestamp marks the request as in flight.
-            store.stats.insert(key.clone(), (shown, Instant::now()));
-            let _ = self.jobs.send(key.clone());
+            store
+                .stats
+                .insert(key.clone(), (shown, Instant::now(), match_id.to_owned()));
+            let _ = self.jobs.send((puuid.to_owned(), mode, match_id.to_owned()));
         }
         (store.stats[&key].0, ranks)
     }
@@ -115,9 +114,18 @@ impl Careers {
     }
 }
 
+fn is_stale(entry: Option<&(Stats, Instant, String)>, match_id: &str) -> bool {
+    match entry {
+        None => true,
+        Some((Stats::Loading, _, _)) => false,
+        Some((Stats::Unavailable, at, _)) => at.elapsed() > RETRY,
+        Some((_, at, last_match)) => last_match != match_id && at.elapsed() > FRESH,
+    }
+}
+
 fn worker(riot: &Riot, store: &Mutex<Store>, rx: &Mutex<Receiver<Job>>, wake: &Sender<()>) {
     loop {
-        let Ok((puuid, mode)) = rx.lock().unwrap().recv() else {
+        let Ok((puuid, mode, match_id)) = rx.lock().unwrap().recv() else {
             return;
         };
         let need_ranks = store
@@ -125,10 +133,14 @@ fn worker(riot: &Riot, store: &Mutex<Store>, rx: &Mutex<Receiver<Job>>, wake: &S
             .unwrap()
             .ranks
             .get(&puuid)
-            .is_none_or(|r| r.1.elapsed() > FRESH);
+            .is_none_or(|r| r.2 != match_id && r.1.elapsed() > FRESH);
         if need_ranks {
             let ranks = retry(|| ranks(riot, store, &puuid)).unwrap_or_default();
-            store.lock().unwrap().ranks.insert(puuid.clone(), (ranks, Instant::now()));
+            store
+                .lock()
+                .unwrap()
+                .ranks
+                .insert(puuid.clone(), (ranks, Instant::now(), match_id.clone()));
             if wake.send(()).is_err() {
                 return;
             }
@@ -141,7 +153,7 @@ fn worker(riot: &Riot, store: &Mutex<Store>, rx: &Mutex<Receiver<Job>>, wake: &S
             .lock()
             .unwrap()
             .stats
-            .insert((puuid, mode), (stats, Instant::now()));
+            .insert((puuid, mode), (stats, Instant::now(), match_id));
         if wake.send(()).is_err() {
             return;
         }
@@ -492,5 +504,22 @@ mod tests {
         };
         assert_eq!(rank_summary(&mmr, &fresh).rank, Some(0));
         assert_eq!(rank_summary(&mmr, &Seasons::default()).rank, Some(19));
+    }
+
+    #[test]
+    fn loaded_stats_stay_pinned_mid_match_and_refresh_in_next_match() {
+        let old = Instant::now() - FRESH - Duration::from_secs(60);
+        let ready = (Stats::Empty, old, "match-1".into());
+        assert!(!is_stale(Some(&ready), "match-1"));
+        assert!(is_stale(Some(&ready), "match-2"));
+
+        let fresh = (Stats::Empty, Instant::now(), "match-1".into());
+        assert!(!is_stale(Some(&fresh), "match-2"));
+
+        let failed = (Stats::Unavailable, old, "match-1".into());
+        assert!(is_stale(Some(&failed), "match-1"));
+
+        let loading = (Stats::Loading, old, "match-1".into());
+        assert!(!is_stale(Some(&loading), "match-2"));
     }
 }

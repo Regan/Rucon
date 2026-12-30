@@ -17,12 +17,14 @@ use std::{
 };
 
 const CATALOG_RETRY: Duration = Duration::from_secs(120);
-const CORE_REFRESH: Duration = Duration::from_secs(15);
+/// Only used when local presence is unavailable and we must probe remote endpoints.
+const CORE_FALLBACK_REFRESH: Duration = Duration::from_secs(15);
 
-#[derive(Default, Debug, PartialEq)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub(crate) struct Presence {
     pub(crate) state: String,
     pub(crate) queue: String,
+    pub(crate) map: String,
     pub(crate) score: Option<[u16; 2]>,
     pub(crate) party: String,
     pub(crate) version: String,
@@ -58,9 +60,18 @@ pub(crate) fn parse_presence(private: &str) -> Option<Presence> {
     let score = number(&data, "partyOwnerMatchScoreAllyTeam")
         .zip(number(&data, "partyOwnerMatchScoreEnemyTeam"))
         .map(|(a, b)| [a, b]);
+    let map = {
+        let m = text(&data, "matchMap");
+        if m.is_empty() {
+            text(&data, "partyOwnerMatchMap")
+        } else {
+            m
+        }
+    };
     Some(Presence {
         state: text(&data, "sessionLoopState").to_ascii_uppercase(),
         queue: text(&data, "queueId"),
+        map,
         score,
         party: text(&data, "partyId"),
         version: text(&data, "partyClientVersion"),
@@ -175,11 +186,42 @@ struct RawPlayer {
 
 #[derive(Default, Clone)]
 struct Roster {
+    match_id: String,
     phase: Phase,
     mode: Mode,
     map: String,
     score: Option<[u16; 2]>,
     players: Vec<RawPlayer>,
+}
+
+struct CoreCache {
+    fetched_at: Instant,
+    map_id: String,
+    queue_id: String,
+    max_rounds: u16,
+    roster: Roster,
+}
+
+impl CoreCache {
+    /// Returns true while local presence still describes this same live match.
+    fn matches_presence(&self, p: &Presence) -> bool {
+        if !p.map.is_empty() && !p.map.eq_ignore_ascii_case(&self.map_id) {
+            return false;
+        }
+        if !p.queue.is_empty()
+            && !self.queue_id.is_empty()
+            && !p.queue.eq_ignore_ascii_case(&self.queue_id)
+        {
+            return false;
+        }
+        if let Some([a, b]) = p.score
+            && a + b == 0
+            && self.max_rounds > 0
+        {
+            return false;
+        }
+        true
+    }
 }
 
 pub(crate) struct Session {
@@ -191,7 +233,7 @@ pub(crate) struct Session {
     party: (String, HashSet<String>),
     presence_parties: HashMap<String, String>,
     pregame: Option<String>,
-    core: Option<(String, Instant, Roster)>,
+    core: Option<CoreCache>,
     roster: Roster,
     next_fetch: Instant,
 }
@@ -280,7 +322,6 @@ impl Session {
                 ""
             }
         };
-        let score = presence.as_ref().and_then(|p| p.score);
         let fallback_queue = presence.as_ref().map(|p| p.queue.as_str()).unwrap_or("");
         let (roster, delay) = match state {
             "MENUS" => {
@@ -289,12 +330,12 @@ impl Session {
                 (None, Duration::from_secs(2))
             }
             "PREGAME" => (self.select(fallback_queue)?, Duration::from_millis(1500)),
-            "INGAME" => (self.live(score, fallback_queue)?, Duration::from_secs(3)),
+            "INGAME" => (self.live(presence.as_ref())?, Duration::from_secs(3)),
             // Presence is missing or in an unknown state: probe both endpoints.
             _ => {
                 let roster = match self.select(fallback_queue)? {
                     Some(r) => Some(r),
-                    None => self.live(score, fallback_queue)?,
+                    None => self.live(presence.as_ref())?,
                 };
                 (roster, Duration::from_secs(3))
             }
@@ -329,7 +370,7 @@ impl Session {
             }
             Err(e) => return Err(e),
         };
-        self.pregame = Some(id);
+        self.pregame = Some(id.clone());
         self.core = None;
         let players = game
             .ally_team
@@ -355,6 +396,7 @@ impl Session {
             &game.queue_id
         };
         Ok(Some(Roster {
+            match_id: id,
             phase: Phase::Select,
             mode: Mode::from_queue(queue),
             map: self.catalog.map(&game.map_id),
@@ -363,33 +405,38 @@ impl Session {
         }))
     }
 
-    fn live(&mut self, score: Option<[u16; 2]>, fallback_queue: &str) -> Result<Option<Roster>> {
+    fn live(&mut self, presence: Option<&Presence>) -> Result<Option<Roster>> {
         self.pregame = None;
-        if let Some((_, at, roster)) = &self.core
-            && at.elapsed() < CORE_REFRESH
-        {
-            return Ok(Some(Roster {
-                score,
-                ..roster.clone()
-            }));
+        let score = presence.and_then(|p| p.score);
+        // Once loaded into a match, rely on local presence for score and match-end
+        // instead of re-polling remote core-game endpoints.
+        if let Some(cache) = &mut self.core {
+            let keep = match presence {
+                Some(p) => cache.matches_presence(p),
+                None => cache.fetched_at.elapsed() < CORE_FALLBACK_REFRESH,
+            };
+            if keep {
+                if let Some([a, b]) = score {
+                    cache.max_rounds = cache.max_rounds.max(a + b);
+                }
+                return Ok(Some(Roster {
+                    score,
+                    ..cache.roster.clone()
+                }));
+            }
+            self.core = None;
         }
         let id = match self
             .riot
             .glz::<MatchRef>(&format!("/core-game/v1/players/{}", self.riot.puuid))
         {
             Ok(r) => r.match_id,
-            Err(Error::NotFound) => {
-                self.core = None;
-                return Ok(None);
-            }
+            Err(Error::NotFound) => return Ok(None),
             Err(e) => return Err(e),
         };
         let game: CoreGame = match self.riot.glz(&format!("/core-game/v1/matches/{id}")) {
             Ok(g) => g,
-            Err(Error::NotFound) => {
-                self.core = None;
-                return Ok(None);
-            }
+            Err(Error::NotFound) => return Ok(None),
             Err(e) => return Err(e),
         };
         let me = &self.riot.puuid;
@@ -416,19 +463,27 @@ impl Session {
             .matchmaking_data
             .map(|m| m.queue_id)
             .unwrap_or_default();
-        let queue = if queue_id.is_empty() {
-            fallback_queue
+        let fallback_queue = presence.map(|p| p.queue.as_str()).unwrap_or("");
+        let effective_queue = if queue_id.is_empty() {
+            fallback_queue.to_owned()
         } else {
-            &queue_id
+            queue_id
         };
         let roster = Roster {
+            match_id: id,
             phase: Phase::Live,
-            mode: Mode::from_queue(queue),
+            mode: Mode::from_queue(&effective_queue),
             map: self.catalog.map(&game.map_id),
             score: None,
             players,
         };
-        self.core = Some((id, Instant::now(), roster.clone()));
+        self.core = Some(CoreCache {
+            fetched_at: Instant::now(),
+            map_id: game.map_id,
+            queue_id: effective_queue,
+            max_rounds: score.map_or(0, |[a, b]| a + b),
+            roster: roster.clone(),
+        });
         Ok(Some(Roster { score, ..roster }))
     }
 
@@ -508,7 +563,7 @@ impl Session {
                 let p = team_raw[idx];
                 let local = p.puuid == self.riot.puuid;
                 let hidden = self.hidden(p);
-                let (stats, ranks) = self.careers.get(&p.puuid, r.mode);
+                let (stats, ranks) = self.careers.get(&p.puuid, r.mode, &r.match_id);
                 players.push(Player {
                     puuid: p.puuid.clone(),
                     name: self
@@ -656,7 +711,7 @@ mod tests {
     #[test]
     fn flat_and_nested_presence_formats() {
         let flat = STANDARD.encode(
-            r#"{"isValid":true,"sessionLoopState":"INGAME","queueId":"competitive","partyOwnerMatchScoreAllyTeam":5,
+            r#"{"isValid":true,"sessionLoopState":"INGAME","queueId":"competitive","matchMap":"/Game/Maps/Ascent/Ascent","partyOwnerMatchScoreAllyTeam":5,
                 "partyOwnerMatchScoreEnemyTeam":3,"partyId":"p1","partyClientVersion":"release-1"}"#,
         );
         assert_eq!(
@@ -664,6 +719,7 @@ mod tests {
             Presence {
                 state: "INGAME".into(),
                 queue: "competitive".into(),
+                map: "/Game/Maps/Ascent/Ascent".into(),
                 score: Some([5, 3]),
                 party: "p1".into(),
                 version: "release-1".into()
@@ -712,5 +768,36 @@ mod tests {
         let ordered_groups: Vec<_> = order.iter().map(|&i| groups[i]).collect();
         assert_eq!(ordered_puuids, ["e1", "e4", "e0", "e2", "e3"]);
         assert_eq!(ordered_groups, [Some(2), Some(2), None, None, None]);
+    }
+
+    #[test]
+    fn core_cache_invalidates_only_when_match_changes() {
+        let cache = CoreCache {
+            fetched_at: Instant::now(),
+            map_id: "/Game/Maps/Ascent/Ascent".into(),
+            queue_id: "competitive".into(),
+            max_rounds: 6,
+            roster: Roster::default(),
+        };
+        let same = Presence {
+            state: "INGAME".into(),
+            queue: "competitive".into(),
+            map: "/game/maps/ascent/ascent".into(),
+            score: Some([5, 3]),
+            ..Default::default()
+        };
+        assert!(cache.matches_presence(&same));
+        assert!(!cache.matches_presence(&Presence {
+            map: "/Game/Maps/Bind/Bind".into(),
+            ..same.clone()
+        }));
+        assert!(!cache.matches_presence(&Presence {
+            queue: "swiftplay".into(),
+            ..same.clone()
+        }));
+        assert!(!cache.matches_presence(&Presence {
+            score: Some([0, 0]),
+            ..same
+        }));
     }
 }
