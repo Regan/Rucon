@@ -2,10 +2,12 @@
 
 pub(crate) mod catalog;
 pub(crate) mod display_mode;
+pub(crate) mod history_cache;
 pub(crate) mod match_cache;
 
 pub(crate) use catalog::Catalog;
 pub(crate) use display_mode::DisplayModeWatcher;
+pub(crate) use history_cache::HistoryCacheStorage;
 pub(crate) use match_cache::{CachedMatch, MatchCacheStorage};
 
 use serde::Serialize;

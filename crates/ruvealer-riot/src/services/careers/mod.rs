@@ -73,9 +73,12 @@ pub(crate) struct CareerService {
 impl Drop for CareerService {
     fn drop(&mut self) {
         self.queue.close();
-        let store = self.store.lock().unwrap();
-        if store.unsaved_matches > 0 {
-            store.storage.save(&store.matches);
+        let pending = {
+            let store = self.store.lock().unwrap();
+            (store.unsaved_matches > 0).then(|| (store.storage.clone(), store.matches.clone()))
+        };
+        if let Some((storage, snapshot)) = pending {
+            storage.save(&snapshot);
         }
     }
 }
@@ -110,6 +113,14 @@ impl CareerService {
             ranks,
             queue,
             store,
+        }
+    }
+
+    /// Immediately queues rank & career fetches for every player in the lobby
+    /// so workers start concurrently with party and name resolution.
+    pub(crate) fn prime(&self, puuids: &[String], mode: Mode, match_id: &str) {
+        for puuid in puuids {
+            let _ = self.get(puuid, mode, match_id);
         }
     }
 
@@ -283,82 +294,92 @@ fn handle_detail(
     cfg: RiotConfig,
     job: DetailJob,
 ) {
-    let _serial = detail_lock.lock().unwrap();
-    let already_cached = store.lock().unwrap().matches.contains_key(&job.detail_id);
+    let mut pending_save: Option<(MatchCacheStorage, HashMap<String, CachedMatch>)> = None;
+    {
+        let _serial = detail_lock.lock().unwrap();
+        let already_cached = store.lock().unwrap().matches.contains_key(&job.detail_id);
 
-    if !already_cached {
-        let (has_stats, in_backoff) = {
-            let guard = store.lock().unwrap();
-            let has_stats = matches!(
-                guard.stats.get(&(job.puuid.clone(), job.mode)),
-                Some((Stats::Ready(_), _, _))
-            );
-            let in_backoff = guard
-                .detail_backoff
-                .is_some_and(|until| Instant::now() < until);
-            (has_stats, in_backoff)
-        };
-        if in_backoff {
-            store
-                .lock()
-                .unwrap()
-                .mark_unavailable_if_final(&job, has_stats);
-            return;
-        }
-
-        thread::sleep(cfg.detail_pace);
-        let retries = usize::from(!has_stats);
-        match with_rate_limit_retry(retries, cfg.retry_max_wait, || {
-            client
-                .pd::<MatchDetailsResponse>(&format!("/match-details/v1/matches/{}", job.detail_id))
-        }) {
-            Ok(details) => {
-                let parsed = CachedMatch::from_details(&details);
-                let mut guard = store.lock().unwrap();
-                if guard.matches.len() >= cfg.max_cached_matches {
-                    guard.matches.clear();
-                }
-                guard.matches.insert(job.detail_id.clone(), parsed);
-                guard.unsaved_matches += 1;
-                if guard.unsaved_matches >= 5 {
-                    guard.storage.save(&guard.matches);
-                    guard.unsaved_matches = 0;
-                }
-            }
-            Err(RiotError::NotFound) => {
-                store
-                    .lock()
-                    .unwrap()
-                    .matches
-                    .insert(job.detail_id.clone(), CachedMatch::default());
-            }
-            Err(RiotError::RateLimited(wait)) => {
-                let mut guard = store.lock().unwrap();
-                guard.detail_backoff = Some(Instant::now() + wait.max(Duration::from_secs(15)));
-                guard.mark_unavailable_if_final(&job, has_stats);
-                return;
-            }
-            Err(_) => {
+        if !already_cached {
+            let (has_stats, in_backoff) = {
+                let guard = store.lock().unwrap();
+                let has_stats = matches!(
+                    guard.stats.get(&(job.puuid.clone(), job.mode)),
+                    Some((Stats::Ready(_), _, _))
+                );
+                let in_backoff = guard
+                    .detail_backoff
+                    .is_some_and(|until| Instant::now() < until);
+                (has_stats, in_backoff)
+            };
+            if in_backoff {
                 store
                     .lock()
                     .unwrap()
                     .mark_unavailable_if_final(&job, has_stats);
                 return;
             }
+
+            thread::sleep(cfg.detail_pace);
+            let retries = usize::from(!has_stats);
+            match with_rate_limit_retry(retries, cfg.retry_max_wait, || {
+                client.pd::<MatchDetailsResponse>(&format!(
+                    "/match-details/v1/matches/{}",
+                    job.detail_id
+                ))
+            }) {
+                Ok(details) => {
+                    let parsed = CachedMatch::from_details(&details);
+                    let mut guard = store.lock().unwrap();
+                    if guard.matches.len() >= cfg.max_cached_matches {
+                        guard.matches.clear();
+                    }
+                    guard.matches.insert(job.detail_id.clone(), parsed);
+                    guard.unsaved_matches += 1;
+                    if guard.unsaved_matches >= 5 {
+                        pending_save = Some((guard.storage.clone(), guard.matches.clone()));
+                        guard.unsaved_matches = 0;
+                    }
+                }
+                Err(RiotError::NotFound) => {
+                    store
+                        .lock()
+                        .unwrap()
+                        .matches
+                        .insert(job.detail_id.clone(), CachedMatch::default());
+                }
+                Err(RiotError::RateLimited(wait)) => {
+                    let mut guard = store.lock().unwrap();
+                    guard.detail_backoff = Some(Instant::now() + wait.max(Duration::from_secs(15)));
+                    guard.mark_unavailable_if_final(&job, has_stats);
+                    return;
+                }
+                Err(_) => {
+                    store
+                        .lock()
+                        .unwrap()
+                        .mark_unavailable_if_final(&job, has_stats);
+                    return;
+                }
+            }
+        }
+
+        let mut guard = store.lock().unwrap();
+        if let Some(career) = guard.summarize_player(&job.puuid, job.mode) {
+            guard.stats.insert(
+                (job.puuid, job.mode),
+                (Stats::Ready(career), Instant::now(), job.match_id),
+            );
+        } else if job.is_last {
+            guard.stats.insert(
+                (job.puuid, job.mode),
+                (Stats::Empty, Instant::now(), job.match_id),
+            );
         }
     }
 
-    let mut guard = store.lock().unwrap();
-    if let Some(career) = guard.summarize_player(&job.puuid, job.mode) {
-        guard.stats.insert(
-            (job.puuid, job.mode),
-            (Stats::Ready(career), Instant::now(), job.match_id),
-        );
-    } else if job.is_last {
-        guard.stats.insert(
-            (job.puuid, job.mode),
-            (Stats::Empty, Instant::now(), job.match_id),
-        );
+    // Persist outside both `store` and `detail_lock` so UI snapshots & HTTP fetches never block.
+    if let Some((storage, snapshot)) = pending_save {
+        storage.save(&snapshot);
     }
 }
 

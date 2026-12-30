@@ -11,14 +11,18 @@ use crate::{
     },
     error::RiotError,
     services::{names::NameDirectory, ranks::RankDirectory},
-    storage::Catalog,
+    storage::{Catalog, HistoryCacheStorage},
     transport::{RiotClient, with_rate_limit_retry},
 };
 use ruvealer_core::{HistoryEntry, HistoryState, RankTier};
 use scoreboard::{apply_rank_summary, build_entry, set_player_rank};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Condvar, Mutex, RwLock, mpsc::Sender},
+    sync::{
+        Arc, Condvar, Mutex, RwLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
     thread,
 };
 
@@ -30,6 +34,7 @@ enum Command {
 struct Shared {
     state: Mutex<HistoryState>,
     cache: Mutex<HashMap<String, HistoryEntry>>,
+    storage: HistoryCacheStorage,
     catalog: Arc<RwLock<Catalog>>,
     commands: Mutex<(VecDeque<Command>, bool)>,
     ready: Condvar,
@@ -52,12 +57,15 @@ impl MatchHistoryService {
         names: Arc<NameDirectory>,
         ranks: Arc<RankDirectory>,
         catalog: Arc<RwLock<Catalog>>,
+        storage: HistoryCacheStorage,
         cfg: RiotConfig,
         wake: Sender<()>,
     ) -> Self {
+        let initial_cache = storage.load();
         let shared = Arc::new(Shared {
             state: Mutex::new(HistoryState::Idle),
-            cache: Mutex::new(HashMap::new()),
+            cache: Mutex::new(initial_cache),
+            storage,
             catalog,
             commands: Mutex::new((VecDeque::new(), false)),
             ready: Condvar::new(),
@@ -165,6 +173,7 @@ fn fetch_all(
 
     let catalog = shared.catalog.read().unwrap().clone();
     let mut entries = Vec::with_capacity(ids.len());
+    let mut cache_dirty = false;
 
     for id in ids {
         if shared.commands.lock().unwrap().1 {
@@ -190,6 +199,7 @@ fn fetch_all(
                         .lock()
                         .unwrap()
                         .insert(entry.match_id.clone(), entry.clone());
+                    cache_dirty = true;
                     entries.push(entry);
                     publish_state(shared, HistoryState::Loading(entries.clone()), wake);
                 }
@@ -217,6 +227,10 @@ fn fetch_all(
     }
 
     publish_state(shared, HistoryState::Ready(entries), wake);
+    if cache_dirty {
+        let snapshot = shared.cache.lock().unwrap().clone();
+        shared.storage.save(&snapshot);
+    }
 }
 
 /// Fills missing ranks and current RR concurrently across scoped worker threads
@@ -249,6 +263,7 @@ fn hydrate_match_ranks(
 
     let worker_count = workers.max(1).min(missing_puuids.len());
     let pending = Mutex::new(missing_puuids);
+    let updated = AtomicBool::new(false);
     thread::scope(|scope| {
         for _ in 0..worker_count {
             scope.spawn(|| {
@@ -264,6 +279,7 @@ fn hydrate_match_ranks(
                     };
                     if let Some(cached) = shared.cache.lock().unwrap().get_mut(match_id) {
                         set_player_rank(cached, &puuid, summary);
+                        updated.store(true, Ordering::Release);
                     }
                     {
                         let mut state = shared.state.lock().unwrap();
@@ -282,6 +298,10 @@ fn hydrate_match_ranks(
             });
         }
     });
+    if updated.load(Ordering::Acquire) {
+        let snapshot = shared.cache.lock().unwrap().clone();
+        shared.storage.save(&snapshot);
+    }
 }
 
 fn apply_cached_ranks(

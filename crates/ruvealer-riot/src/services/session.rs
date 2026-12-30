@@ -12,8 +12,8 @@ use crate::{
         careers::CareerService, history::MatchHistoryService, names::NameDirectory,
         ranks::RankDirectory,
     },
-    storage::{Catalog, DisplayModeWatcher, MatchCacheStorage},
-    transport::RiotClient,
+    storage::{Catalog, DisplayModeWatcher, HistoryCacheStorage, MatchCacheStorage},
+    transport::{LocalWsWatcher, RiotClient},
 };
 use ruvealer_core::{
     DisplayMode, HistoryState, Match, Mode, Phase, Player, RankTier, assign_parties,
@@ -84,6 +84,7 @@ pub(crate) struct LiveSession {
     careers: CareerService,
     history: MatchHistoryService,
     display_mode: DisplayModeWatcher,
+    ws: LocalWsWatcher,
     catalog: Arc<RwLock<Catalog>>,
     catalog_at: Instant,
     party: (String, HashSet<String>),
@@ -112,34 +113,55 @@ impl LiveSession {
         client.set_version(initial.version());
         let catalog = Arc::new(RwLock::new(initial));
 
-        if has_cache {
-            let (bg_client, bg_catalog, bg_path, bg_wake) = (
+        let names = Arc::new(NameDirectory::default());
+        let ranks = Arc::new(RankDirectory::default());
+
+        // Pre-warm active season metadata + local rank/RR (and refresh cached catalog)
+        // concurrently in the background as soon as VALORANT connects.
+        {
+            let (bg_client, bg_catalog, bg_ranks, bg_path, bg_wake) = (
                 client.clone(),
                 catalog.clone(),
+                ranks.clone(),
                 paths.catalog_cache.clone(),
                 wake.clone(),
             );
             let _ = thread::Builder::new()
-                .name("riot-catalog-refresh".into())
+                .name("riot-warmup".into())
                 .spawn(move || {
-                    if let Some(fresh) = Catalog::fetch_remote(&bg_client, &bg_path) {
-                        bg_client.set_version(fresh.version());
-                        *bg_catalog.write().unwrap() = fresh;
-                        let _ = bg_wake.send(());
-                    }
+                    thread::scope(|s| {
+                        if has_cache {
+                            s.spawn(|| {
+                                if let Some(fresh) = Catalog::fetch_remote(&bg_client, &bg_path) {
+                                    bg_client.set_version(fresh.version());
+                                    *bg_catalog.write().unwrap() = fresh;
+                                    let _ = bg_wake.send(());
+                                }
+                            });
+                        }
+                        s.spawn(|| {
+                            bg_ranks.warm(&bg_client);
+                        });
+                    });
                 });
         }
 
-        let names = Arc::new(NameDirectory::default());
-        let ranks = Arc::new(RankDirectory::default());
         let match_storage =
             MatchCacheStorage::new(paths.match_cache.clone(), cfg.max_cached_matches);
+        let history_storage =
+            HistoryCacheStorage::new(paths.history_cache.clone(), cfg.max_cached_history);
         let careers = CareerService::new(&client, ranks.clone(), match_storage, cfg, &wake);
+        let ws = LocalWsWatcher::start(
+            client.local_port(),
+            client.local_basic_auth().to_owned(),
+            wake.clone(),
+        );
         let history = MatchHistoryService::new(
             client.clone(),
             names.clone(),
             ranks,
             catalog.clone(),
+            history_storage,
             cfg,
             wake,
         );
@@ -157,6 +179,7 @@ impl LiveSession {
             careers,
             history,
             display_mode,
+            ws,
             catalog,
             catalog_at: Instant::now(),
             party: Default::default(),
@@ -184,9 +207,10 @@ impl LiveSession {
         self.display_mode.poll()
     }
 
-    /// Refreshes remote state when due, then assembles the domain `Match` snapshot.
+    /// Refreshes remote state when due (or immediately on a WebSocket push),
+    /// then assembles the domain `Match` snapshot.
     pub(crate) fn tick(&mut self) -> Result<(Match, Duration)> {
-        if Instant::now() >= self.next_fetch {
+        if self.ws.take_dirty() || Instant::now() >= self.next_fetch {
             let delay = self.fetch()?;
             self.next_fetch = Instant::now() + delay;
         }
@@ -232,14 +256,27 @@ impl LiveSession {
             }
         };
         let fallback_queue = presence.as_ref().map(|p| p.queue.as_str()).unwrap_or("");
+        let ws_live = self.ws.is_connected();
         let (roster, delay) = match state {
             "MENUS" => {
                 self.pregame_id = None;
                 self.core = None;
-                (None, self.cfg.menu_poll)
+                let poll = if ws_live {
+                    self.cfg.ws_fallback_poll
+                } else {
+                    self.cfg.menu_poll
+                };
+                (None, poll)
             }
             "PREGAME" => (self.fetch_pregame(fallback_queue)?, self.cfg.select_poll),
-            "INGAME" => (self.fetch_live(presence.as_ref())?, self.cfg.live_poll),
+            "INGAME" => {
+                let poll = if ws_live {
+                    self.cfg.ws_fallback_poll
+                } else {
+                    self.cfg.live_poll
+                };
+                (self.fetch_live(presence.as_ref())?, poll)
+            }
             _ => {
                 let roster = match self.fetch_pregame(fallback_queue)? {
                     Some(r) => Some(r),
@@ -250,16 +287,43 @@ impl LiveSession {
         };
         self.roster = roster.unwrap_or_default();
         if self.roster.phase != Phase::Waiting {
-            if let Some(p) = &presence {
-                self.update_party(&p.party);
-            }
             let puuids: Vec<String> = self
                 .roster
                 .players
                 .iter()
                 .map(|p| p.puuid.clone())
                 .collect();
-            self.names.resolve_missing(&self.client, &puuids);
+            // Launch Stage 1 Ranks & Stage 2 History workers immediately while party + names resolve.
+            self.careers
+                .prime(&puuids, self.roster.mode, &self.roster.match_id);
+
+            let party_to_fetch = presence
+                .as_ref()
+                .map(|p| p.party.as_str())
+                .filter(|id| !id.is_empty() && self.party.0 != *id);
+
+            let client = &self.client;
+            let names = &self.names;
+            let fetched_party = thread::scope(|s| {
+                let party_handle = party_to_fetch.map(|party_id| {
+                    s.spawn(move || {
+                        client
+                            .glz::<Party>(&format!("/parties/v1/parties/{party_id}"))
+                            .ok()
+                            .map(|party| {
+                                (
+                                    party_id.to_owned(),
+                                    party.members.into_iter().map(|m| m.subject).collect(),
+                                )
+                            })
+                    })
+                });
+                s.spawn(|| names.resolve_missing(client, &puuids));
+                party_handle.and_then(|h| h.join().ok().flatten())
+            });
+            if let Some(updated_party) = fetched_party {
+                self.party = updated_party;
+            }
         }
         Ok(delay)
     }
@@ -408,21 +472,6 @@ impl LiveSession {
             roster: roster.clone(),
         });
         Ok(Some(Roster { score, ..roster }))
-    }
-
-    fn update_party(&mut self, party_id: &str) {
-        if party_id.is_empty() || self.party.0 == party_id {
-            return;
-        }
-        if let Ok(party) = self
-            .client
-            .glz::<Party>(&format!("/parties/v1/parties/{party_id}"))
-        {
-            self.party = (
-                party_id.to_owned(),
-                party.members.into_iter().map(|m| m.subject).collect(),
-            );
-        }
     }
 
     fn is_hidden(&self, p: &RawPlayer) -> bool {

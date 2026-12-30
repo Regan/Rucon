@@ -9,6 +9,7 @@ pub(crate) struct AppPaths {
     pub(crate) valorant_config: PathBuf,
     pub(crate) catalog_cache: PathBuf,
     pub(crate) match_cache: PathBuf,
+    pub(crate) history_cache: PathBuf,
 }
 
 impl AppPaths {
@@ -19,6 +20,7 @@ impl AppPaths {
             valorant_config: local_app_data.join("VALORANT/Saved/Config"),
             catalog_cache: local_app_data.join("Ruvealer/catalog.json"),
             match_cache: local_app_data.join("Ruvealer/matches.json"),
+            history_cache: local_app_data.join("Ruvealer/history.json"),
         }
     }
 }
@@ -33,6 +35,7 @@ pub(crate) struct RiotConfig {
     pub(crate) menu_poll: Duration,
     pub(crate) select_poll: Duration,
     pub(crate) live_poll: Duration,
+    pub(crate) ws_fallback_poll: Duration,
     pub(crate) core_fallback_refresh: Duration,
     pub(crate) catalog_retry: Duration,
     pub(crate) career_fresh: Duration,
@@ -45,6 +48,7 @@ pub(crate) struct RiotConfig {
     pub(crate) history_rank_workers: usize,
     pub(crate) history_list_limit: usize,
     pub(crate) max_cached_matches: usize,
+    pub(crate) max_cached_history: usize,
 }
 
 impl Default for RiotConfig {
@@ -57,6 +61,7 @@ impl Default for RiotConfig {
             menu_poll: Duration::from_secs(2),
             select_poll: Duration::from_millis(1500),
             live_poll: Duration::from_secs(3),
+            ws_fallback_poll: Duration::from_secs(10),
             core_fallback_refresh: Duration::from_secs(15),
             catalog_retry: Duration::from_secs(120),
             career_fresh: Duration::from_secs(5 * 60),
@@ -69,6 +74,7 @@ impl Default for RiotConfig {
             history_rank_workers: 4,
             history_list_limit: 12,
             max_cached_matches: 500,
+            max_cached_history: 30,
         }
     }
 }

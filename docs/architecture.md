@@ -38,14 +38,14 @@ flowchart TD
 |---|---|
 | `config.rs` | Centralised `RiotConfig` timing/rate-limit/concurrency parameters and injectable `AppPaths`. |
 | `error.rs` | Structured `RiotError` enum mapping cleanly to domain `Connection` status. |
-| `transport/` | `Lockfile` parser, `RiotClient` (local self-signed TLS + remote platform TLS + transparent token rotation), and shared `with_rate_limit_retry` backoff. |
+| `transport/` | `Lockfile` parser, `RiotClient` (local self-signed TLS + remote platform TLS + transparent token rotation), `LocalWsWatcher` (Riot local WAMP WebSocket push), and `with_rate_limit_retry` backoff. |
 | `dto/` | Anti-Corruption Layer for Riot payloads (`presence`, `live`, `match_data`, `mmr`). |
-| `storage/` | Disk adapters for `Catalog` (instant warm disk load + 3-way parallel `valorant-api.com` refresh), `DisplayModeWatcher` (`GameUserSettings.ini` Exclusive Fullscreen detection), and `MatchCacheStorage` (immutable completed match summaries). |
+| `storage/` | Atomic JSON disk adapters (`write_json_atomic`) for `Catalog` (warm disk load + 3-way parallel refresh), `DisplayModeWatcher` (`GameUserSettings.ini`), `MatchCacheStorage` (`matches.json`), and `HistoryCacheStorage` (`history.json`). |
 | `services/names.rs` | Shared `NameDirectory` deduplicating `/name-service/v2/players` lookups across both live matches and match history. |
-| `services/ranks.rs` | Shared `RankDirectory` caching `/mmr/v1/players` & active season metadata (single-flight `/content-service/v3/content`) across live careers and Match History scoreboards. |
-| `services/careers/` | 4-worker priority pool (`mod.rs`) and 3-stage blocking `SharedQueue` (`queue.rs`: `Ranks -> Match IDs -> Round-Robin Match Details`) with serialized detail pacing, mid-match pinning, and 429 backoff. |
-| `services/history/` | On-demand personal match history loader & 4-way parallel rank/RR hydration (`mod.rs`), plus pure DTO -> scoreboard translation (`scoreboard.rs`). |
-| `services/session.rs` | `LiveSession` orchestrator with `CoreCache` (zero remote `core-game` re-polling once loaded) and FFA Deathmatch handling. |
+| `services/ranks.rs` | Shared `RankDirectory` caching `/mmr/v1/players` & single-flight `/content-service/v3/content` (pre-warmed at startup). |
+| `services/careers/` | 4-worker priority pool (`mod.rs`) with off-lock disk saves and 3-stage blocking `SharedQueue` (`queue.rs`: `Ranks -> Match IDs -> Round-Robin Match Details`). |
+| `services/history/` | Disk-cached personal match history loader & 4-way parallel rank/RR hydration (`mod.rs`), plus pure DTO -> scoreboard translation (`scoreboard.rs`). |
+| `services/session.rs` | `LiveSession` orchestrator with local WebSocket push, startup warm-up, parallel party/name resolution + immediate career priming, `CoreCache`, and FFA Deathmatch handling. |
 | `lib.rs` | Supervised `RiotSource` adapter returning `(RiotEvents, RiotCommands)`. |
 
 ### `crates/ruvealer-app`

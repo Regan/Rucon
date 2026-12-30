@@ -105,6 +105,7 @@ struct DiskMatch {
 }
 
 /// Persists `CachedMatch` entries to a JSON file with a configurable capacity cap.
+#[derive(Clone)]
 pub(crate) struct MatchCacheStorage {
     path: PathBuf,
     max_entries: usize,

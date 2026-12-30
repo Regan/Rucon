@@ -81,6 +81,13 @@ impl RankDirectory {
         self.fetch_and_store(client, puuid, "history").ok()
     }
 
+    /// Pre-warms active season metadata (`/content-service/v3/content`) and the
+    /// local player's current rank/RR in parallel at startup.
+    pub(crate) fn warm(&self, client: &RiotClient) {
+        let _ = self.seasons(client);
+        let _ = self.get_or_fetch(client, &client.puuid);
+    }
+
     fn seasons(&self, client: &RiotClient) -> Arc<SeasonIndex> {
         let mut guard = self.seasons.lock().unwrap();
         if let Some(s) = guard.as_ref() {

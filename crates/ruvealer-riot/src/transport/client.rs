@@ -74,6 +74,14 @@ impl RiotClient {
         Ok(client)
     }
 
+    pub(crate) const fn local_port(&self) -> u16 {
+        self.port
+    }
+
+    pub(crate) fn local_basic_auth(&self) -> &str {
+        &self.basic
+    }
+
     pub(crate) fn set_version(&self, version: &str) {
         if !version.is_empty() {
             *self.version.lock().unwrap() = version.to_owned();
