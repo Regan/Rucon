@@ -106,6 +106,7 @@ fn run_resize_jobs(jobs: &[ResizeJob]) {
 
 fn embed_windows_icon(icon_png: &Path, out: &Path) {
     println!("cargo:rerun-if-changed={}", icon_png.display());
+    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
     let original_png = fs::read(icon_png).unwrap();
     let img = image::load_from_memory(&original_png).unwrap();
     let tray = img
@@ -120,7 +121,7 @@ fn embed_windows_icon(icon_png: &Path, out: &Path) {
     }
     let ico = build_multi_size_ico(&img, &original_png);
     fs::write(out.join("rucon.ico"), ico).unwrap();
-    fs::write(out.join("icon.rc"), "1 ICON \"rucon.ico\"\n").unwrap();
+    fs::write(out.join("icon.rc"), render_windows_rc()).unwrap();
 
     if target == "x86_64-pc-windows-gnu" {
         let status = Command::new("windres")
@@ -157,6 +158,44 @@ fn embed_windows_icon(icon_png: &Path, out: &Path) {
             );
         }
     }
+}
+
+fn render_windows_rc() -> String {
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+    let major = env::var("CARGO_PKG_VERSION_MAJOR").unwrap_or_else(|_| "0".into());
+    let minor = env::var("CARGO_PKG_VERSION_MINOR").unwrap_or_else(|_| "0".into());
+    let patch = env::var("CARGO_PKG_VERSION_PATCH").unwrap_or_else(|_| "0".into());
+    format!(
+        r#"1 ICON "rucon.ico"
+1 VERSIONINFO
+FILEVERSION {major},{minor},{patch},0
+PRODUCTVERSION {major},{minor},{patch},0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "FileDescription", "Rucon - VALORANT Match Tracker and Overlay"
+      VALUE "FileVersion", "{version}.0"
+      VALUE "InternalName", "rucon"
+      VALUE "LegalCopyright", "Copyright (c) 2026 Regan"
+      VALUE "OriginalFilename", "rucon.exe"
+      VALUE "ProductName", "Rucon"
+      VALUE "ProductVersion", "{version}"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"#
+    )
 }
 
 fn build_multi_size_ico(img: &image::DynamicImage, original_png: &[u8]) -> Vec<u8> {

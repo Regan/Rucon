@@ -7,6 +7,7 @@
 [![Rust](https://img.shields.io/badge/Rust-2024%20Edition-f74c00?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![GPUI](https://img.shields.io/badge/UI-GPUI%200.3%20(D3D11)-55e6ca?style=flat-square)](https://www.gpui.rs/)
 [![Safety](https://img.shields.io/badge/unsafe__code-forbid-2ea043?style=flat-square)](Cargo.toml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078d4?style=flat-square&logo=windows&logoColor=white)](#quick-start)
 
 **[Download rucon.exe for Windows x64](https://github.com/Regan/Rucon/releases/latest/download/rucon.exe)** · [ZIP](https://github.com/Regan/Rucon/releases/latest/download/Rucon-windows-x64.zip) · [All releases](https://github.com/Regan/Rucon/releases)
@@ -231,4 +232,5 @@ Set `$env:RUCON_DIAGNOSTICS = "1"` in PowerShell before launching Rucon. This en
 
 - Built with [GPUI](https://www.gpui.rs/) from the Zed team.
 - VALORANT agent portraits, rank emblems and map metadata sourced via [VALORANT-API](https://valorant-api.com).
+- Rucon's source code is licensed under the [MIT License](LICENSE). VALORANT art assets (agent portraits and rank emblems) remain the property of Riot Games.
 - *Rucon isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.*
