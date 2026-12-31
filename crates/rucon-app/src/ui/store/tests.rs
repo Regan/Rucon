@@ -18,6 +18,7 @@ fn open_tracker(cx: &mut TestAppContext) -> (Entity<AppStore>, WindowHandle<Trac
         tracker: Tracker::default(),
         overlay: OverlayState::new(),
         commands: Box::new(NoCommands),
+        settings: None,
         overlay_window: None,
         hotkey: None,
         _events_task: Task::ready(()),
@@ -227,7 +228,10 @@ fn auto_show_switch_toggles_without_opening_the_popup(cx: &mut TestAppContext) {
     let mut view = VisualTestContext::from_window(main.into(), cx);
     let enabled = || store.read_with(cx, |s, _| s.overlay.auto_enabled());
     assert!(enabled());
-    view.update(gpui::Window::focus_next);
+    // Header tab order: tab-live (1), tab-history (2), toggle-overlay (3), toggle-auto-overlay (4).
+    for _ in 0..4 {
+        view.update(gpui::Window::focus_next);
+    }
     view.simulate_keystrokes("space");
     view.simulate_event(KeyUpEvent {
         keystroke: Keystroke::parse("space").unwrap(),
@@ -240,6 +244,21 @@ fn auto_show_switch_toggles_without_opening_the_popup(cx: &mut TestAppContext) {
     view.simulate_click(label, Modifiers::default());
     assert!(enabled());
     assert_eq!(cx.windows(), vec![main.into()]);
+}
+
+#[gpui::test]
+fn tabs_are_keyboard_focusable_and_activate_with_space(cx: &mut TestAppContext) {
+    let (store, main) = open_tracker(cx);
+    let mut view = VisualTestContext::from_window(main.into(), cx);
+    assert_eq!(store.read_with(cx, |s, _| s.tracker().tab()), Tab::Live);
+    // Focus tab-live (1) then tab-history (2).
+    view.update(gpui::Window::focus_next);
+    view.update(gpui::Window::focus_next);
+    view.simulate_keystrokes("space");
+    view.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("space").unwrap(),
+    });
+    assert_eq!(store.read_with(cx, |s, _| s.tracker().tab()), Tab::History);
 }
 
 #[gpui::test]

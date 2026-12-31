@@ -142,6 +142,9 @@ fn history_card(
 
     let mut card = row()
         .id(("history-match", i))
+        .role(Role::Button)
+        .focusable()
+        .tab_index(0)
         .h(px(layout::HISTORY_CARD_HEIGHT))
         .flex_shrink_0()
         .pl(px(12.))
@@ -152,6 +155,7 @@ fn history_card(
             colors::ROW_ODD
         }))
         .hover(|s| s.bg(rgb(colors::ROW_HOVER)))
+        .focus_visible(|s| s.bg(rgb(colors::ROW_HOVER)))
         .cursor_pointer()
         .border_l(px(4.))
         .border_color(rgb(accent))

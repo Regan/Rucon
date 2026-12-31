@@ -32,8 +32,13 @@ impl Default for OverlayState {
 impl OverlayState {
     #[must_use]
     pub const fn new() -> Self {
+        Self::with_auto_enabled(true)
+    }
+
+    #[must_use]
+    pub const fn with_auto_enabled(auto_enabled: bool) -> Self {
         Self {
-            auto_enabled: true,
+            auto_enabled,
             supported: true,
             visible: false,
             last_phase: Phase::Waiting,

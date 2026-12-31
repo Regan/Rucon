@@ -20,6 +20,7 @@ jobs:
           rustup update stable --no-self-update
           rustup default stable
           rustup component add rustfmt clippy
+      - uses: Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5 # v2.8.2
       - name: Verify release tag against the desktop package
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
@@ -30,15 +31,38 @@ jobs:
             throw "Expected a release tag matching v$version"
           }
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
+      - name: Check documentation links
+        shell: pwsh
+        run: |
+          $files = @('README.md') + (Get-ChildItem docs -Filter '*.md' -File | ForEach-Object { $_.FullName })
+          $broken = 0
+          foreach ($md in $files) {
+            $dir = Split-Path (Resolve-Path $md)
+            $lines = Get-Content $md
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+              foreach ($m in [regex]::Matches($lines[$i], '\]\(([^)#\s]+)(?:#[^)]*)?\)')) {
+                $target = $m.Groups[1].Value
+                if ($target -notmatch '^(https?:|mailto:)') {
+                  $resolved = Join-Path $dir $target
+                  if (-not (Test-Path $resolved)) {
+                    Write-Error "Broken link in ${md}:$($i + 1) -> $target"
+                    $broken++
+                  }
+                }
+              }
+            }
+          }
+          if ($broken -gt 0) { exit 1 }
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Check rustdoc links and warnings
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --workspace --no-deps --locked
-      - run: cargo test --release --locked --workspace
+      - run: cargo test --locked --workspace
       - run: cargo build -p rucon --release --locked
       - run: cargo bench --locked -p rucon-core --bench tracker
       - run: cargo bench --locked -p rucon-riot --bench cache
+      - run: cargo bench --locked -p rucon-riot --bench decode
       - name: Package the Windows executable
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh

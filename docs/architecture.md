@@ -49,7 +49,7 @@ Player and match links open Tracker.gg in the default browser. The career worker
 1. The [local WebSocket](../crates/rucon-riot/src/transport/ws.rs) tells the session when presence or client state changes. It ignores updates identified as belonging only to other contacts and keeps events with unknown identities. [`LiveSession`](../crates/rucon-riot/src/services/session.rs) reads local presence for the phase, queue and score, when available. It also checks on a schedule in case an event is missed.
 2. The session retrieves the roster from VALORANT services. Agent select supplies the allied team. The live match can supply both teams. The first roster can appear before names, party membership, ranks or combat statistics finish loading. Those results arrive independently. The [roster builder](../crates/rucon-riot/src/services/session/roster.rs) groups teammates and opponents, or builds one table for Deathmatch.
 3. `SnapshotSink` skips identical snapshots. The [mailbox](../crates/rucon-riot/src/runtime.rs) holds one pending update. A newer snapshot replaces an unread one, so the UI can skip intermediate states during a burst of results.
-4. GPUI waits for updates on a background executor. [`AppStore`](../crates/rucon-app/src/ui/store.rs) passes each snapshot to `Tracker::receive` and applies overlay and shortcut changes. The main window tracks the selected tab and header, while the overlay observes the roster revision and hotkey. Each window reuses unchanged roster rows. Hidden tabs keep receiving data, and the main window redraws with the latest state when restored.
+4. GPUI waits for updates on a background executor. [`AppStore`](../crates/rucon-app/src/ui/store/mod.rs) passes each snapshot to `Tracker::receive` and applies overlay and shortcut changes. The main window tracks the selected tab and header, while the overlay observes the roster revision and hotkey. Each window reuses unchanged roster rows. Hidden tabs keep receiving data, and the main window redraws with the latest state when restored.
 
 ```mermaid
 sequenceDiagram
@@ -136,7 +136,7 @@ flowchart TD
     Riot --> Result
 ```
 
-The [match repository](../crates/rucon-riot/src/repositories/matches.rs) keeps five recent results in memory. It allows one detail request at a time with at least 60 ms between starts. A waiting live lookup takes priority over the next personal history request. Round results are reduced to per-player combat totals during decoding. Rechecking the cache under the lock lets two workers requesting the same match share a response.
+The [match repository](../crates/rucon-riot/src/repositories/matches.rs) keeps up to 12 recent results in memory (`cfg.history_list_limit.max(HISTORY_LIMIT)`). It allows one detail request at a time with at least 60 ms between starts. A waiting live lookup takes priority over the next personal history request. Round results are reduced to per-player combat totals during decoding. Rechecking the cache under the lock lets two workers requesting the same match share a response.
 
 If a request still returns a rate limit after retries, the repository pauses new requests for the longer of 15 seconds and the server’s requested delay. Three consecutive transport failures also pause requests for 15 seconds. Cached results remain available during a pause. Failed lookups expire after 15 seconds.
 
@@ -165,8 +165,10 @@ While connected, the watcher prefers the active account’s regional `GameUserSe
 | File | Contents | Retention |
 |---|---|---|
 | `catalog.json` | Agent names, map names and client version metadata | Reused on startup and refreshed in the background. |
-| `matches.json` | Per-player combat summaries and party identifiers shared by multiple players | Up to 500 matches on disk. The service saves after 20 new entries, when the detail queue drains, and on shutdown. |
+| `matches.json` | Per-player combat summaries and party identifiers shared by multiple players | Up to 500 matches on disk, saved in oldest-first LRU order (legacy maps still load). The service saves after 20 new entries, when the detail queue drains, and on shutdown. |
 | `history.json` | Personal post-game scoreboards, including resolved player names, optional account levels and ranks | Up to 30 entries on disk, newest first. A history refresh requests up to 12 recent matches. |
+| `settings.json` | Persisted user preferences (`auto_show_overlay`) | Schema version 1, updated atomically on change. |
+| `rucon.lock` | Exclusive single-instance OS file lock | Held for the lifetime of the primary `rucon.exe` process. |
 
 The in-memory match cache evicts the least recently used record when full. A pair index counts shared parties across retained matches. Removing a match decrements its counts. Grouping honors conflicting live party IDs even when historical links include a third player. Names, ranks and career records each have a 1,000-entry budget. Personal history checks the local player ID before reusing cached scoreboards.
 
@@ -174,7 +176,7 @@ Career workers share immutable summaries with the disk writer. [The storage help
 
 The [scoreboard cache](../crates/rucon-riot/src/storage/history_cache.rs) omits unavailable levels and reads missing fields as `None`. Scoreboards saved before 0.4.1 remain readable without a migration or a network refresh.
 
-Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log timestamps and event names in the same directory. The logger truncates `diagnostics.log` on the next entry after it reaches 256 KiB.
+Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log timestamps and event names in the same directory. When `diagnostics.log` reaches 256 KiB, the logger rotates it to `diagnostics.log.1` and starts a fresh file.
 
 ## Module index
 
@@ -215,22 +217,25 @@ Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log time
 | [`services/careers/`](../crates/rucon-riot/src/services/careers/) | 4-worker priority pool (`mod.rs`) with off-lock disk saves and 3-stage `SharedQueue` (`queue.rs`). |
 | [`services/history/`](../crates/rucon-riot/src/services/history/) | Disk-cached personal match history loader and parallel rank lookups (`mod.rs`), plus pure DTO → scoreboard translation (`scoreboard.rs`). |
 | [`services/session.rs`](../crates/rucon-riot/src/services/session.rs) | `LiveSession` orchestrator with WebSocket updates, background lookups, roster reuse and Deathmatch handling. |
-| [`lib.rs`](../crates/rucon-riot/src/lib.rs) | Session supervisor, snapshot deduplication and `RiotSource::start()` returning `(RiotEvents, RiotCommands, SessionGuard)`. |
+| [`services/session/live_match.rs`](../crates/rucon-riot/src/services/session/live_match.rs) | `CoreCache` and `glz` pregame / live match fetchers with presence-based invalidation. |
+| [`lib.rs`](../crates/rucon-riot/src/lib.rs) | Session supervisor, snapshot deduplication (`Update.game: Arc<Match>`, `catalog: RwLock<Arc<Catalog>>`) and `RiotSource::start()` returning `(RiotEvents, RiotCommands, SessionGuard)`. |
 
 ### rucon-app
 
 | Module | Responsibility |
 |---|---|
-| [`main.rs`](../crates/rucon-app/src/main.rs) | Starts the Riot session, creates the shared store and opens the main GPUI window. |
-| [`build.rs`](../crates/rucon-app/build.rs) | Build script for 30 agent portraits (`96×96`), 26 rank emblems (`64×64`), and the Windows icon. |
-| [`assets/`](../crates/rucon-app/src/assets/) | `OnceLock<Arc<Image>>` binary-searched asset decoders and GPUI vector canvases (`brand_mark`, `radar`, `party_rail`). |
-| [`hotkey.rs`](../crates/rucon-app/src/hotkey.rs) | `GlobalHotkey` wrapping Win32 `RegisterHotKey` (`Alt+R` with automatic fallback chain). |
+| [`main.rs`](../crates/rucon-app/src/main.rs) | Acquires the single-instance lock, loads settings, starts the Riot session, creates the shared store and opens the main GPUI window. |
+| [`instance.rs`](../crates/rucon-app/src/instance.rs) | Safe `File::try_lock` single-instance guard backed by `%LOCALAPPDATA%\Rucon\rucon.lock`. |
+| [`settings.rs`](../crates/rucon-app/src/settings.rs) | Atomic schema-1 persistence for `UserSettings` (`settings.json`). |
+| [`build.rs`](../crates/rucon-app/build.rs) | Build script for 30 agent portraits (`96×96`), 26 rank emblems (`64×64`), and the multi-size Windows icon (`16`/`32`/`48`/`256`). |
+| [`assets/`](../crates/rucon-app/src/assets/) | `OnceLock<Arc<Image>>` binary-searched asset decoders and GPUI vector canvases (`brand_mark`, `radar`, `party_rail`, `external_link`, `close_icon`, `arrow_left`). |
+| [`hotkey.rs`](../crates/rucon-app/src/hotkey.rs) | `GlobalHotkey` wrapping Win32 `RegisterHotKey` (`Alt+R` with automatic fallback chain) and non-blocking `set_event_handler` async wakeup. |
 | [`ui/theme.rs`](../crates/rucon-app/src/ui/theme.rs) | Semantic color tokens, non-clashing rank & party palettes, and auto-fit window/overlay layout formulas. |
 | [`ui/components/`](../crates/rucon-app/src/ui/components/) | Shared primitives & `table_header_bar` / `player_link` (`mod.rs`), styled tooltips & stat acronym glossary (`tooltip.rs`), and multi-lane party brackets (`party_rail.rs`). |
-| [`ui/store.rs`](../crates/rucon-app/src/ui/store.rs) | Shared GPUI `AppStore` entity bridging `MatchEvents`, `MatchCommands`, and global hotkey events. |
-| [`ui/window.rs`](../crates/rucon-app/src/ui/window.rs) | `TrackerWindow` main view observing `AppStore`, display-mode advice banner, and auto-height sizing. |
+| [`ui/store/`](../crates/rucon-app/src/ui/store/mod.rs) | Shared GPUI `AppStore` entity (`mod.rs`) bridging `MatchEvents`, `MatchCommands`, `SettingsStore`, and global hotkey events, plus UI integration tests (`tests.rs`). |
+| [`ui/window.rs`](../crates/rucon-app/src/ui/window.rs) | `TrackerWindow` main view observing `AppStore`, display-mode advice banner, and DPI-clamped auto-height sizing. |
 | [`ui/overlay.rs`](../crates/rucon-app/src/ui/overlay.rs) | `OverlayWindow` borderless always-on-top (`WindowKind::PopUp`, `focus: false`) centered roster overlay. |
-| [`ui/views/`](../crates/rucon-app/src/ui/views/) | `header`, `waiting`, `roster` (shared by main window & overlay), and `history/` (`mod`, `list`, `scoreboard`). |
+| [`ui/views/`](../crates/rucon-app/src/ui/views/) | `header`, `waiting`, `roster` (shared by main window & overlay), and `history/` (`mod`, `list`, `scoreboard`, `scrollbar`). |
 | [`ui/components/player_table.rs`](../crates/rucon-app/src/ui/components/player_table.rs) | Shared identity cells, party brackets and column widths. |
 
 <details>

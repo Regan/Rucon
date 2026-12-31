@@ -154,6 +154,8 @@ pub(crate) fn button(
     let el = row()
         .id(id)
         .role(Role::Button)
+        .focusable()
+        .tab_index(0)
         .justify_center()
         .h(px(30.))
         .px(px(13.))
@@ -171,6 +173,10 @@ pub(crate) fn button(
         }))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(colors::BTN_BG_HOVER)))
+        .focus_visible(|s| {
+            s.border_color(rgb(colors::ACCENT_MINT))
+                .bg(rgb(colors::BTN_BG_HOVER))
+        })
         .active(|s| s.bg(rgb(colors::BTN_BG_PRESSED)));
     if has_title {
         el.child(bold(
@@ -255,6 +261,9 @@ pub(crate) fn player_link(
     container.child(
         row()
             .id((prefix, id))
+            .role(Role::Link)
+            .focusable()
+            .tab_index(0)
             .group(group.clone())
             .h(px(26.))
             .px(px(6.))
@@ -264,6 +273,7 @@ pub(crate) fn player_link(
             .rounded(px(4.))
             .cursor_pointer()
             .hover(|s| s.bg(rgba(colors::LINK_HOVER_TINT)))
+            .focus_visible(|s| s.bg(rgba(colors::LINK_HOVER_TINT)))
             .active(|s| s.bg(rgba(colors::LINK_ACTIVE_TINT)))
             .tooltip(move |_, cx| {
                 tooltip_view(

@@ -3,6 +3,7 @@
 
 use crate::{
     hotkey::{self, GlobalHotkey},
+    settings::{SettingsStore, UserSettings},
     ui::{components::clamp_height_to_work_area, overlay::OverlayWindow, theme::layout},
 };
 use gpui::{prelude::*, *};
@@ -14,6 +15,7 @@ pub(crate) struct AppStore {
     tracker: Tracker,
     overlay: OverlayState,
     commands: Box<dyn MatchCommands>,
+    settings: Option<SettingsStore>,
     overlay_window: Option<WindowHandle<OverlayWindow>>,
     hotkey: Option<GlobalHotkey>,
     _events_task: Task<()>,
@@ -26,8 +28,13 @@ impl AppStore {
         tracker: Tracker,
         mut events: impl MatchEvents,
         commands: impl MatchCommands,
+        settings: Option<SettingsStore>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let initial_settings = settings
+            .as_ref()
+            .map(SettingsStore::load)
+            .unwrap_or_default();
         let hotkey = GlobalHotkey::new();
         let events_task = cx.spawn(async move |this, cx| {
             loop {
@@ -70,8 +77,9 @@ impl AppStore {
 
         Self {
             tracker,
-            overlay: OverlayState::new(),
+            overlay: OverlayState::with_auto_enabled(initial_settings.auto_show_overlay),
             commands: Box::new(commands),
+            settings,
             overlay_window: None,
             hotkey,
             _events_task: events_task,
@@ -161,6 +169,11 @@ impl AppStore {
 
     pub(crate) fn toggle_auto_overlay(&mut self, cx: &mut Context<Self>) {
         self.overlay.toggle_auto_enabled();
+        if let Some(store) = &self.settings {
+            store.save(&UserSettings {
+                auto_show_overlay: self.overlay.auto_enabled(),
+            });
+        }
         cx.notify();
     }
 

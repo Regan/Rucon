@@ -4519,6 +4519,8 @@ dependencies = [
  "image",
  "rucon-core",
  "rucon-riot",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
