@@ -106,11 +106,19 @@ fn run_resize_jobs(jobs: &[ResizeJob]) {
 
 fn embed_windows_icon(icon_png: &Path, out: &Path) {
     println!("cargo:rerun-if-changed={}", icon_png.display());
+    let original_png = fs::read(icon_png).unwrap();
+    let img = image::load_from_memory(&original_png).unwrap();
+    let tray = img
+        .resize_exact(32, 32, image::imageops::FilterType::Lanczos3)
+        .to_rgba8()
+        .into_raw();
+    fs::write(out.join("tray_icon.rgba"), tray).unwrap();
+
     let target = env::var("TARGET").unwrap_or_default();
     if target != "x86_64-pc-windows-gnu" && target != "x86_64-pc-windows-msvc" {
         return;
     }
-    let ico = build_multi_size_ico(icon_png);
+    let ico = build_multi_size_ico(&img, &original_png);
     fs::write(out.join("rucon.ico"), ico).unwrap();
     fs::write(out.join("icon.rc"), "1 ICON \"rucon.ico\"\n").unwrap();
 
@@ -151,15 +159,13 @@ fn embed_windows_icon(icon_png: &Path, out: &Path) {
     }
 }
 
-fn build_multi_size_ico(icon_png: &Path) -> Vec<u8> {
+fn build_multi_size_ico(img: &image::DynamicImage, original_png: &[u8]) -> Vec<u8> {
     const SIZES: &[u32] = &[16, 32, 48, 256];
-    let img = image::open(icon_png).unwrap();
-    let original_png = fs::read(icon_png).unwrap();
 
     let mut payloads: Vec<(u32, Vec<u8>)> = Vec::with_capacity(SIZES.len());
     for &dim in SIZES {
         let bytes = if dim == 256 && img.width() == 256 && img.height() == 256 {
-            original_png.clone()
+            original_png.to_vec()
         } else {
             let resized = img.resize_exact(dim, dim, image::imageops::FilterType::Lanczos3);
             let mut buf = std::io::Cursor::new(Vec::new());

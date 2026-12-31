@@ -347,6 +347,17 @@ impl LiveSession {
         let parties = entries.parties(&self.client.puuid, presence.as_ref(), |id| {
             next.players.iter().any(|p| p.puuid.as_ref() == id)
         });
+        let visibility_changed = self.roster.players.len() == next.players.len()
+            && self
+                .roster
+                .players
+                .iter()
+                .zip(next.players.iter())
+                .any(|(a, b)| a.identity.incognito != b.identity.incognito);
+        if visibility_changed {
+            self.names_dirty = true;
+            self.names_resolved = false;
+        }
         let mut changed = next != self.roster || parties != self.presence_parties;
         self.presence_parties = parties;
         self.roster = next;
@@ -398,14 +409,23 @@ impl LiveSession {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        if self
-            .names_pending
-            .as_ref()
-            .is_some_and(|rx| matches!(rx.try_recv(), Err(TryRecvError::Empty)))
-        {
-            return changed;
+        if let Some(rx) = &self.names_pending {
+            match rx.try_recv() {
+                Ok(()) | Err(TryRecvError::Disconnected) => {
+                    self.names_pending = None;
+                    let all_known = self
+                        .roster
+                        .players
+                        .iter()
+                        .filter(|p| !self.is_hidden(p))
+                        .all(|p| self.names.get(&p.puuid).is_some());
+                    if all_known {
+                        self.names_resolved = true;
+                    }
+                }
+                Err(TryRecvError::Empty) => return changed,
+            }
         }
-        self.names_pending = None;
         if !std::mem::take(&mut self.names_dirty) {
             return changed;
         }
