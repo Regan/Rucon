@@ -7,7 +7,6 @@ use super::{
 use crate::{
     dto::presence::Presence,
     error::{Result, RiotError},
-    transport::is_safe_path_segment,
 };
 use rucon_core::{Mode, Phase, RankTier};
 use std::time::Instant;
@@ -47,15 +46,11 @@ impl LiveSession {
         let id = match self.pregame_id.clone() {
             Some(id) => id,
             None => match self.client.pregame_match_id(self.client.puuid()) {
-                Ok(r) if is_safe_path_segment(&r.match_id) => r.match_id,
-                Ok(_) | Err(RiotError::NotFound) => return Ok(None),
+                Ok(r) => r.match_id,
+                Err(RiotError::NotFound) => return Ok(None),
                 Err(e) => return Err(e),
             },
         };
-        if !is_safe_path_segment(&id) {
-            self.pregame_id = None;
-            return Ok(None);
-        }
         let game = match self.client.pregame_match(&id) {
             Ok(g) => g,
             Err(RiotError::NotFound) => {
@@ -124,8 +119,8 @@ impl LiveSession {
         }
 
         let id = match self.client.core_match_id(self.client.puuid()) {
-            Ok(r) if is_safe_path_segment(&r.match_id) => r.match_id,
-            Ok(_) | Err(RiotError::NotFound) => return Ok(None),
+            Ok(r) => r.match_id,
+            Err(RiotError::NotFound) => return Ok(None),
             Err(e) => return Err(e),
         };
         let game = match self.client.core_match(&id) {

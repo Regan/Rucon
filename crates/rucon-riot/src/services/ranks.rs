@@ -9,7 +9,7 @@ use crate::{
     config::RiotConfig,
     dto::mmr::{ContentResponse, RankSummary, SeasonIndex},
     error::{Result, RiotError},
-    transport::{RiotApi, is_safe_path_segment, with_rate_limit_retry},
+    transport::{RiotApi, with_rate_limit_retry},
 };
 use std::{
     collections::HashSet,
@@ -105,18 +105,14 @@ impl RankDirectory {
         puuid: &str,
         match_id: &str,
     ) -> Result<RankSummary> {
-        let result = if !is_safe_path_segment(puuid) {
-            Err(RiotError::NotFound)
-        } else {
-            match self.seasons(client) {
-                Some(seasons) => {
-                    with_rate_limit_retry(self.cfg.retry_attempts, self.cfg.retry_max_wait, || {
-                        let mmr = client.mmr(puuid)?;
-                        Ok(mmr.summarize(&seasons))
-                    })
-                }
-                None => Err(RiotError::Http("season metadata unavailable".into())),
+        let result = match self.seasons(client) {
+            Some(seasons) => {
+                with_rate_limit_retry(self.cfg.retry_attempts, self.cfg.retry_max_wait, || {
+                    let mmr = client.mmr(puuid)?;
+                    Ok(mmr.summarize(&seasons))
+                })
             }
+            None => Err(RiotError::Http("season metadata unavailable".into())),
         };
         let mut guard = self.store.lock().unwrap();
         guard.pending.remove(puuid);

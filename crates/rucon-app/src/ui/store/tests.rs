@@ -21,6 +21,7 @@ fn open_tracker(cx: &mut TestAppContext) -> (Entity<AppStore>, WindowHandle<Trac
         settings: None,
         main_window: None,
         opening_main: false,
+        want_main: true,
         overlay_window: None,
         hotkey: None,
         tray: None,
@@ -367,4 +368,22 @@ fn close_to_tray_keeps_overlay_alive_and_tray_actions_reopen_window(cx: &mut Tes
         s.handle_tray_action(TrayAction::ToggleAutoOverlay, cx);
     });
     store.read_with(cx, |s, _| assert!(!s.overlay.auto_enabled()));
+}
+
+#[gpui::test]
+fn hiding_main_window_mid_open_does_not_leak_window(cx: &mut TestAppContext) {
+    let (store, main) = open_tracker(cx);
+    store.update(cx, |s, cx| {
+        s.close_to_tray = true;
+        s.hide_main_window(cx);
+        s.show_main_window(cx);
+        s.hide_main_window(cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty() || cx.windows() == vec![main.into()]);
+    store.read_with(cx, |s, _| {
+        assert!(!s.want_main);
+        assert!(!s.opening_main);
+        assert!(s.main_window.is_none());
+    });
 }

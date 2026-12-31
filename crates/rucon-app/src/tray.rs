@@ -58,6 +58,9 @@ fn install_handlers() {
                     button: MouseButton::Left,
                     button_state: MouseButtonState::Up,
                     ..
+                } | TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
                 }
             ) {
                 push_action(TrayAction::OpenOrFocus);
@@ -100,12 +103,23 @@ pub(crate) fn overlay_menu_label(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TraySnapshot {
+    pub(crate) main_open: bool,
+    pub(crate) overlay_visible: bool,
+    pub(crate) overlay_supported: bool,
+    pub(crate) auto_enabled: bool,
+    pub(crate) hotkey: Option<&'static str>,
+    pub(crate) status: &'static str,
+}
+
 /// Owns the Windows notification-area icon and updates menu item labels on state changes.
 pub(crate) struct TrayController {
     icon: TrayIcon,
     window_item: MenuItem,
     overlay_item: MenuItem,
     auto_item: CheckMenuItem,
+    last: Option<TraySnapshot>,
 }
 
 impl TrayController {
@@ -145,31 +159,45 @@ impl TrayController {
             window_item,
             overlay_item,
             auto_item,
+            last: None,
         })
     }
 
-    pub(crate) fn sync(
-        &self,
-        main_open: bool,
-        overlay_visible: bool,
-        overlay_supported: bool,
-        auto_enabled: bool,
-        hotkey: Option<&str>,
-        status: &str,
-    ) {
-        self.window_item.set_text(if main_open {
-            "Hide to Tray"
-        } else {
-            "Open Rucon"
-        });
-        self.overlay_item.set_enabled(overlay_supported);
-        self.overlay_item.set_text(overlay_menu_label(
-            overlay_visible,
-            overlay_supported,
-            hotkey,
-        ));
-        self.auto_item.set_checked(auto_enabled);
-        let _ = self.icon.set_tooltip(Some(format!("Rucon — {status}")));
+    pub(crate) fn sync(&mut self, next: TraySnapshot) {
+        if self.last == Some(next) {
+            return;
+        }
+        let prev = self.last;
+        if prev.is_none_or(|p| p.main_open != next.main_open) {
+            self.window_item.set_text(if next.main_open {
+                "Hide to Tray"
+            } else {
+                "Open Rucon"
+            });
+        }
+        if prev.is_none_or(|p| p.overlay_supported != next.overlay_supported) {
+            self.overlay_item.set_enabled(next.overlay_supported);
+        }
+        if prev.is_none_or(|p| {
+            p.overlay_visible != next.overlay_visible
+                || p.overlay_supported != next.overlay_supported
+                || p.hotkey != next.hotkey
+        }) {
+            self.overlay_item.set_text(overlay_menu_label(
+                next.overlay_visible,
+                next.overlay_supported,
+                next.hotkey,
+            ));
+        }
+        if prev.is_none_or(|p| p.auto_enabled != next.auto_enabled) {
+            self.auto_item.set_checked(next.auto_enabled);
+        }
+        if prev.is_none_or(|p| p.status != next.status) {
+            let _ = self
+                .icon
+                .set_tooltip(Some(format!("Rucon — {}", next.status)));
+        }
+        self.last = Some(next);
     }
 }
 

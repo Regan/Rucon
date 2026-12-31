@@ -341,8 +341,7 @@ fn match_history_service_loads_caches_survives_errors_and_hydrates_ranks() {
     }
     assert!(history_path.is_file());
 
-    // 2. Refresh hits cache (no extra match_details calls) and preserves entries on list error.
-    api.fail_history.store(true, Ordering::SeqCst);
+    // 2. Successful refresh hits cache with zero extra match_details calls.
     svc.request();
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -355,7 +354,21 @@ fn match_history_service_loads_caches_survives_errors_and_hydrates_ranks() {
     assert!(svc.state().find("h-1").is_some());
     assert_eq!(api.detail_calls.load(Ordering::SeqCst), 1);
 
-    // 3. On-demand scoreboard rank hydration updates `other` and wakes Roster + History.
+    // 3. Transient list error preserves already-loaded entries.
+    api.fail_history.store(true, Ordering::SeqCst);
+    svc.request();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if api.history_calls.load(Ordering::SeqCst) >= 3 && !svc.state().is_loading() {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        let _ = wake_rx.recv_timeout(Duration::from_millis(20));
+    }
+    assert!(svc.state().find("h-1").is_some());
+    assert_eq!(api.detail_calls.load(Ordering::SeqCst), 1);
+
+    // 4. On-demand scoreboard rank hydration updates `other` and wakes Roster + History.
     svc.request_match_ranks("h-1".into());
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut saw_roster_wake = false;

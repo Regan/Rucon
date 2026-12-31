@@ -1,7 +1,7 @@
 //! Object-safe trait seam abstracting Riot Client, VALORANT shard, and catalog HTTP calls
 //! so `LiveSession`, `CareerService`, and `MatchHistoryService` can be tested offline.
 
-use super::{RiotClient, is_safe_path_segment};
+use super::{RiotClient, client::is_safe_path_segment};
 use crate::{
     dto::{
         live::{CoreGameMatch, MatchRef, Party, PregameMatch},

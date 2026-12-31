@@ -4,7 +4,7 @@
 use crate::{
     hotkey::{self, GlobalHotkey},
     settings::{SettingsStore, UserSettings},
-    tray::{self, TrayAction, TrayController},
+    tray::{self, TrayAction, TrayController, TraySnapshot},
     ui::{
         TrackerWindow, components::clamp_height_to_work_area, overlay::OverlayWindow, theme::layout,
     },
@@ -22,6 +22,7 @@ pub(crate) struct AppStore {
     settings: Option<SettingsStore>,
     main_window: Option<WindowHandle<TrackerWindow>>,
     opening_main: bool,
+    want_main: bool,
     overlay_window: Option<WindowHandle<OverlayWindow>>,
     hotkey: Option<GlobalHotkey>,
     tray: Option<TrayController>,
@@ -106,6 +107,7 @@ impl AppStore {
             settings,
             main_window: None,
             opening_main: false,
+            want_main: false,
             overlay_window: None,
             hotkey,
             tray,
@@ -186,6 +188,7 @@ impl AppStore {
     }
 
     pub(crate) fn show_main_window(&mut self, cx: &mut Context<Self>) {
+        self.want_main = true;
         if let Some(handle) = self.main_window {
             if handle
                 .update(cx, |_, window, _| window.activate_window())
@@ -223,10 +226,16 @@ impl AppStore {
         );
         cx.spawn(async move |this, cx| {
             let result = open_task.await;
-            let _ = this.update(cx, |store, _| {
+            let _ = this.update(cx, |store, cx| {
                 store.opening_main = false;
                 if let Ok(handle) = result {
-                    store.main_window = Some(handle);
+                    if store.want_main {
+                        store.main_window = Some(handle);
+                    } else {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                } else {
+                    store.want_main = false;
                 }
                 store.sync_tray();
             });
@@ -235,6 +244,7 @@ impl AppStore {
     }
 
     pub(crate) fn hide_main_window(&mut self, cx: &mut Context<Self>) {
+        self.want_main = false;
         if let Some(handle) = self.main_window.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
@@ -242,6 +252,7 @@ impl AppStore {
     }
 
     pub(crate) fn on_main_window_closed(&mut self, cx: &mut Context<Self>) {
+        self.want_main = false;
         self.main_window = None;
         if self.close_to_tray {
             self.sync_tray();
@@ -255,6 +266,7 @@ impl AppStore {
     }
 
     pub(crate) fn quit_app(&mut self, cx: &mut Context<Self>) {
+        self.want_main = false;
         self.close_to_tray = false;
         self.quit_on_close = false;
         self.shutdown_overlay(cx);
@@ -264,6 +276,7 @@ impl AppStore {
     }
 
     pub(crate) fn on_app_quit(&mut self, cx: &mut Context<Self>) {
+        self.want_main = false;
         self.shutdown_overlay(cx);
         self.tray = None;
     }
@@ -284,8 +297,9 @@ impl AppStore {
         }
     }
 
-    fn sync_tray(&self) {
-        let Some(tray) = &self.tray else {
+    fn sync_tray(&mut self) {
+        let hotkey = self.hotkey_label();
+        let Some(tray) = self.tray.as_mut() else {
             return;
         };
         let status = match self.tracker.connection() {
@@ -298,14 +312,14 @@ impl AppStore {
                 Phase::Live => "In match",
             },
         };
-        tray.sync(
-            self.main_window.is_some(),
-            self.overlay.visible(),
-            self.overlay.supported(),
-            self.overlay.auto_enabled(),
-            self.hotkey_label(),
+        tray.sync(TraySnapshot {
+            main_open: self.main_window.is_some(),
+            overlay_visible: self.overlay.visible(),
+            overlay_supported: self.overlay.supported(),
+            auto_enabled: self.overlay.auto_enabled(),
+            hotkey,
             status,
-        );
+        });
     }
 
     pub(crate) fn toggle_overlay(&mut self, cx: &mut Context<Self>) {
@@ -390,6 +404,7 @@ impl AppStore {
                     let _ = store.overlay.dismiss();
                     cx.notify();
                 }
+                store.sync_tray();
             });
         })
         .detach();

@@ -29,7 +29,7 @@ struct Tokens {
 }
 
 /// Returns `true` when `id` is safe to interpolate into a single URL path segment.
-pub(crate) fn is_safe_path_segment(id: &str) -> bool {
+pub(super) fn is_safe_path_segment(id: &str) -> bool {
     !id.is_empty()
         && id
             .bytes()

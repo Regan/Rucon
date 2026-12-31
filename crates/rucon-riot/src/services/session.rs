@@ -17,7 +17,7 @@ use crate::{
         ranks::RankDirectory,
     },
     storage::{Catalog, DisplayModeWatcher, HistoryCacheStorage, MatchCacheStorage},
-    transport::{ApiMatchProvider, LocalWsWatcher, RiotApi, is_safe_path_segment},
+    transport::{ApiMatchProvider, LocalWsWatcher, RiotApi},
 };
 use live_match::CoreCache;
 use roster::{PartyMembership, Roster};
@@ -373,11 +373,7 @@ impl LiveSession {
             self.names_dirty = self.roster.phase != Phase::Waiting;
             self.names_resolved = self.roster.phase == Phase::Waiting;
         }
-        if !party_id.is_empty()
-            && is_safe_path_segment(party_id)
-            && self.party_pending.is_none()
-            && self.party.members.is_empty()
-        {
+        if !party_id.is_empty() && self.party_pending.is_none() && self.party.members.is_empty() {
             let client = self.client.clone();
             let party_id = party_id.to_owned();
             self.party_pending = Some(self.careers.lookup(move || client.party(&party_id).ok()));
