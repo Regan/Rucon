@@ -207,7 +207,7 @@ fn supervise(
     let mut sink = SnapshotSink { tx, last: None };
     let mut offline_display = DisplayModeWatcher::new(&paths.valorant_config, None);
     while !tx.closed() {
-        let client = match RiotClient::connect(paths, &cfg) {
+        let client: Arc<dyn transport::RiotApi> = match RiotClient::connect(paths, &cfg) {
             Ok(client) => Arc::new(client),
             Err(err) => {
                 diagnostics::record("connection_unavailable");
@@ -414,14 +414,17 @@ mod tests {
     fn live_probe() {
         let paths = AppPaths::from_env();
         let cfg = RiotConfig::default();
-        let client = match RiotClient::connect(&paths, &cfg) {
-            Ok(c) => Arc::new(c),
-            Err(e) => {
-                println!("RiotClient::connect() -> {e}");
-                return;
+        match RiotClient::connect(&paths, &cfg) {
+            Ok(c) => {
+                println!("Connected: region={} shard={}", c.region, c.shard);
+                let client: Arc<dyn transport::RiotApi> = Arc::new(c);
+                run_live_probe(client, paths, cfg);
             }
-        };
-        println!("Connected: region={} shard={}", client.region, client.shard);
+            Err(e) => println!("RiotClient::connect() -> {e}"),
+        }
+    }
+
+    fn run_live_probe(client: Arc<dyn transport::RiotApi>, paths: AppPaths, cfg: RiotConfig) {
         let (wake_tx, wake_rx) = channel();
         let mut session = LiveSession::new(client, paths, cfg, wake_tx);
         let start = Instant::now();

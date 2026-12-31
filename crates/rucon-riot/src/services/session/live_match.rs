@@ -5,10 +5,7 @@ use super::{
     roster::{RawPlayer, Roster},
 };
 use crate::{
-    dto::{
-        live::{CoreGameMatch, MatchRef, PregameMatch},
-        presence::Presence,
-    },
+    dto::presence::Presence,
     error::{Result, RiotError},
     transport::is_safe_path_segment,
 };
@@ -49,10 +46,7 @@ impl LiveSession {
     pub(super) fn fetch_pregame(&mut self, fallback_queue: &str) -> Result<Option<Roster>> {
         let id = match self.pregame_id.clone() {
             Some(id) => id,
-            None => match self
-                .client
-                .glz::<MatchRef>(&format!("/pregame/v1/players/{}", self.client.puuid))
-            {
+            None => match self.client.pregame_match_id(self.client.puuid()) {
                 Ok(r) if is_safe_path_segment(&r.match_id) => r.match_id,
                 Ok(_) | Err(RiotError::NotFound) => return Ok(None),
                 Err(e) => return Err(e),
@@ -62,7 +56,7 @@ impl LiveSession {
             self.pregame_id = None;
             return Ok(None);
         }
-        let game: PregameMatch = match self.client.glz(&format!("/pregame/v1/matches/{id}")) {
+        let game = match self.client.pregame_match(&id) {
             Ok(g) => g,
             Err(RiotError::NotFound) => {
                 self.pregame_id = None;
@@ -129,15 +123,12 @@ impl LiveSession {
             self.core = None;
         }
 
-        let id = match self
-            .client
-            .glz::<MatchRef>(&format!("/core-game/v1/players/{}", self.client.puuid))
-        {
+        let id = match self.client.core_match_id(self.client.puuid()) {
             Ok(r) if is_safe_path_segment(&r.match_id) => r.match_id,
             Ok(_) | Err(RiotError::NotFound) => return Ok(None),
             Err(e) => return Err(e),
         };
-        let game: CoreGameMatch = match self.client.glz(&format!("/core-game/v1/matches/{id}")) {
+        let game = match self.client.core_match(&id) {
             Ok(g) => g,
             Err(RiotError::NotFound) => return Ok(None),
             Err(e) => return Err(e),
@@ -155,11 +146,11 @@ impl LiveSession {
         };
         let mode = Mode::from_queue(&effective_queue);
 
-        let me = &self.client.puuid;
+        let me = self.client.puuid();
         let my_team = game
             .players
             .iter()
-            .find(|p| &p.subject == me)
+            .find(|p| p.subject == me)
             .map(|p| p.team_id.clone())
             .unwrap_or_else(|| "Blue".into());
         let catalog = self.catalog.read().unwrap();

@@ -33,7 +33,7 @@ pub(super) struct Roster {
 impl LiveSession {
     pub(super) fn is_hidden(&self, p: &RawPlayer) -> bool {
         p.identity.incognito
-            && p.puuid.as_ref() != self.client.puuid
+            && p.puuid.as_ref() != self.client.puuid()
             && !self.party.members.contains(p.puuid.as_ref())
     }
 
@@ -70,7 +70,7 @@ impl LiveSession {
         let puuids: Vec<_> = team_raw.iter().map(|p| p.puuid.as_ref()).collect();
         let (order, groups) = if r.mode.is_ffa() {
             let mut order: Vec<usize> = (0..team_raw.len()).collect();
-            order.sort_by_key(|&i| team_raw[i].puuid.as_ref() != self.client.puuid);
+            order.sort_by_key(|&i| team_raw[i].puuid.as_ref() != self.client.puuid());
             (order, vec![None; team_raw.len()])
         } else {
             let history_pairs = self.careers.shared_party_pairs(&puuids);
@@ -82,7 +82,7 @@ impl LiveSession {
             };
             assign_parties(
                 &puuids,
-                &self.client.puuid,
+                self.client.puuid(),
                 local_party,
                 &self.presence_parties,
                 &history_pairs,
@@ -92,7 +92,7 @@ impl LiveSession {
 
         for idx in order {
             let p = team_raw[idx];
-            let local = p.puuid.as_ref() == self.client.puuid;
+            let local = p.puuid.as_ref() == self.client.puuid();
             let hidden = self.is_hidden(p);
             let (stats, ranks) = self.careers.get(&p.puuid, r.mode, &r.match_id);
             out.push(Player {

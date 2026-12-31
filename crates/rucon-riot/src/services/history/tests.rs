@@ -134,3 +134,256 @@ fn rate_limit_prevents_new_requests_but_keeps_cached_data_available() {
     assert!(repository.get("m-1", 0).is_ok());
     assert_eq!(provider.0.load(Ordering::Relaxed), 2);
 }
+
+struct FakeHistoryApi {
+    history_calls: AtomicUsize,
+    detail_calls: AtomicUsize,
+    mmr_calls: AtomicUsize,
+    fail_history: std::sync::atomic::AtomicBool,
+}
+
+impl crate::transport::RiotApi for FakeHistoryApi {
+    fn puuid(&self) -> &str {
+        "me"
+    }
+    fn region(&self) -> &str {
+        "na"
+    }
+    fn local_port(&self) -> u16 {
+        0
+    }
+    fn local_basic_auth(&self) -> &str {
+        ""
+    }
+    fn set_version(&self, _: &str) {}
+    fn game_running(&self) -> Result<bool> {
+        Ok(true)
+    }
+    fn presences(&self) -> Result<crate::dto::presence::PresenceList> {
+        Ok(crate::dto::presence::PresenceList::default())
+    }
+    fn pregame_match_id(&self, _: &str) -> Result<crate::dto::live::MatchRef> {
+        Err(RiotError::NotFound)
+    }
+    fn pregame_match(&self, _: &str) -> Result<crate::dto::live::PregameMatch> {
+        Err(RiotError::NotFound)
+    }
+    fn core_match_id(&self, _: &str) -> Result<crate::dto::live::MatchRef> {
+        Err(RiotError::NotFound)
+    }
+    fn core_match(&self, _: &str) -> Result<crate::dto::live::CoreGameMatch> {
+        Err(RiotError::NotFound)
+    }
+    fn party(&self, _: &str) -> Result<crate::dto::live::Party> {
+        Err(RiotError::NotFound)
+    }
+    fn resolve_names(&self, puuids: &[String]) -> Result<Vec<crate::dto::match_data::NameEntry>> {
+        Ok(puuids
+            .iter()
+            .map(|id| crate::dto::match_data::NameEntry {
+                subject: id.clone(),
+                game_name: format!("Player-{id}"),
+                tag_line: "001".into(),
+            })
+            .collect())
+    }
+    fn mmr(&self, _: &str) -> Result<crate::dto::mmr::MmrResponse> {
+        self.mmr_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(serde_json::from_str(
+            r#"{"QueueSkills":{"competitive":{"SeasonalInfoBySeasonID":{"act-1":{"SeasonID":"act-1","NumberOfGames":10,"NumberOfWins":6,"CompetitiveTier":18,"RankedRating":45}}}}}"#,
+        )
+        .unwrap())
+    }
+    fn content(&self) -> Result<crate::dto::mmr::ContentResponse> {
+        Ok(serde_json::from_str(
+            r#"{"Seasons":[{"ID":"act-1","Name":"Act 1","Type":"act","IsActive":true}]}"#,
+        )
+        .unwrap())
+    }
+    fn match_history(
+        &self,
+        _: &str,
+        _: usize,
+        _: Option<&str>,
+    ) -> Result<crate::dto::match_data::MatchHistoryResponse> {
+        self.history_calls.fetch_add(1, Ordering::SeqCst);
+        if self.fail_history.load(Ordering::SeqCst) {
+            return Err(RiotError::Http("transient".into()));
+        }
+        Ok(serde_json::from_str(r#"{"History":[{"MatchID":"h-1"}]}"#).unwrap())
+    }
+    fn match_details(&self, _: &str) -> Result<MatchDetailsResponse> {
+        self.detail_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(serde_json::from_str(
+            r#"{
+                "matchInfo": { "matchId": "h-1", "mapId": "/Game/Maps/Ascent/Ascent", "gameStartMillis": 1700000000000, "queueID": "competitive" },
+                "players": [
+                    { "subject": "me", "gameName": "Me", "tagLine": "001", "teamId": "Blue", "competitiveTier": 18, "stats": { "score": 4000, "roundsPlayed": 20, "kills": 18, "deaths": 12, "assists": 4 } },
+                    { "subject": "other", "teamId": "Red", "competitiveTier": 99, "stats": { "score": 3000, "roundsPlayed": 20, "kills": 10, "deaths": 15, "assists": 2 } }
+                ],
+                "teams": [{ "teamId": "Blue", "won": true, "roundsWon": 13 }, { "teamId": "Red", "won": false, "roundsWon": 7 }]
+            }"#,
+        )
+        .unwrap())
+    }
+    fn competitive_updates(
+        &self,
+        _: &str,
+        _: usize,
+    ) -> Result<crate::dto::mmr::CompetitiveUpdates> {
+        Ok(serde_json::from_str(
+            r#"{"Subject":"me","Matches":[{"MatchID":"h-1","RankedRatingEarned":21}]}"#,
+        )
+        .unwrap())
+    }
+    fn catalog_agents(&self) -> Option<std::collections::HashMap<String, String>> {
+        None
+    }
+    fn catalog_maps(&self) -> Option<std::collections::HashMap<String, String>> {
+        None
+    }
+    fn catalog_version(&self) -> String {
+        String::new()
+    }
+}
+
+#[test]
+fn match_history_service_loads_caches_survives_errors_and_hydrates_ranks() {
+    use super::{HistoryDependencies, MatchHistoryService};
+    use crate::{
+        services::{careers::CareerService, names::NameDirectory, ranks::RankDirectory},
+        storage::{HistoryCacheStorage, MatchCacheStorage},
+        transport::ApiMatchProvider,
+    };
+    use rucon_core::{HistoryState, RankTier};
+    use std::sync::{RwLock, mpsc::channel};
+    use std::time::Instant;
+
+    let dir = std::env::temp_dir().join(format!("rucon-history-svc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let cfg = RiotConfig {
+        detail_pace: Duration::ZERO,
+        career_workers: 2,
+        ..RiotConfig::default()
+    };
+    let api = Arc::new(FakeHistoryApi {
+        history_calls: AtomicUsize::new(0),
+        detail_calls: AtomicUsize::new(0),
+        mmr_calls: AtomicUsize::new(0),
+        fail_history: std::sync::atomic::AtomicBool::new(false),
+    });
+    let client: Arc<dyn crate::transport::RiotApi> = api.clone();
+    let names = Arc::new(NameDirectory::new(cfg));
+    let ranks = Arc::new(RankDirectory::new(cfg));
+    let catalog = Arc::new(RwLock::new(Arc::new(Catalog::default())));
+    let matches = Arc::new(MatchRepository::new(
+        Arc::new(ApiMatchProvider(client.clone())),
+        cfg,
+    ));
+    let (wake_tx, wake_rx) = channel();
+    let careers = CareerService::new(
+        &client,
+        ranks.clone(),
+        MatchCacheStorage::new(dir.join("matches.json"), 10),
+        cfg,
+        &wake_tx,
+        &matches,
+    );
+    let history_path = dir.join("history.json");
+    let svc = MatchHistoryService::new(
+        HistoryDependencies {
+            pool: careers.background(),
+            client,
+            names,
+            ranks,
+            catalog,
+            matches,
+        },
+        HistoryCacheStorage::new(history_path.clone(), 10),
+        cfg,
+        wake_tx,
+    );
+
+    let wait_ready = |svc: &MatchHistoryService| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let st = svc.state();
+            if matches!(&*st, HistoryState::Ready(list) if !list.is_empty()) {
+                return st;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for Ready");
+            let _ = wake_rx.recv_timeout(Duration::from_millis(20));
+        }
+    };
+
+    // 1. Cold load populates name, RR change, and writes history.json.
+    svc.request();
+    let ready = wait_ready(&svc);
+    let entry = ready.find("h-1").unwrap();
+    assert_eq!(entry.local_rr_change, Some(21));
+    assert_eq!(entry.local_rr, Some(45));
+    assert_eq!(
+        entry
+            .players
+            .iter()
+            .find(|p| p.puuid == "other")
+            .unwrap()
+            .riot_id
+            .as_ref()
+            .map(rucon_core::RiotId::name),
+        Some("Player-other")
+    );
+    assert_eq!(api.detail_calls.load(Ordering::SeqCst), 1);
+    let save_deadline = Instant::now() + Duration::from_secs(2);
+    while !history_path.is_file() && Instant::now() < save_deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(history_path.is_file());
+
+    // 2. Refresh hits cache (no extra match_details calls) and preserves entries on list error.
+    api.fail_history.store(true, Ordering::SeqCst);
+    svc.request();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if api.history_calls.load(Ordering::SeqCst) >= 2 && !svc.state().is_loading() {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        let _ = wake_rx.recv_timeout(Duration::from_millis(20));
+    }
+    assert!(svc.state().find("h-1").is_some());
+    assert_eq!(api.detail_calls.load(Ordering::SeqCst), 1);
+
+    // 3. On-demand scoreboard rank hydration updates `other` and wakes Roster + History.
+    svc.request_match_ranks("h-1".into());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut saw_roster_wake = false;
+    loop {
+        while let Ok(w) = wake_rx.try_recv() {
+            if w == crate::Wake::Roster {
+                saw_roster_wake = true;
+            }
+        }
+        let st = svc.state();
+        let other = st
+            .find("h-1")
+            .unwrap()
+            .players
+            .iter()
+            .find(|p| p.puuid == "other")
+            .unwrap();
+        if other.rank == RankTier::from_tier(18) && saw_roster_wake {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for rank hydration"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    drop(svc);
+    drop(careers);
+    let _ = std::fs::remove_dir_all(dir);
+}

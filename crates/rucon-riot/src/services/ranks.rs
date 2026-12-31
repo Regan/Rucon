@@ -7,9 +7,9 @@
 use crate::{
     cache::Lru,
     config::RiotConfig,
-    dto::mmr::{ContentResponse, MmrResponse, RankSummary, SeasonIndex},
+    dto::mmr::{ContentResponse, RankSummary, SeasonIndex},
     error::{Result, RiotError},
-    transport::{RiotClient, is_safe_path_segment, with_rate_limit_retry},
+    transport::{RiotApi, is_safe_path_segment, with_rate_limit_retry},
 };
 use std::{
     collections::HashSet,
@@ -101,7 +101,7 @@ impl RankDirectory {
     /// Fetches `/mmr/v1/players/{puuid}` with retry and stores the result.
     pub(crate) fn fetch_and_store(
         &self,
-        client: &RiotClient,
+        client: &dyn RiotApi,
         puuid: &str,
         match_id: &str,
     ) -> Result<RankSummary> {
@@ -111,7 +111,7 @@ impl RankDirectory {
             match self.seasons(client) {
                 Some(seasons) => {
                     with_rate_limit_retry(self.cfg.retry_attempts, self.cfg.retry_max_wait, || {
-                        let mmr: MmrResponse = client.pd(&format!("/mmr/v1/players/{puuid}"))?;
+                        let mmr = client.mmr(puuid)?;
                         Ok(mmr.summarize(&seasons))
                     })
                 }
@@ -140,7 +140,7 @@ impl RankDirectory {
     }
 
     /// Returns cached summary if present, otherwise fetches it once on demand.
-    pub(crate) fn get_or_fetch(&self, client: &RiotClient, puuid: &str) -> Option<RankSummary> {
+    pub(crate) fn get_or_fetch(&self, client: &dyn RiotApi, puuid: &str) -> Option<RankSummary> {
         if let Some(cached) = self.get(puuid) {
             return Some(cached);
         }
@@ -161,15 +161,15 @@ impl RankDirectory {
 
     /// Pre-warms active season metadata (`/content-service/v3/content`) and the
     /// local player's current rank/RR in parallel at startup.
-    pub(crate) fn warm(&self, client: &RiotClient) {
+    pub(crate) fn warm(&self, client: &dyn RiotApi) {
         let _ = self.seasons(client);
-        let _ = self.get_or_fetch(client, &client.puuid);
+        let _ = self.get_or_fetch(client, client.puuid());
     }
 
-    fn seasons(&self, client: &RiotClient) -> Option<Arc<SeasonIndex>> {
+    fn seasons(&self, client: &dyn RiotApi) -> Option<Arc<SeasonIndex>> {
         self.seasons_with(|| {
             with_rate_limit_retry(self.cfg.retry_attempts, self.cfg.retry_max_wait, || {
-                client.shared::<ContentResponse>("/content-service/v3/content")
+                client.content()
             })
         })
     }

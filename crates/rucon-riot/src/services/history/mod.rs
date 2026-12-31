@@ -7,15 +7,12 @@ mod tests;
 
 use crate::{
     config::RiotConfig,
-    dto::{
-        match_data::MatchHistoryResponse,
-        mmr::{CompetitiveUpdates, RankSummary},
-    },
+    dto::mmr::{CompetitiveUpdates, RankSummary},
     error::RiotError,
     repositories::MatchRepository,
     services::{careers::BackgroundPool, names::NameDirectory, ranks::RankDirectory},
     storage::{Catalog, HistoryCacheStorage},
-    transport::{RiotClient, with_rate_limit_retry},
+    transport::{RiotApi, with_rate_limit_retry},
 };
 use rucon_core::{HistoryEntry, HistoryState, Mode};
 use scoreboard::{apply_rank_summary, build_entry, rank_summary_would_change, set_player_rank};
@@ -30,7 +27,7 @@ use std::{
 
 pub(crate) struct HistoryDependencies {
     pub(crate) pool: BackgroundPool,
-    pub(crate) client: Arc<RiotClient>,
+    pub(crate) client: Arc<dyn RiotApi>,
     pub(crate) names: Arc<NameDirectory>,
     pub(crate) ranks: Arc<RankDirectory>,
     pub(crate) catalog: Arc<RwLock<Arc<Catalog>>>,
@@ -96,7 +93,7 @@ impl MatchHistoryService {
                 entry
                     .players
                     .iter()
-                    .any(|p| p.local && p.puuid == client.puuid)
+                    .any(|p| p.local && p.puuid == client.puuid())
             })
             .map(|(id, e)| (id, Arc::new(e)))
             .collect();
@@ -149,7 +146,7 @@ impl MatchHistoryService {
 }
 
 fn worker(
-    client: &Arc<RiotClient>,
+    client: &Arc<dyn RiotApi>,
     names: &NameDirectory,
     ranks: &Arc<RankDirectory>,
     shared: &Shared,
@@ -194,7 +191,7 @@ fn cached_entries_sorted(
 }
 
 fn fetch_all(
-    client: &RiotClient,
+    client: &Arc<dyn RiotApi>,
     names: &NameDirectory,
     ranks: &RankDirectory,
     shared: &Shared,
@@ -212,13 +209,10 @@ fn fetch_all(
     publish_state(shared, HistoryState::Loading(existing.clone()), wake);
 
     // Fetch the local player's current competitive rank & RR once so match cards show both.
-    let local_summary = ranks.get_or_fetch(client, &client.puuid);
+    let local_summary = ranks.get_or_fetch(client.as_ref(), client.puuid());
 
     let list = with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, || {
-        client.pd::<MatchHistoryResponse>(&format!(
-            "/match-history/v1/history/{}?startIndex=0&endIndex={}",
-            client.puuid, cfg.history_list_limit
-        ))
+        client.match_history(client.puuid(), cfg.history_list_limit, None)
     });
     let ids: Vec<String> = match list {
         Ok(list) => list
@@ -269,8 +263,8 @@ fn fetch_all(
 
         match shared.matches.get(&id, cfg.retry_attempts) {
             Ok(details) => {
-                if let Some(mut entry) = build_entry(&details, &client.puuid, &catalog) {
-                    hydrate_names(client, names, &mut entry);
+                if let Some(mut entry) = build_entry(&details, client.puuid(), &catalog) {
+                    hydrate_names(client.as_ref(), names, &mut entry);
                     apply_cached_ranks(ranks, &mut entry, local_summary);
                     let entry = Arc::new(entry);
                     {
@@ -310,12 +304,9 @@ fn fetch_all(
     // once per refresh, and never follow a failed detail request with more traffic.
     if !interrupted
         && !shared.commands.lock().unwrap().closed
-        && fill_rr_changes(&mut entries, &client.puuid, || {
+        && fill_rr_changes(&mut entries, client.puuid(), || {
             with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, || {
-                client.pd(&format!(
-                    "/mmr/v1/players/{}/competitiveupdates?startIndex=0&endIndex={}&queue=competitive",
-                    client.puuid, cfg.history_list_limit
-                ))
+                client.competitive_updates(client.puuid(), cfg.history_list_limit)
             })
         })
     {
@@ -375,7 +366,7 @@ fn fill_rr_changes(
 
 /// Look up missing scoreboard ranks on spare workers, applying results as they arrive.
 fn hydrate_match_ranks(
-    client: &Arc<RiotClient>,
+    client: &Arc<dyn RiotApi>,
     ranks: &Arc<RankDirectory>,
     shared: &Shared,
     match_id: &str,
@@ -401,7 +392,7 @@ fn hydrate_match_ranks(
     for puuid in missing_puuids {
         let (client, ranks, tx) = (client.clone(), ranks.clone(), tx.clone());
         shared.pool.submit(move || {
-            if let Some(summary) = ranks.get_or_fetch(&client, &puuid) {
+            if let Some(summary) = ranks.get_or_fetch(client.as_ref(), &puuid) {
                 let _ = tx.send((puuid, summary));
             }
         });
@@ -482,7 +473,7 @@ fn apply_cached_ranks(
     changed
 }
 
-fn hydrate_names(client: &RiotClient, names: &NameDirectory, entry: &mut HistoryEntry) {
+fn hydrate_names(client: &dyn RiotApi, names: &NameDirectory, entry: &mut HistoryEntry) {
     let mut missing = Vec::new();
     for p in &mut entry.players {
         if let Some(id) = &p.riot_id {

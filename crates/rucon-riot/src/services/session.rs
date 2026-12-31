@@ -3,9 +3,11 @@
 
 mod live_match;
 mod roster;
+#[cfg(test)]
+mod tests;
 use crate::{
     config::{AppPaths, RiotConfig},
-    dto::{live::Party, presence::PresenceList},
+    dto::live::Party,
     error::{Result, RiotError},
     repositories::MatchRepository,
     services::{
@@ -15,7 +17,7 @@ use crate::{
         ranks::RankDirectory,
     },
     storage::{Catalog, DisplayModeWatcher, HistoryCacheStorage, MatchCacheStorage},
-    transport::{LocalWsWatcher, RiotClient, is_safe_path_segment},
+    transport::{ApiMatchProvider, LocalWsWatcher, RiotApi, is_safe_path_segment},
 };
 use live_match::CoreCache;
 use roster::{PartyMembership, Roster};
@@ -31,11 +33,11 @@ use std::{
 };
 
 /// Fetches agents, maps, and client version in parallel using scoped threads.
-fn fetch_catalog(client: &RiotClient, path: &std::path::Path) -> Option<Catalog> {
+fn fetch_catalog(client: &dyn RiotApi, path: &std::path::Path) -> Option<Catalog> {
     let (agents, maps, version) = std::thread::scope(|s| {
-        let a = s.spawn(|| Catalog::fetch_agents(client));
-        let m = s.spawn(|| Catalog::fetch_maps(client));
-        let v = s.spawn(|| Catalog::fetch_version(client));
+        let a = s.spawn(|| client.catalog_agents());
+        let m = s.spawn(|| client.catalog_maps());
+        let v = s.spawn(|| client.catalog_version());
         (
             a.join().ok().flatten(),
             m.join().ok().flatten(),
@@ -46,7 +48,7 @@ fn fetch_catalog(client: &RiotClient, path: &std::path::Path) -> Option<Catalog>
 }
 
 pub(crate) struct LiveSession {
-    client: Arc<RiotClient>,
+    client: Arc<dyn RiotApi>,
     paths: AppPaths,
     cfg: RiotConfig,
     names: Arc<NameDirectory>,
@@ -83,7 +85,7 @@ impl Drop for LiveSession {
 
 impl LiveSession {
     pub(crate) fn new(
-        client: Arc<RiotClient>,
+        client: Arc<dyn RiotApi>,
         paths: AppPaths,
         cfg: RiotConfig,
         wake: Sender<crate::Wake>,
@@ -96,7 +98,10 @@ impl LiveSession {
             MatchCacheStorage::new(paths.match_cache.clone(), cfg.max_cached_matches);
         let history_storage =
             HistoryCacheStorage::new(paths.history_cache.clone(), cfg.max_cached_history);
-        let matches = Arc::new(MatchRepository::new(client.clone(), cfg));
+        let matches = Arc::new(MatchRepository::new(
+            Arc::new(ApiMatchProvider(client.clone())),
+            cfg,
+        ));
         let careers =
             CareerService::new(&client, ranks.clone(), match_storage, cfg, &wake, &matches);
         let pool = careers.background();
@@ -105,7 +110,7 @@ impl LiveSession {
         let initial = if has_cache {
             cached
         } else {
-            fetch_catalog(&client, &paths.catalog_cache).unwrap_or_default()
+            fetch_catalog(client.as_ref(), &paths.catalog_cache).unwrap_or_default()
         };
         client.set_version(initial.version());
         let catalog = Arc::new(RwLock::new(Arc::new(initial)));
@@ -113,12 +118,12 @@ impl LiveSession {
         {
             let (client, ranks, wake) = (client.clone(), ranks.clone(), wake.clone());
             pool.submit(move || {
-                ranks.warm(&client);
+                ranks.warm(client.as_ref());
                 let _ = wake.send(crate::Wake::Roster);
             });
         }
         let ws = LocalWsWatcher::start(
-            client.puuid.clone(),
+            client.puuid().to_owned(),
             client.local_port(),
             client.local_basic_auth().to_owned(),
             wake.clone(),
@@ -141,7 +146,7 @@ impl LiveSession {
 
         let mut display_mode = DisplayModeWatcher::new(
             &paths.valorant_config,
-            Some((&client.puuid, &client.region)),
+            Some((client.puuid(), client.region())),
         );
         display_mode.subscribe(&paths.valorant_config, cfg.display_watch_poll, wake.clone());
 
@@ -199,7 +204,7 @@ impl LiveSession {
         let wake = self.wake.clone();
         self.careers.background().submit(move || {
             let _reset = reset;
-            if let Some(fresh) = fetch_catalog(&client, &path) {
+            if let Some(fresh) = fetch_catalog(client.as_ref(), &path) {
                 client.set_version(fresh.version());
                 *catalog.write().unwrap() = Arc::new(fresh);
                 let _ = wake.send(crate::Wake::Roster);
@@ -253,14 +258,6 @@ impl LiveSession {
         Ok(Some(self.build_match()))
     }
 
-    fn presence(&self) -> Result<PresenceList> {
-        match self.client.local("/chat/v4/presences") {
-            Err(RiotError::NotFound) => Ok(PresenceList::default()),
-            Err(RiotError::Http(_)) => Err(RiotError::ClientClosed),
-            other => other,
-        }
-    }
-
     fn fetch(&mut self) -> Result<(Duration, bool)> {
         let ws_epoch = self.ws.epoch();
         if ws_epoch != self.ws_epoch {
@@ -275,8 +272,8 @@ impl LiveSession {
             self.spawn_catalog_refresh();
             self.catalog_at = Instant::now();
         }
-        let entries = self.presence()?;
-        let presence = entries.local(&self.client.puuid);
+        let entries = self.client.presences()?;
+        let presence = entries.local(self.client.puuid());
         let state = match &presence {
             Some(p) => {
                 self.client.set_version(&p.version);
@@ -344,7 +341,7 @@ impl LiveSession {
             self.names_resolved = next.players.is_empty();
             self.next_name_check = Instant::now();
         }
-        let parties = entries.parties(&self.client.puuid, presence.as_ref(), |id| {
+        let parties = entries.parties(self.client.puuid(), presence.as_ref(), |id| {
             next.players.iter().any(|p| p.puuid.as_ref() == id)
         });
         let visibility_changed = self.roster.players.len() == next.players.len()
@@ -382,8 +379,8 @@ impl LiveSession {
             && self.party.members.is_empty()
         {
             let client = self.client.clone();
-            let path = format!("/parties/v1/parties/{party_id}");
-            self.party_pending = Some(self.careers.lookup(move || client.glz::<Party>(&path).ok()));
+            let party_id = party_id.to_owned();
+            self.party_pending = Some(self.careers.lookup(move || client.party(&party_id).ok()));
         }
         if self.roster.phase != Phase::Waiting
             && !self.names_resolved
@@ -442,7 +439,7 @@ impl LiveSession {
             self.next_name_check = Instant::now() + self.cfg.name_retry_wait;
             self.names_pending = Some(
                 self.careers
-                    .lookup(move || names.resolve_missing(&client, &missing)),
+                    .lookup(move || names.resolve_missing(client.as_ref(), &missing)),
             );
         } else {
             let all_known = self

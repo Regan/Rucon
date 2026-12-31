@@ -7,12 +7,12 @@ use index::MatchIndex;
 use crate::{
     cache::Lru,
     config::RiotConfig,
-    dto::{match_data::MatchHistoryResponse, mmr::RankSummary},
+    dto::mmr::RankSummary,
     error::RiotError,
     repositories::MatchRepository,
     services::ranks::RankDirectory,
     storage::{CachedMatch, MatchCacheStorage},
-    transport::{RiotClient, is_safe_path_segment, with_rate_limit_retry},
+    transport::{RiotApi, is_safe_path_segment, with_rate_limit_retry},
 };
 use queue::{DetailJob, Job, SharedQueue};
 use rucon_core::{HISTORY_LIMIT, Mode, Stats, summarize};
@@ -206,7 +206,7 @@ impl CareerService {
         self.ranks.cancel_pending();
     }
     pub(crate) fn new(
-        client: &Arc<RiotClient>,
+        client: &Arc<dyn RiotApi>,
         ranks: Arc<RankDirectory>,
         storage: MatchCacheStorage,
         cfg: RiotConfig,
@@ -228,7 +228,17 @@ impl CareerService {
             workers.push(
                 thread::Builder::new()
                     .name(format!("riot-career-{i}"))
-                    .spawn(move || worker(&client, &ranks, &store, &queue, &repository, cfg, &wake))
+                    .spawn(move || {
+                        worker(
+                            client.as_ref(),
+                            &ranks,
+                            &store,
+                            &queue,
+                            &repository,
+                            cfg,
+                            &wake,
+                        );
+                    })
                     .expect("failed to start career worker"),
             );
         }
@@ -325,7 +335,7 @@ impl CareerService {
 }
 
 fn worker(
-    client: &RiotClient,
+    client: &dyn RiotApi,
     ranks: &RankDirectory,
     store: &Mutex<Store>,
     queue: &SharedQueue,
@@ -359,7 +369,7 @@ fn worker(
 }
 
 fn handle_history(
-    client: &RiotClient,
+    client: &dyn RiotApi,
     store: &Mutex<Store>,
     queue: &SharedQueue,
     cfg: RiotConfig,
@@ -381,10 +391,7 @@ fn handle_history(
     }
     let mode = request.key.mode;
     let list = with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, || {
-        client.pd::<MatchHistoryResponse>(&format!(
-            "/match-history/v1/history/{puuid}?startIndex=0&endIndex={HISTORY_LIMIT}&queue={}",
-            mode.queue_id()
-        ))
+        client.match_history(puuid, HISTORY_LIMIT, Some(mode.queue_id()))
     });
     let ids: Vec<String> = match list {
         Ok(list) => list

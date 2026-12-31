@@ -82,6 +82,12 @@ impl LocalWsWatcher {
             tracked: RwLock::new(vec![local_id]),
             ..Default::default()
         });
+        if port == 0 {
+            return Self {
+                worker: None,
+                state,
+            };
+        }
         let watcher = state.clone();
         let worker = thread::Builder::new()
             .name("riot-local-ws".into())

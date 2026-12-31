@@ -7,7 +7,7 @@ use crate::{
     cache::Lru,
     config::RiotConfig,
     dto::match_data::NameEntry,
-    transport::{RiotClient, with_rate_limit_retry},
+    transport::{RiotApi, with_rate_limit_retry},
 };
 use rucon_core::RiotId;
 use std::sync::Mutex;
@@ -50,10 +50,10 @@ impl NameDirectory {
     }
 
     /// Batch-resolves any PUUIDs not yet present in the directory.
-    pub(crate) fn resolve_missing(&self, client: &RiotClient, puuids: &[String]) {
+    pub(crate) fn resolve_missing(&self, client: &dyn RiotApi, puuids: &[String]) {
         self.resolve_missing_with(puuids, |missing| {
             with_rate_limit_retry(self.cfg.retry_attempts, self.cfg.name_retry_wait, || {
-                client.pd_put::<Vec<NameEntry>>("/name-service/v2/players", missing)
+                client.resolve_names(missing)
             })
         });
     }
