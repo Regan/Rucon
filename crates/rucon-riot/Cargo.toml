@@ -20,3 +20,7 @@ workspace = true
 [[bench]]
 name = "cache"
 harness = false
+
+[[bench]]
+name = "decode"
+harness = false

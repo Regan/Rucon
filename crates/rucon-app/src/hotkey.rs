@@ -8,6 +8,13 @@ use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
     hotkey::{Code, HotKey, Modifiers},
 };
+use std::{
+    collections::VecDeque,
+    future::Future,
+    pin::Pin,
+    sync::{Mutex, OnceLock, PoisonError},
+    task::{Context, Poll, Waker},
+};
 
 const CANDIDATES: &[(Modifiers, Code, &str)] = &[
     (Modifiers::ALT, Code::KeyR, "Alt+R"),
@@ -20,6 +27,32 @@ const CANDIDATES: &[(Modifiers, Code, &str)] = &[
     (Modifiers::empty(), Code::F9, "F9"),
 ];
 
+#[derive(Default)]
+struct HotkeySignal {
+    queue: VecDeque<u32>,
+    waker: Option<Waker>,
+}
+
+fn signal() -> &'static Mutex<HotkeySignal> {
+    static SIGNAL: OnceLock<Mutex<HotkeySignal>> = OnceLock::new();
+    SIGNAL.get_or_init(|| Mutex::new(HotkeySignal::default()))
+}
+
+fn install_handler() {
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        GlobalHotKeyEvent::set_event_handler(Some(|event: GlobalHotKeyEvent| {
+            if event.state() == HotKeyState::Pressed {
+                let mut state = signal().lock().unwrap_or_else(PoisonError::into_inner);
+                state.queue.push_back(event.id());
+                if let Some(waker) = state.waker.take() {
+                    waker.wake();
+                }
+            }
+        }));
+    });
+}
+
 /// Owns the OS hotkey manager on the GPUI main thread and dynamically registers
 /// or unregisters the shortcut as VALORANT's display mode changes.
 pub(crate) struct GlobalHotkey {
@@ -30,6 +63,7 @@ pub(crate) struct GlobalHotkey {
 impl GlobalHotkey {
     /// Initializes the OS hotkey manager without registering a shortcut yet.
     pub(crate) fn new() -> Option<Self> {
+        install_handler();
         let manager = GlobalHotKeyManager::new().ok()?;
         Some(Self {
             manager,
@@ -69,14 +103,23 @@ impl GlobalHotkey {
     }
 }
 
-/// Blocks on the global hotkey channel until any registered shortcut is pressed.
-/// Returns `None` only if the channel permanently disconnects.
-pub(crate) fn wait_for_press() -> Option<u32> {
-    let receiver = GlobalHotKeyEvent::receiver();
-    while let Ok(event) = receiver.recv() {
-        if event.state() == HotKeyState::Pressed {
-            return Some(event.id());
+struct NextPress;
+
+impl Future for NextPress {
+    type Output = u32;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut state = signal().lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(id) = state.queue.pop_front() {
+            Poll::Ready(id)
+        } else {
+            state.waker = Some(cx.waker().clone());
+            Poll::Pending
         }
     }
-    None
+}
+
+/// Asynchronously awaits the next global hotkey press without pinning a worker thread.
+pub(crate) async fn next_press() -> u32 {
+    NextPress.await
 }

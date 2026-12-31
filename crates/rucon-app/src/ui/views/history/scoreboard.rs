@@ -180,20 +180,16 @@ fn scoreboard_row(
             tier: p.rank,
             rr: p.rr,
         },
-    );
-    let mut stats = vec![
-        p.acs.to_string(),
-        p.kills.to_string(),
-        p.deaths.to_string(),
-        p.assists.to_string(),
-        format!("{:.2}", p.kd()),
-    ];
+    )
+    .child(stat_cell().child(bold(p.acs.to_string(), 14., colors::TEXT_PRIMARY)))
+    .child(stat_cell().child(bold(p.kills.to_string(), 14., colors::TEXT_PRIMARY)))
+    .child(stat_cell().child(bold(p.deaths.to_string(), 14., colors::TEXT_PRIMARY)))
+    .child(stat_cell().child(bold(p.assists.to_string(), 14., colors::TEXT_PRIMARY)))
+    .child(stat_cell().child(bold(format!("{:.2}", p.kd()), 14., colors::TEXT_PRIMARY)));
     if !ffa {
-        stats.push(format_hs(p.hs));
-        stats.push(p.adr.to_string());
-    }
-    for v in stats {
-        line = line.child(stat_cell().child(bold(v, 14., colors::TEXT_PRIMARY)));
+        line = line
+            .child(stat_cell().child(bold(format_hs(p.hs), 14., colors::TEXT_PRIMARY)))
+            .child(stat_cell().child(bold(p.adr.to_string(), 14., colors::TEXT_PRIMARY)));
     }
     line
 }

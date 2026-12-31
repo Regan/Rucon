@@ -244,7 +244,8 @@ pub(crate) fn player_link(
     };
 
     let group: SharedString = format!("{prefix}-{id}").into();
-    let tip_detail: SharedString = format!("Open {name}{tag}'s profile in your browser").into();
+    let tip_name = name.clone();
+    let tip_tag = tag.clone();
     let hover_name = if color == colors::ACCENT_MINT {
         colors::ACCENT_MINT_BRIGHT
     } else {
@@ -264,7 +265,13 @@ pub(crate) fn player_link(
             .cursor_pointer()
             .hover(|s| s.bg(rgba(colors::LINK_HOVER_TINT)))
             .active(|s| s.bg(rgba(colors::LINK_ACTIVE_TINT)))
-            .tooltip(move |_, cx| tooltip_view("View on Tracker.gg", tip_detail.clone(), cx))
+            .tooltip(move |_, cx| {
+                tooltip_view(
+                    "View on Tracker.gg",
+                    format!("Open {tip_name}{tip_tag}'s profile in your browser"),
+                    cx,
+                )
+            })
             .on_click(move |_, _, cx| cx.open_url(&url))
             .child(
                 bold(name, 14., color)

@@ -1,6 +1,6 @@
 //! Personal recent matches list view.
 
-use super::{format_time_ago, open_match_button, outcome_style};
+use super::{format_time_ago_at, now_millis, open_match_button, outcome_style};
 use crate::{
     assets,
     ui::{
@@ -95,8 +95,9 @@ pub(super) fn render_list(
         .gap(px(layout::HISTORY_CARD_GAP))
         .overflow_y_scroll()
         .track_scroll(scroll);
+    let now_ms = now_millis();
     for (i, entry) in entries.iter().enumerate() {
-        list = list.child(history_card(entry, i, cx));
+        list = list.child(history_card(entry, i, now_ms, cx));
     }
     // Extend the scroll target into the right gutter so the wheel works over the thumb.
     body.child(
@@ -110,7 +111,12 @@ pub(super) fn render_list(
     )
 }
 
-fn history_card(entry: &HistoryEntry, i: usize, cx: &Context<TrackerWindow>) -> Stateful<Div> {
+fn history_card(
+    entry: &HistoryEntry,
+    i: usize,
+    now_ms: u64,
+    cx: &Context<TrackerWindow>,
+) -> Stateful<Div> {
     let (outcome_text, accent) = outcome_style(entry.outcome, false);
     let [k, d, a] = entry.local_kda;
     let kd = entry.local_kd();
@@ -131,7 +137,7 @@ fn history_card(entry: &HistoryEntry, i: usize, cx: &Context<TrackerWindow>) -> 
             .child(label("–", 14., colors::TEXT_SECONDARY))
             .child(bold(entry.score[1].to_string(), 17., colors::ACCENT_RED))
     };
-    let when = format_time_ago(entry.started_ms);
+    let when = format_time_ago_at(entry.started_ms, now_ms);
     let match_id = entry.match_id.clone();
 
     let mut card = row()

@@ -18,7 +18,7 @@ edition = "2024"
 [workspace.dependencies]
 rucon-core = { path = "crates/rucon-core" }
 rucon-riot = { path = "crates/rucon-riot" }
-base64 = "0.22"
+base64 = "0.23"
 global-hotkey = "0.11.0"
 gpui = "0.3.0"
 gpui_platform = "0.3.0"

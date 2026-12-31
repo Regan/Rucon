@@ -52,13 +52,7 @@ impl AppStore {
         let hotkey_task = hotkey.as_ref().map(|_| {
             cx.spawn(async move |this, cx| {
                 loop {
-                    let pressed_id = cx
-                        .background_executor()
-                        .spawn(async move { hotkey::wait_for_press() })
-                        .await;
-                    let Some(pressed_id) = pressed_id else {
-                        break;
-                    };
+                    let pressed_id = hotkey::next_press().await;
                     let alive = this.update(cx, |store, cx| {
                         if store.overlay.supported()
                             && store.hotkey.as_ref().and_then(GlobalHotkey::active_id)

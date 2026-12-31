@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::Arc};
 /// Lookups need no allocations and never scan the match cache.
 pub(super) struct MatchIndex {
     matches: Lru<String, Arc<CachedMatch>>,
-    pairs: HashMap<String, HashMap<String, usize>>,
+    pairs: HashMap<Arc<str>, HashMap<Arc<str>, usize>>,
 }
 
 impl MatchIndex {

@@ -78,15 +78,25 @@ pub(super) fn open_match_button(
     btn
 }
 
+pub(super) fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+pub(super) fn format_time_ago_at(started_ms: u64, now_ms: u64) -> String {
+    if started_ms == 0 {
+        return String::new();
+    }
+    format_elapsed_secs(now_ms.saturating_sub(started_ms) / 1000)
+}
+
 pub(super) fn format_time_ago(started_ms: u64) -> String {
     if started_ms == 0 {
         return String::new();
     }
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0);
-    format_elapsed_secs(now_ms.saturating_sub(started_ms) / 1000)
+    format_time_ago_at(started_ms, now_millis())
 }
 
 fn format_elapsed_secs(secs: u64) -> String {

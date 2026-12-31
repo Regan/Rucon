@@ -11,8 +11,8 @@ use std::{
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CachedMatch {
-    pub(crate) games: HashMap<String, CompletedGame>,
-    pub(crate) parties: HashMap<String, String>,
+    pub(crate) games: HashMap<Arc<str>, CompletedGame>,
+    pub(crate) parties: HashMap<Arc<str>, Arc<str>>,
 }
 
 impl CachedMatch {
@@ -24,20 +24,38 @@ impl CachedMatch {
             .filter(|t| t.won)
             .map(|t| t.team_id.as_str())
             .collect();
-        let raw_parties = d
-            .players
-            .iter()
-            .map(|p| (p.subject.clone(), p.party_id.clone()))
-            .collect();
+        let mut player_ids: HashMap<&str, Arc<str>> = HashMap::with_capacity(d.players.len());
+        let mut party_ids: HashMap<&str, Arc<str>> = HashMap::new();
+        let empty_party: Arc<str> = Arc::from("");
+        let mut raw_parties = HashMap::with_capacity(d.players.len());
+        for p in &d.players {
+            let pid = player_ids
+                .entry(p.subject.as_str())
+                .or_insert_with(|| Arc::from(p.subject.as_str()))
+                .clone();
+            let group = if p.party_id.is_empty() {
+                empty_party.clone()
+            } else {
+                party_ids
+                    .entry(p.party_id.as_str())
+                    .or_insert_with(|| Arc::from(p.party_id.as_str()))
+                    .clone()
+            };
+            raw_parties.insert(pid, group);
+        }
         let parties = shared_parties(raw_parties);
-        let games: HashMap<String, CompletedGame> = d
+        let games: HashMap<Arc<str>, CompletedGame> = d
             .players
             .iter()
             .filter_map(|p| {
                 let s = p.stats.as_ref()?;
                 let c = d.combat_totals(&p.subject);
+                let pid = player_ids
+                    .get(p.subject.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| Arc::from(p.subject.as_str()));
                 Some((
-                    p.subject.clone(),
+                    pid,
                     CompletedGame {
                         won: won.contains(p.team_id.as_str()),
                         kills: s.kills,
@@ -107,23 +125,39 @@ struct DiskMatch {
 #[derive(Serialize)]
 struct MatchRef<'a> {
     #[serde(serialize_with = "write_games")]
-    g: &'a HashMap<String, CompletedGame>,
-    p: &'a HashMap<String, String>,
+    g: &'a HashMap<Arc<str>, CompletedGame>,
+    #[serde(serialize_with = "write_parties")]
+    p: &'a HashMap<Arc<str>, Arc<str>>,
 }
 
 fn write_games<S: serde::Serializer>(
-    games: &HashMap<String, CompletedGame>,
+    games: &HashMap<Arc<str>, CompletedGame>,
     writer: S,
 ) -> Result<S::Ok, S::Error> {
-    writer.collect_map(games.iter().map(|(id, game)| (id, DiskGame::from(game))))
+    writer.collect_map(
+        games
+            .iter()
+            .map(|(id, game)| (id.as_ref(), DiskGame::from(game))),
+    )
 }
 
-fn shared_parties(mut parties: HashMap<String, String>) -> HashMap<String, String> {
-    let shared: HashSet<String> = {
+fn write_parties<S: serde::Serializer>(
+    parties: &HashMap<Arc<str>, Arc<str>>,
+    writer: S,
+) -> Result<S::Ok, S::Error> {
+    writer.collect_map(
+        parties
+            .iter()
+            .map(|(id, group)| (id.as_ref(), group.as_ref())),
+    )
+}
+
+fn shared_parties(mut parties: HashMap<Arc<str>, Arc<str>>) -> HashMap<Arc<str>, Arc<str>> {
+    let shared: HashSet<Arc<str>> = {
         let mut seen = HashSet::new();
         let mut shared = HashSet::new();
         for group in parties.values() {
-            if !group.is_empty() && !seen.insert(group.as_str()) {
+            if !group.is_empty() && !seen.insert(group.as_ref()) {
                 shared.insert(group.clone());
             }
         }
@@ -166,12 +200,37 @@ impl MatchCacheStorage {
             .into_iter()
             .skip(skip)
             .map(|(id, m)| {
-                let games = m.g.into_iter().map(|(p, g)| (p, g.into())).collect();
+                let mut player_ids: HashMap<String, Arc<str>> = HashMap::with_capacity(m.g.len());
+                let games =
+                    m.g.into_iter()
+                        .map(|(p, g)| {
+                            let pid = player_ids
+                                .entry(p)
+                                .or_insert_with_key(|k| Arc::from(k.as_str()))
+                                .clone();
+                            (pid, g.into())
+                        })
+                        .collect();
+                let mut party_ids: HashMap<String, Arc<str>> = HashMap::new();
+                let raw_parties =
+                    m.p.into_iter()
+                        .map(|(p, group)| {
+                            let pid = player_ids
+                                .get(&p)
+                                .cloned()
+                                .unwrap_or_else(|| Arc::from(p.as_str()));
+                            let gid = party_ids
+                                .entry(group)
+                                .or_insert_with_key(|k| Arc::from(k.as_str()))
+                                .clone();
+                            (pid, gid)
+                        })
+                        .collect();
                 (
                     id,
                     CachedMatch {
                         games,
-                        parties: shared_parties(m.p),
+                        parties: shared_parties(raw_parties),
                     },
                 )
             })
@@ -211,7 +270,7 @@ mod tests {
             ("d", ""),
             ("e", ""),
         ] {
-            old.insert(id.to_owned(), party.to_owned());
+            old.insert(Arc::from(id), Arc::from(party));
         }
         let compact = shared_parties(old);
         assert_eq!(compact.len(), 2);
@@ -235,7 +294,7 @@ mod tests {
 
         let parsed = CachedMatch::from_details(&details);
         assert_eq!(parsed.games.len(), 2);
-        assert_eq!(parsed.parties.get("a").map(String::as_str), Some("p1"));
+        assert_eq!(parsed.parties.get("a").map(AsRef::as_ref), Some("p1"));
         assert!(!parsed.parties.contains_key("coach"));
         assert!(!parsed.parties.contains_key("b"));
         assert_eq!(parsed.parties.len(), 2);
