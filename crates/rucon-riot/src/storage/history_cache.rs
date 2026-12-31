@@ -192,16 +192,37 @@ impl From<DiskEntry<'_>> for HistoryEntry {
 #[derive(Clone)]
 pub(crate) struct HistoryCacheStorage {
     path: PathBuf,
+    legacy_path: Option<PathBuf>,
     max_entries: usize,
 }
 
 impl HistoryCacheStorage {
+    #[cfg(test)]
     pub(crate) fn new(path: PathBuf, max_entries: usize) -> Self {
-        Self { path, max_entries }
+        Self {
+            path,
+            legacy_path: None,
+            max_entries,
+        }
+    }
+
+    pub(crate) fn with_fallback(path: PathBuf, legacy_path: PathBuf, max_entries: usize) -> Self {
+        let legacy_path = (legacy_path != path).then_some(legacy_path);
+        Self {
+            path,
+            legacy_path,
+            max_entries,
+        }
     }
 
     pub(crate) fn load(&self) -> HashMap<String, HistoryEntry> {
-        let entries: Vec<DiskEntry> = super::read_cache(&self.path).unwrap_or_default();
+        let entries: Vec<DiskEntry> = super::read_cache(&self.path)
+            .or_else(|| {
+                self.legacy_path
+                    .as_deref()
+                    .and_then(super::read_cache::<Vec<DiskEntry>>)
+            })
+            .unwrap_or_default();
         entries
             .into_iter()
             .take(self.max_entries)

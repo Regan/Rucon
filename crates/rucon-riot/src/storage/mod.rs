@@ -27,11 +27,28 @@ struct Envelope<T> {
     data: T,
 }
 
+#[derive(Deserialize)]
+struct EnvelopeHeader {
+    schema: u32,
+    #[allow(dead_code)]
+    data: serde::de::IgnoredAny,
+}
+
 /// Legacy caches were plain maps or arrays. Accept those on read and upgrade
 /// on the next successful write. Never interpret a future schema as legacy.
 fn decode<T: DeserializeOwned>(raw: &[u8]) -> Option<T> {
-    if let Ok(cache) = serde_json::from_slice::<Envelope<T>>(raw) {
-        return (cache.schema == SCHEMA).then_some(cache.data);
+    let is_object = raw
+        .iter()
+        .copied()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|b| b == b'{');
+    if is_object && let Ok(header) = serde_json::from_slice::<EnvelopeHeader>(raw) {
+        if header.schema != SCHEMA {
+            return None;
+        }
+        return serde_json::from_slice::<Envelope<T>>(raw)
+            .ok()
+            .map(|cache| cache.data);
     }
     serde_json::from_slice(raw).ok()
 }

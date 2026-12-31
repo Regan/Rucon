@@ -30,14 +30,20 @@ pub(super) fn render_detail(entry: &HistoryEntry, cx: &Context<TrackerWindow>) -
         .child(label(entry.mode.label(), 15., colors::TEXT_MUTED))
         .child(bold(outcome_text, 13., accent));
     if entry.mode.is_ffa() {
-        heading = heading.child(
-            bold(
-                format!("{} kills", entry.score[0]),
-                16.,
-                colors::ACCENT_MINT,
+        heading = heading
+            .child(
+                bold(
+                    format!("{} kills", entry.score[0]),
+                    16.,
+                    colors::ACCENT_MINT,
+                )
+                .ml(px(4.)),
             )
-            .ml(px(4.)),
-        );
+            .child(label(
+                format!("Leader {}", entry.score[1]),
+                13.,
+                colors::TEXT_MUTED,
+            ));
     } else {
         heading = heading
             .child(bold(entry.score[0].to_string(), 20., colors::ACCENT_MINT).ml(px(4.)))
@@ -125,6 +131,15 @@ fn scoreboard_section(
             &HISTORY.headings(),
             stat_cols,
         ));
+    if players.is_empty() {
+        return block.child(
+            row()
+                .h(px(54.))
+                .justify_center()
+                .bg(rgb(colors::BG_CARD))
+                .child(label("No players recorded.", 13., colors::TEXT_MUTED)),
+        );
+    }
     let rails = player_table::rails(ffa, players.iter().map(|p| p.party));
     for ((i, p), party) in players.iter().enumerate().zip(rails) {
         block = block.child(scoreboard_row(p, i, id_offset + i, ffa, party));

@@ -100,6 +100,7 @@ pub(crate) struct LatestCompetitiveUpdate {
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct CompetitiveUpdates {
     pub(crate) subject: String,
+    #[serde(default)]
     pub(crate) matches: Vec<CompetitiveUpdate>,
 }
 
@@ -160,6 +161,7 @@ impl MmrResponse {
                     u8::try_from(latest.tier_after_update).unwrap_or(0),
                     false,
                 );
+                peak = peak.max(t);
                 rank = Some(t.unwrap_or(RankTier::UNRATED));
                 rr = t.map(|_| latest.ranked_rating_after_update.min(u32::from(u16::MAX)) as u16);
             }
@@ -244,5 +246,22 @@ mod tests {
                 .as_deref(),
             Some("newer")
         );
+
+        let fallback_only: MmrResponse = serde_json::from_str(
+            r#"{"LatestCompetitiveUpdate":{"SeasonID":"now","TierAfterUpdate":22,"RankedRatingAfterUpdate":33}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            fallback_only.summarize(&seasons),
+            RankSummary {
+                rank: RankTier::from_tier(22),
+                rr: Some(33),
+                peak: RankTier::from_tier(22),
+            }
+        );
+
+        let empty_updates: CompetitiveUpdates =
+            serde_json::from_str(r#"{"Subject":"me"}"#).unwrap();
+        assert!(empty_updates.matches.is_empty());
     }
 }

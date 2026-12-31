@@ -170,6 +170,7 @@ impl crate::transport::RiotApi for FakeHistoryApi {
         ""
     }
     fn set_version(&self, _: &str) {}
+    fn set_fallback_version(&self, _: &str) {}
     fn game_running(&self) -> Result<bool> {
         Ok(true)
     }

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
+mod focus;
 mod hotkey;
 mod instance;
 mod settings;
@@ -16,7 +17,7 @@ use settings::SettingsStore;
 use ui::AppStore;
 
 fn main() {
-    let _instance = match instance::acquire(tray::request_open) {
+    let instance = match instance::acquire(tray::request_open) {
         AcquireResult::Primary(guard) => guard,
         AcquireResult::AlreadyRunning => return,
     };
@@ -38,4 +39,7 @@ fn main() {
             store.update(cx, AppStore::show_main_window);
             cx.activate(true);
         });
+    // Release the single-instance lock and wake socket as soon as the UI exits
+    // so relaunches during background worker teardown are never swallowed.
+    drop(instance);
 }

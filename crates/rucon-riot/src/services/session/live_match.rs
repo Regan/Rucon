@@ -7,9 +7,14 @@ use super::{
 use crate::{
     dto::presence::Presence,
     error::{Result, RiotError},
+    services::queue_rank_tier,
 };
-use rucon_core::{Mode, Phase, RankTier};
+use rucon_core::{Mode, Phase};
 use std::time::Instant;
+
+fn is_observer_team(team_id: &str) -> bool {
+    team_id.eq_ignore_ascii_case("Neutral") || team_id.eq_ignore_ascii_case("Observer")
+}
 
 pub(super) struct CoreCache {
     fetched_at: Option<Instant>,
@@ -64,6 +69,16 @@ impl LiveSession {
         self.pregame_id = Some(id.clone());
         self.core = None;
 
+        let mode = if game.provisioning_flow.eq_ignore_ascii_case("CustomGame") {
+            Mode::Custom
+        } else {
+            let queue = if game.queue_id.is_empty() {
+                fallback_queue
+            } else {
+                &game.queue_id
+            };
+            Mode::from_queue(queue)
+        };
         let players: Vec<_> = game
             .ally_team
             .map(|t| t.players)
@@ -73,22 +88,15 @@ impl LiveSession {
                 agent_id: p.character_id,
                 locked: p.character_selection_state.eq_ignore_ascii_case("locked"),
                 identity: p.player_identity.unwrap_or_default(),
-                tier: u8::try_from(p.competitive_tier)
-                    .ok()
-                    .and_then(RankTier::from_tier),
+                tier: queue_rank_tier(mode, p.competitive_tier),
                 teammate: true,
                 puuid: p.subject.into(),
             })
             .collect();
-        let queue = if game.queue_id.is_empty() {
-            fallback_queue
-        } else {
-            &game.queue_id
-        };
         Ok(Some(Roster {
             match_id: id,
             phase: Phase::Select,
-            mode: Mode::from_queue(queue),
+            mode,
             map_id: game.map_id,
             score: None,
             players: players.into(),
@@ -98,18 +106,18 @@ impl LiveSession {
     pub(super) fn fetch_live(&mut self, presence: Option<&Presence>) -> Result<Option<Roster>> {
         self.pregame_id = None;
         let score = presence.and_then(|p| p.score);
+        let mut identity_expired = false;
         if let Some(cache) = &mut self.core {
-            let keep = match presence {
-                Some(p) => {
-                    cache.matches_presence(p)
-                        && cache
-                            .fetched_at
-                            .is_some_and(|at| at.elapsed() < self.cfg.identity_refresh)
-                }
+            let fresh = match presence {
+                Some(_) => cache
+                    .fetched_at
+                    .is_some_and(|at| at.elapsed() < self.cfg.identity_refresh),
                 None => cache
                     .fetched_at
                     .is_some_and(|at| at.elapsed() < self.cfg.core_fallback_refresh),
             };
+            identity_expired = !fresh;
+            let keep = fresh && presence.is_none_or(|p| cache.matches_presence(p));
             if keep {
                 cache.last_score = score.or(cache.last_score);
                 return Ok(Some(Roster {
@@ -128,8 +136,12 @@ impl LiveSession {
             Err(e) => return Err(e),
         };
         // Score corrections and missed transitions both require an ID check.
+        // For FFA (Deathmatch) and Custom games, also refresh the roster on `identity_refresh`
+        // so late-joining backfill players and mid-match roster updates appear.
         if let Some(cache) = &mut self.core
             && cache.roster.match_id == id
+            && !(identity_expired
+                && (cache.roster.mode.is_ffa() || cache.roster.mode == Mode::Custom))
         {
             cache.fetched_at = Some(Instant::now());
             if presence.is_some_and(|p| !cache.matches_map_and_queue(p)) {
@@ -149,17 +161,22 @@ impl LiveSession {
             Err(e) => return Err(e),
         };
 
-        let queue_id = game
-            .matchmaking_data
-            .map(|m| m.queue_id)
-            .unwrap_or_default();
-        let fallback_queue = presence.map(|p| p.queue.as_str()).unwrap_or("");
-        let effective_queue = if queue_id.is_empty() {
-            fallback_queue.to_owned()
+        let is_custom = game.provisioning_flow.eq_ignore_ascii_case("CustomGame");
+        let (mode, effective_queue) = if is_custom {
+            (Mode::Custom, "custom".to_owned())
         } else {
-            queue_id
+            let queue_id = game
+                .matchmaking_data
+                .map(|m| m.queue_id)
+                .unwrap_or_default();
+            let fallback_queue = presence.map(|p| p.queue.as_str()).unwrap_or("");
+            let effective_queue = if queue_id.is_empty() {
+                fallback_queue.to_owned()
+            } else {
+                queue_id
+            };
+            (Mode::from_queue(&effective_queue), effective_queue)
         };
-        let mode = Mode::from_queue(&effective_queue);
 
         let me = self.client.puuid();
         let my_team = game
@@ -171,7 +188,7 @@ impl LiveSession {
         let players = game
             .players
             .into_iter()
-            .filter(|p| !p.is_coach)
+            .filter(|p| !p.is_coach && !is_observer_team(&p.team_id))
             .map(|p| RawPlayer {
                 agent_id: p.character_id,
                 // FFA modes (Deathmatch) place everyone into one unified lobby.

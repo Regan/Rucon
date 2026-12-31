@@ -85,24 +85,36 @@ impl Tracker {
 
     /// Applies a UI action to application state.
     pub fn dispatch(&mut self, action: Action) {
-        self.main_revision = self.main_revision.wrapping_add(1);
-        match action {
+        let changed = match action {
             Action::SetTab(tab) => {
+                let clear = tab == Tab::Live && self.selected_match.is_some();
+                let switched = self.tab != tab;
                 self.tab = tab;
                 if tab == Tab::Live {
                     self.selected_match = None;
                 }
+                switched || clear
             }
             Action::OpenMatch(match_id) => {
+                let changed =
+                    self.tab != Tab::History || self.selected_match.as_deref() != Some(&match_id);
                 self.tab = Tab::History;
                 self.selected_match = Some(match_id);
+                changed
             }
-            Action::CloseMatch => self.selected_match = None,
-            Action::DismissDisplayWarning => self.display_warning_dismissed = true,
+            Action::CloseMatch => self.selected_match.take().is_some(),
+            Action::DismissDisplayWarning => {
+                let changed = !self.display_warning_dismissed;
+                self.display_warning_dismissed = true;
+                changed
+            }
+        };
+        if changed {
+            self.main_revision = self.main_revision.wrapping_add(1);
         }
     }
 
-    /// Applies an update from the match source. Returns `true` when the UI should redraw.
+    /// Applies an update from the match source. Returns `true` when any field of `Update` changed.
     pub fn receive(&mut self, next: Update) -> bool {
         let game_changed = !std::sync::Arc::ptr_eq(&self.current.game, &next.game)
             && self.current.game != next.game;
@@ -115,11 +127,21 @@ impl Tracker {
         if !game_changed && !history_changed && !header_changed {
             return false;
         }
+        let clear_selected = self.selected_match.as_deref().is_some_and(|id| {
+            next.connection != Connection::Connected
+                || match &*next.history {
+                    HistoryState::Idle | HistoryState::Error(_) => true,
+                    HistoryState::Ready(_) | HistoryState::Partial(_) => {
+                        next.history.find(id).is_none()
+                    }
+                    HistoryState::Loading(_) => false,
+                }
+        });
         let tab_changed = match self.tab {
             Tab::Live => game_changed,
             Tab::History => history_changed,
         };
-        if header_changed || tab_changed {
+        if header_changed || tab_changed || clear_selected {
             self.main_revision = self.main_revision.wrapping_add(1);
         }
         if game_changed {
@@ -128,13 +150,7 @@ impl Tracker {
         if mode_changed {
             self.display_warning_dismissed = false;
         }
-        if next.connection != Connection::Connected
-            || (matches!(&*next.history, HistoryState::Ready(_))
-                && self
-                    .selected_match
-                    .as_deref()
-                    .is_some_and(|id| next.history.find(id).is_none()))
-        {
+        if clear_selected {
             self.selected_match = None;
         }
         self.current = next;

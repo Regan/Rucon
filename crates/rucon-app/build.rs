@@ -5,23 +5,28 @@ use std::{
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
     thread,
+    time::SystemTime,
 };
 
 struct ResizeJob {
     src: PathBuf,
     dst: PathBuf,
     size: u32,
+    preserve_aspect: bool,
 }
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let assets_dir = manifest_dir.join("../../assets");
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let script_mtime = fs::metadata(manifest_dir.join("build.rs"))
+        .and_then(|m| m.modified())
+        .ok();
 
     let mut jobs = Vec::new();
     collect_agents(&assets_dir.join("agents"), &out_dir, &mut jobs);
     collect_ranks(&assets_dir.join("ranks"), &out_dir, &mut jobs);
-    run_resize_jobs(&jobs);
+    run_resize_jobs(&jobs, script_mtime);
     embed_windows_icon(&assets_dir.join("icon.png"), &out_dir);
 }
 
@@ -37,20 +42,23 @@ fn png_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
 fn collect_agents(dir: &Path, out: &Path, jobs: &mut Vec<ResizeJob>) {
     let mut entries = Vec::new();
     for path in png_files(dir) {
-        let name = path.file_stem().unwrap().to_str().unwrap();
+        let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
         assert!(name.bytes().all(|b| b.is_ascii_lowercase()));
         let dst = out.join(format!("agent_{name}.png"));
-        entries.push(format!(
+        let formatted = format!(
             r#"("{name}", include_bytes!(concat!(env!("OUT_DIR"), "/agent_{name}.png")) as &[u8])"#
-        ));
+        );
+        entries.push((name, formatted));
         jobs.push(ResizeJob {
             src: path,
             dst,
             size: 96,
+            preserve_aspect: false,
         });
     }
-    entries.sort();
-    fs::write(out.join("agents.rs"), format!("&[{}]", entries.join(","))).unwrap();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let formatted: Vec<_> = entries.into_iter().map(|(_, s)| s).collect();
+    fs::write(out.join("agents.rs"), format!("&[{}]", formatted.join(","))).unwrap();
 }
 
 fn collect_ranks(dir: &Path, out: &Path, jobs: &mut Vec<ResizeJob>) {
@@ -69,6 +77,7 @@ fn collect_ranks(dir: &Path, out: &Path, jobs: &mut Vec<ResizeJob>) {
             src: path,
             dst,
             size: 64,
+            preserve_aspect: true,
         });
     }
     entries.sort_by_key(|(tier, _)| *tier);
@@ -76,7 +85,30 @@ fn collect_ranks(dir: &Path, out: &Path, jobs: &mut Vec<ResizeJob>) {
     fs::write(out.join("ranks.rs"), format!("&[{}]", formatted.join(","))).unwrap();
 }
 
-fn run_resize_jobs(jobs: &[ResizeJob]) {
+fn up_to_date(src: &Path, dst: &Path, script_mtime: Option<SystemTime>) -> bool {
+    let Ok(dst_time) = fs::metadata(dst).and_then(|m| m.modified()) else {
+        return false;
+    };
+    let Ok(src_time) = fs::metadata(src).and_then(|m| m.modified()) else {
+        return false;
+    };
+    dst_time >= src_time && script_mtime.is_none_or(|t| dst_time >= t)
+}
+
+fn resize_icon(src: &Path, size: u32, preserve_aspect: bool) -> image::DynamicImage {
+    let img = image::open(src).unwrap();
+    if !preserve_aspect || img.width() == img.height() {
+        return img.resize_exact(size, size, image::imageops::FilterType::Lanczos3);
+    }
+    let scaled = img.resize(size, size, image::imageops::FilterType::Lanczos3);
+    let mut canvas = image::RgbaImage::new(size, size);
+    let x = i64::from(size.saturating_sub(scaled.width()) / 2);
+    let y = i64::from(size.saturating_sub(scaled.height()) / 2);
+    image::imageops::overlay(&mut canvas, &scaled.to_rgba8(), x, y);
+    image::DynamicImage::ImageRgba8(canvas)
+}
+
+fn run_resize_jobs(jobs: &[ResizeJob], script_mtime: Option<SystemTime>) {
     if jobs.is_empty() {
         return;
     }
@@ -92,11 +124,10 @@ fn run_resize_jobs(jobs: &[ResizeJob]) {
                     let Some(job) = jobs.get(idx) else {
                         return;
                     };
-                    let icon = image::open(&job.src).unwrap().resize_exact(
-                        job.size,
-                        job.size,
-                        image::imageops::FilterType::Lanczos3,
-                    );
+                    if up_to_date(&job.src, &job.dst, script_mtime) {
+                        continue;
+                    }
+                    let icon = resize_icon(&job.src, job.size, job.preserve_aspect);
                     icon.save(&job.dst).unwrap();
                 }
             });
@@ -107,6 +138,7 @@ fn run_resize_jobs(jobs: &[ResizeJob]) {
 fn embed_windows_icon(icon_png: &Path, out: &Path) {
     println!("cargo:rerun-if-changed={}", icon_png.display());
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
+    println!("cargo:rerun-if-env-changed=CI");
     let original_png = fs::read(icon_png).unwrap();
     let img = image::load_from_memory(&original_png).unwrap();
     let tray = img
@@ -115,26 +147,29 @@ fn embed_windows_icon(icon_png: &Path, out: &Path) {
         .into_raw();
     fs::write(out.join("tray_icon.rgba"), tray).unwrap();
 
-    let target = env::var("TARGET").unwrap_or_default();
-    if target != "x86_64-pc-windows-gnu" && target != "x86_64-pc-windows-msvc" {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let strict = env::var_os("CI").is_some() || env::var("PROFILE").as_deref() == Ok("release");
     let ico = build_multi_size_ico(&img, &original_png);
     fs::write(out.join("rucon.ico"), ico).unwrap();
     fs::write(out.join("icon.rc"), render_windows_rc()).unwrap();
 
-    if target == "x86_64-pc-windows-gnu" {
+    if target_env == "gnu" {
         let status = Command::new("windres")
             .current_dir(out)
             .args(["icon.rc", "-O", "coff", "-o", "icon.o"])
             .status();
-        if status.is_ok_and(|s| s.success()) {
+        if status.as_ref().is_ok_and(std::process::ExitStatus::success) {
             println!(
                 "cargo:rustc-link-arg-bin=rucon={}",
                 out.join("icon.o").display()
             );
+        } else if strict {
+            panic!("windres failed while embedding Windows icon and version metadata: {status:?}");
         } else {
-            println!("cargo:warning=Could not build Windows icon, continuing without it");
+            println!("cargo:warning=Could not build Windows icon with windres: {status:?}");
         }
     } else {
         let res_path = out.join("icon.res");
@@ -152,10 +187,10 @@ fn embed_windows_icon(icon_png: &Path, out: &Path) {
         };
         if matches!(status, Some(Ok(s)) if s.success()) {
             println!("cargo:rustc-link-arg-bin=rucon={}", res_path.display());
+        } else if strict {
+            panic!("rc.exe failed while embedding Windows icon and version metadata: {status:?}");
         } else {
-            println!(
-                "cargo:warning=Could not build Windows icon with rc.exe, continuing without it"
-            );
+            println!("cargo:warning=Could not build Windows icon with rc.exe: {status:?}");
         }
     }
 }

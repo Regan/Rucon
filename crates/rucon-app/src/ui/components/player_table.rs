@@ -30,7 +30,8 @@ pub(crate) const HISTORY: Columns = Columns {
 impl Columns {
     pub(crate) const fn headings(self) -> [(&'static str, f32); 3] {
         [
-            ("PLAYER", PLAYER_WIDTH),
+            // Table headers start 6px past the row's player cell to align with `player_link`'s inner `px(6)`.
+            ("PLAYER", PLAYER_WIDTH - 6.),
             ("AGENT", self.agent),
             ("RANK", self.rank),
         ]
@@ -128,8 +129,8 @@ mod tests {
     use super::{HISTORY, LIVE, rails};
     #[test]
     fn keeps_independent_widths_and_skips_ffa_party_brackets() {
-        assert_eq!(LIVE.headings().map(|(_, w)| w), [186., 82., 144.]);
-        assert_eq!(HISTORY.headings().map(|(_, w)| w), [186., 76., 128.]);
+        assert_eq!(LIVE.headings().map(|(_, w)| w), [180., 82., 144.]);
+        assert_eq!(HISTORY.headings().map(|(_, w)| w), [180., 76., 128.]);
         let ids = [Some(0), Some(0)];
         assert!(
             rails(true, ids.into_iter())

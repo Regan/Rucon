@@ -226,7 +226,10 @@ impl Drop for CareerService {
             let _ = worker.join();
         }
         let pending = {
-            let store = self.store.lock().unwrap();
+            let store = self
+                .store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             (store.unsaved_matches > 0).then(|| (store.storage.clone(), store.matches.snapshot()))
         };
         if let Some((storage, snapshot)) = pending {
@@ -558,6 +561,8 @@ fn schedule_save(deps: &WorkerDeps) {
     guard.saving = true;
     drop(guard);
     let store = deps.store.clone();
+    let queue = deps.queue.clone();
+    let save_batch = deps.cfg.save_batch;
     let retry = deps.cfg.detail_backoff;
     deps.queue.push_background(Box::new(move || {
         loop {
@@ -573,7 +578,9 @@ fn schedule_save(deps: &WorkerDeps) {
             let mut guard = store.lock().unwrap();
             if saved {
                 guard.unsaved_matches = guard.unsaved_matches.saturating_sub(count);
-                if guard.unsaved_matches != 0 {
+                if guard.unsaved_matches >= save_batch
+                    || (guard.unsaved_matches > 0 && queue.detail_queue_empty())
+                {
                     continue;
                 }
             } else {

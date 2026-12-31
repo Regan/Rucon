@@ -164,11 +164,7 @@ fn render_section(data: &std::sync::Arc<[Player]>, ctx: RosterContext, ally: boo
                 .h(px(78.))
                 .justify_center()
                 .bg(rgb(colors::BG_CARD))
-                .child(label(
-                    "Waiting for players ...",
-                    14.,
-                    colors::TEXT_SECONDARY,
-                )),
+                .child(label("Waiting for players…", 14., colors::TEXT_SECONDARY)),
         );
     }
 
@@ -234,15 +230,22 @@ impl RenderOnce for RowInput {
         });
         let player = &self.players[self.index];
         let row = slot.update(cx, |cached, cx| {
-            if let Some(row) = cached
-                && {
-                    let old = row.read(cx);
-                    old.player == *player
-                        && old.row_index == self.row_index
-                        && old.ctx == self.ctx
-                        && old.party == self.party
-                }
-            {
+            if let Some(row) = cached {
+                row.update(cx, |old, cx| {
+                    if old.player != *player
+                        || old.row_index != self.row_index
+                        || old.click_id != self.click_id
+                        || old.ctx != self.ctx
+                        || old.party != self.party
+                    {
+                        old.player = player.clone();
+                        old.row_index = self.row_index;
+                        old.click_id = self.click_id;
+                        old.ctx = self.ctx;
+                        old.party = self.party;
+                        cx.notify();
+                    }
+                });
                 return row.clone();
             }
             let row = cx.new(|_| PlayerRow {
@@ -279,10 +282,10 @@ fn player_row(
     party: PartyCellData,
 ) -> Div {
     let (name, tag) = display_name(p);
-    let name_color = if p.visible_riot_id().is_none() {
-        colors::TEXT_SECONDARY
-    } else if p.local {
+    let name_color = if p.local {
         colors::ACCENT_MINT
+    } else if p.visible_riot_id().is_none() {
+        colors::TEXT_SECONDARY
     } else {
         colors::TEXT_PRIMARY
     };
@@ -335,12 +338,16 @@ fn player_row(
             }
             None
         }
-        Stats::Loading => Some("Loading career …".to_owned()),
+        Stats::Loading => Some("Loading career…".to_owned()),
         Stats::Empty => Some(format!("No recent {} matches", ctx.career_mode.label())),
         Stats::Unavailable => Some("Career unavailable".to_owned()),
     };
     if let Some(message) = status_message {
-        line = line.child(stat_cell().child(label(message, 12., colors::TEXT_MUTED)));
+        line = line.child(
+            stat_cell()
+                .px(px(6.))
+                .child(label(message, 12., colors::TEXT_MUTED).truncate()),
+        );
     }
 
     // GPUI lays a cached subtree out as a root, outside the table's stretch rules.
@@ -360,7 +367,7 @@ fn display_name(p: &Player) -> (String, String) {
         Some(id) => (id.name().to_owned(), format!("#{}", id.tag())),
         None if p.local => ("You".into(), String::new()),
         None if p.name_unavailable => ("Unavailable".into(), String::new()),
-        None => ("Loading …".into(), String::new()),
+        None => ("Loading…".into(), String::new()),
     }
 }
 

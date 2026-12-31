@@ -190,3 +190,44 @@ fn selected_match_clears_on_disconnect_or_when_dropped_from_ready_history() {
     });
     assert_eq!(tracker.selected_match(), None);
 }
+
+#[test]
+fn clearing_selected_match_bumps_main_revision_and_handles_partial_and_error_states() {
+    let mut tracker = Tracker::default();
+    let mut next = update(Phase::Live);
+    let m1: std::sync::Arc<crate::HistoryEntry> = crate::HistoryEntry {
+        match_id: "m1".into(),
+        ..Default::default()
+    }
+    .into();
+    let m2: std::sync::Arc<crate::HistoryEntry> = crate::HistoryEntry {
+        match_id: "m2".into(),
+        ..Default::default()
+    }
+    .into();
+    next.history = HistoryState::Ready(vec![m1.clone()]).into();
+    tracker.receive(next.clone());
+    tracker.dispatch(Action::OpenMatch("m1".into()));
+    let rev = tracker.main_revision();
+    // No-op dispatch must not bump main_revision.
+    tracker.dispatch(Action::OpenMatch("m1".into()));
+    assert_eq!(tracker.main_revision(), rev);
+
+    // Partial history omitting m1 clears selected_match.
+    let mut partial = next.clone();
+    partial.history = HistoryState::Partial(vec![m2]).into();
+    tracker.receive(partial);
+    assert_eq!(tracker.selected_match(), None);
+    assert_ne!(tracker.main_revision(), rev);
+
+    // Error connection with unchanged connection/history but game change clears selected_match AND bumps revision.
+    let mut err_state = next.clone();
+    err_state.connection = Connection::Error("timeout".into());
+    tracker.receive(err_state.clone());
+    tracker.dispatch(Action::OpenMatch("m1".into()));
+    let before_clear = tracker.main_revision();
+    std::sync::Arc::make_mut(&mut err_state.game).score = Some([1, 0]);
+    tracker.receive(err_state);
+    assert_eq!(tracker.selected_match(), None);
+    assert_ne!(tracker.main_revision(), before_clear);
+}

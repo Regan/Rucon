@@ -3,7 +3,7 @@
 use crate::{
     assets::vectors,
     ui::{
-        components::{bold, label, resize_height_if_needed, row, tooltip_view},
+        components::{bold, label, resize_height_if_needed, row, scrollbar, tooltip_view},
         store::AppStore,
         theme::{colors, layout},
         views,
@@ -15,7 +15,8 @@ use rucon_core::{Action, DisplayMode, Phase, Tab, Tracker};
 pub(crate) struct TrackerWindow {
     store: Entity<AppStore>,
     sized_height: u32,
-    rendered_key: (u64, bool, bool, Option<&'static str>),
+    rendered_key: (u64, bool, bool, bool, Option<&'static str>),
+    main_scroll: ScrollHandle,
     history_scroll: ScrollHandle,
 }
 
@@ -50,6 +51,7 @@ impl TrackerWindow {
             store,
             sized_height: initial_height,
             rendered_key,
+            main_scroll: ScrollHandle::new(),
             history_scroll: ScrollHandle::new(),
         }
     }
@@ -107,6 +109,11 @@ impl Render for TrackerWindow {
             .text_color(rgb(colors::TEXT_SECONDARY))
             .font_family("Segoe UI")
             .text_size(px(14.))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.tracker(cx).selected_match().is_some() {
+                    this.dispatch(Action::CloseMatch, cx);
+                }
+            }))
             .child(views::header::render(store, cx));
 
         if tracker.show_display_warning() {
@@ -117,20 +124,33 @@ impl Render for TrackerWindow {
             && tracker.selected_match().is_none()
             && !tracker.history().entries().is_empty();
 
-        root.child(
-            div()
-                .id("main")
-                .flex_1()
-                .min_h_0()
-                .map(|el| {
-                    if self_scrolling_history {
-                        el.overflow_hidden()
-                    } else {
-                        el.overflow_y_scroll()
-                    }
-                })
-                .child(content),
-        )
+        if self_scrolling_history {
+            root.child(
+                div()
+                    .id("main")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(content),
+            )
+        } else {
+            let main_scroll = self.main_scroll.clone();
+            root.child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("main")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&main_scroll)
+                            .child(content),
+                    )
+                    .child(scrollbar::render("main-scrollbar", main_scroll)),
+            )
+        }
     }
 }
 
@@ -171,9 +191,14 @@ fn display_mode_advice_banner(mode: DisplayMode, cx: &Context<TrackerWindow>) ->
                 .flex_shrink_0()
                 .justify_center()
                 .rounded(px(5.))
+                .border_1()
+                .border_color(rgba(0x0000_0000))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(colors::WARN_BORDER)))
-                .focus_visible(|s| s.bg(rgb(colors::WARN_BORDER)))
+                .focus_visible(|s| {
+                    s.border_color(rgb(colors::ACCENT_MINT))
+                        .bg(rgb(colors::WARN_BORDER))
+                })
                 .tooltip(|_, cx| {
                     tooltip_view(
                         "Dismiss warning",

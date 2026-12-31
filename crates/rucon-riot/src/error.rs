@@ -11,7 +11,7 @@ pub(crate) enum RiotError {
     GameClosed,
     NotFound,
     RateLimited(Duration),
-    Status(u16, String),
+    Status(u16),
     Http(String),
 }
 
@@ -43,7 +43,7 @@ impl fmt::Display for RiotError {
             Self::GameClosed => write!(f, "VALORANT is not running"),
             Self::NotFound => write!(f, "Not found"),
             Self::RateLimited(_) => write!(f, "Rate limited by Riot"),
-            Self::Status(code, url) => write!(f, "HTTP {code} from {url}"),
+            Self::Status(code) => write!(f, "Riot API returned HTTP {code}"),
             Self::Http(e) => write!(f, "{e}"),
         }
     }

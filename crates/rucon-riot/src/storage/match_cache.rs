@@ -62,9 +62,9 @@ impl CachedMatch {
                         deaths: s.deaths,
                         rounds: s.rounds_played,
                         score: s.score,
-                        headshots: c.headshots as u32,
-                        bodyshots: c.bodyshots as u32,
-                        legshots: c.legshots as u32,
+                        headshots: u32::try_from(c.headshots).unwrap_or(u32::MAX),
+                        bodyshots: u32::try_from(c.bodyshots).unwrap_or(u32::MAX),
+                        legshots: u32::try_from(c.legshots).unwrap_or(u32::MAX),
                     },
                 ))
             })

@@ -2,6 +2,7 @@
 name = "rucon"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
@@ -23,6 +24,9 @@ gpui_platform.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tray-icon.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winsafe.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

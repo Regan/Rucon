@@ -1,12 +1,21 @@
 use crate::error::{Result, RiotError};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::{fs, path::Path};
+use std::{fmt, fs, path::Path};
 
 /// Parsed Riot Client local lockfile (`name:pid:port:password:protocol`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Lockfile {
     pub(crate) port: u16,
     pub(crate) password: String,
+}
+
+impl fmt::Debug for Lockfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Lockfile")
+            .field("port", &self.port)
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl Lockfile {

@@ -111,7 +111,10 @@ impl MatchRepository {
     }
 
     pub(crate) fn cancel(&self) {
-        let _gate = self.gate.lock().unwrap();
+        let _gate = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.cancel.cancel();
         self.ready.notify_all();
     }

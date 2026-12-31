@@ -2,7 +2,7 @@
 
 use super::AppStore;
 use crate::ui::{
-    TrackerWindow, components::clamp_height_to_work_area, overlay::OverlayWindow, theme::layout,
+    TrackerWindow, components::clamp_size_to_work_area, overlay::OverlayWindow, theme::layout,
 };
 use gpui::{prelude::*, *};
 use rucon_core::OverlayEffect;
@@ -24,9 +24,14 @@ impl AppStore {
         }
         self.opening_main = true;
         let raw_height = layout::window_height(&self.tracker);
-        let initial_height =
-            clamp_height_to_work_area(raw_height, layout::MIN_WINDOW_HEIGHT, cx.primary_display());
-        let bounds = Bounds::centered(None, size(px(layout::WINDOW_WIDTH), px(initial_height)), cx);
+        let (initial_width, initial_height) = clamp_size_to_work_area(
+            layout::WINDOW_WIDTH,
+            raw_height,
+            layout::MIN_WINDOW_WIDTH,
+            layout::MIN_WINDOW_HEIGHT,
+            cx.primary_display(),
+        );
+        let bounds = Bounds::centered(None, size(px(initial_width), px(initial_height)), cx);
         let store = cx.entity();
         let open_task = cx.open_window(
             WindowOptions {
@@ -45,6 +50,7 @@ impl AppStore {
                 cx.new(move |cx| TrackerWindow::new(store, initial_height as u32, window, cx))
             },
         );
+        self.sync_tray();
         cx.spawn(async move |this, cx| {
             let result = open_task.await;
             let _ = this.update(cx, |store, cx| {
@@ -57,6 +63,10 @@ impl AppStore {
                     }
                 } else {
                     store.want_main = false;
+                    if !store.close_to_tray && store.quit_on_close {
+                        store.quit_app(cx);
+                        return;
+                    }
                 }
                 store.sync_tray();
             });
@@ -115,6 +125,7 @@ impl AppStore {
     /// The popup is already closing, either from its own button or a native close.
     pub(crate) fn on_overlay_closed(&mut self, cx: &mut Context<Self>) {
         self.overlay_window = None;
+        self.overlay_size_key = (0, 0);
         let _ = self.overlay.dismiss();
         self.sync_tray();
         cx.notify();
@@ -132,21 +143,47 @@ impl AppStore {
     pub(super) fn apply_overlay_effect(&mut self, effect: OverlayEffect, cx: &mut Context<Self>) {
         match effect {
             OverlayEffect::None => {}
-            OverlayEffect::Show => self.open_overlay_window(cx),
+            OverlayEffect::Show => self.open_overlay_window(cx, false),
             OverlayEffect::Hide => self.close_overlay_window(cx),
         }
     }
 
-    fn open_overlay_window(&mut self, cx: &mut Context<Self>) {
-        if self.overlay_window.is_some() || self.opening_overlay {
+    /// Re-opens the overlay centered with `focus: false` when phase/lobby height
+    /// changes, avoiding Windows `SetWindowPos` top-pinned downward overflow and
+    /// focus activation while loading into a match.
+    pub(super) fn recenter_overlay_window(&mut self, cx: &mut Context<Self>) {
+        self.open_overlay_window(cx, true);
+    }
+
+    fn overlay_display(&self, cx: &mut Context<Self>) -> Option<std::rc::Rc<dyn PlatformDisplay>> {
+        self.main_window
+            .and_then(|handle| {
+                handle
+                    .update(cx, |_, window, cx| window.display(cx))
+                    .ok()
+                    .flatten()
+            })
+            .or_else(|| cx.primary_display())
+    }
+
+    fn open_overlay_window(&mut self, cx: &mut Context<Self>, replace: bool) {
+        if self.opening_overlay {
             return;
         }
+        if !replace && let Some(handle) = self.overlay_window {
+            if handle.update(cx, |_, _, _| ()).is_ok() {
+                return;
+            }
+            self.overlay_window = None;
+        }
         self.opening_overlay = true;
-        let (width, raw_height) = layout::overlay_size(&self.tracker);
-        let height = clamp_height_to_work_area(raw_height, 190., cx.primary_display());
-        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+        let display = self.overlay_display(cx);
+        let display_id = display.as_ref().map(|d| d.id());
+        let (raw_width, raw_height) = layout::overlay_size(&self.tracker);
+        let (width, height) = clamp_size_to_work_area(raw_width, raw_height, 640., 190., display);
+        self.overlay_size_key = (raw_width as u32, raw_height as u32);
+        let bounds = Bounds::centered(display_id, size(px(width), px(height)), cx);
         let store = cx.entity();
-        let initial_height = height as u32;
         let open_task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -160,7 +197,7 @@ impl AppStore {
                 window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| OverlayWindow::new(store, initial_height, window, cx)),
+            move |window, cx| cx.new(|cx| OverlayWindow::new(store, window, cx)),
         );
         cx.spawn(async move |this, cx| {
             let result = open_task.await;
@@ -168,11 +205,13 @@ impl AppStore {
                 store.opening_overlay = false;
                 if let Ok(handle) = result {
                     if store.overlay.visible() {
-                        store.overlay_window = Some(handle);
+                        if let Some(previous) = store.overlay_window.replace(handle) {
+                            let _ = previous.update(cx, |_, window, _| window.remove_window());
+                        }
                     } else {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }
-                } else {
+                } else if !replace {
                     let _ = store.overlay.dismiss();
                     cx.notify();
                 }
@@ -183,6 +222,7 @@ impl AppStore {
     }
 
     fn close_overlay_window(&mut self, cx: &mut Context<Self>) {
+        self.overlay_size_key = (0, 0);
         if let Some(handle) = self.overlay_window.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }

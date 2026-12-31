@@ -17,9 +17,9 @@ use crate::{
 use rucon_core::{HistoryEntry, HistoryState, Mode};
 use scoreboard::{apply_rank_summary, build_entry, rank_summary_would_change, set_player_rank};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
-        Arc, Condvar, Mutex, RwLock,
+        Arc, Condvar, Mutex, PoisonError, RwLock,
         mpsc::{self, Sender},
     },
     thread,
@@ -53,6 +53,7 @@ struct Shared {
     ranks: Arc<RankDirectory>,
     state: Mutex<Arc<HistoryState>>,
     cache: Mutex<HashMap<String, Arc<HistoryEntry>>>,
+    hydrated_ranks: Mutex<HashSet<(String, String)>>,
     storage: HistoryCacheStorage,
     catalog: Arc<RwLock<Arc<Catalog>>>,
     commands: Mutex<Commands>,
@@ -116,6 +117,7 @@ impl MatchHistoryService {
             ranks,
             state: Mutex::new(Arc::default()),
             cache: Mutex::new(initial_cache),
+            hydrated_ranks: Mutex::default(),
             storage,
             catalog,
             commands: Mutex::default(),
@@ -141,7 +143,11 @@ impl MatchHistoryService {
         self.shared.matches.cancel();
         self.shared.names.cancel();
         self.shared.ranks.cancel_pending();
-        self.shared.commands.lock().unwrap().closed = true;
+        self.shared
+            .commands
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closed = true;
         self.shared.ready.notify_all();
     }
 
@@ -242,9 +248,7 @@ fn fetch_all(
         .history
         .iter()
         .find(|item| item.queue_id.eq_ignore_ascii_case("competitive"))
-        .is_some_and(|item| {
-            !existing.is_empty() && !existing.iter().any(|e| e.match_id == item.match_id)
-        });
+        .is_some_and(|item| !existing.iter().any(|e| e.match_id == item.match_id));
     let ids: Vec<_> = list
         .history
         .into_iter()
@@ -420,10 +424,14 @@ fn hydrate_match_ranks(
         let Some(entry) = cache.get(match_id) else {
             return;
         };
+        let hydrated = shared.hydrated_ranks.lock().unwrap();
         entry
             .players
             .iter()
-            .filter(|p| p.needs_rank_hydration())
+            .filter(|p| {
+                p.needs_rank_hydration()
+                    && !hydrated.contains(&(match_id.to_owned(), p.puuid.clone()))
+            })
             .map(|p| p.puuid.clone())
             .collect()
     };
@@ -446,6 +454,11 @@ fn hydrate_match_ranks(
         if shared.commands.lock().unwrap().closed {
             return;
         }
+        shared
+            .hydrated_ranks
+            .lock()
+            .unwrap()
+            .insert((match_id.to_owned(), puuid.clone()));
         let entry = {
             let mut cache = shared.cache.lock().unwrap();
             let Some(cached) = cache.get_mut(match_id) else {

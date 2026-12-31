@@ -1,43 +1,75 @@
 use super::AppStore;
-use crate::ui::{TrackerWindow, theme::layout};
+use crate::{
+    signal::EventQueue,
+    ui::{TrackerWindow, theme::layout},
+};
 use gpui::{
     AppContext, Entity, KeyUpEvent, Keystroke, Modifiers, Task, TestAppContext, VisualTestContext,
     WindowHandle, point, px, size,
 };
 use rucon_core::{
-    Action, DisplayMode, HistoryEntry, HistoryState, MatchCommands, OverlayState, Tab, Tracker,
-    Update,
+    Action, Connection, DisplayMode, HistoryEntry, HistoryState, MatchCommands, OverlayState, Tab,
+    Tracker, Update,
 };
+use std::sync::Arc;
 
 struct NoCommands;
 impl MatchCommands for NoCommands {}
 
-fn open_tracker(cx: &mut TestAppContext) -> (Entity<AppStore>, WindowHandle<TrackerWindow>) {
-    // Exercise the actual windows without a live session or a system-wide hotkey.
-    let store = cx.new(|_| AppStore {
+fn test_store(
+    cx: &mut TestAppContext,
+    commands: impl MatchCommands,
+    want_main: bool,
+    close_to_tray: bool,
+) -> Entity<AppStore> {
+    cx.new(|_| AppStore {
         tracker: Tracker::default(),
         overlay: OverlayState::new(),
-        commands: Box::new(NoCommands),
+        commands: Box::new(commands),
         settings: None,
         main_window: None,
         opening_main: false,
-        want_main: true,
+        want_main,
         overlay_window: None,
+        overlay_size_key: (0, 0),
         hotkey: None,
+        hotkey_probe_failed: false,
         tray: None,
-        close_to_tray: false,
+        close_to_tray,
         quit_on_close: false,
+        focus_wake: Arc::new(EventQueue::new()),
         _events_task: Task::ready(()),
         _hotkey_task: None,
         _tray_task: None,
+        _focus_task: None,
         opening_overlay: false,
-    });
+    })
+}
+
+fn open_tracker(cx: &mut TestAppContext) -> (Entity<AppStore>, WindowHandle<TrackerWindow>) {
+    // Exercise the actual windows without a live session or a system-wide hotkey.
+    let store = test_store(cx, NoCommands, true, false);
     let height = store.read_with(cx, |s, _| layout::window_height(s.tracker()));
     let main = cx.open_window(size(px(layout::WINDOW_WIDTH), px(height)), |window, cx| {
         TrackerWindow::new(store.clone(), height as u32, window, cx)
     });
     store.update(cx, |s, _| s.main_window = Some(main));
     (store, main)
+}
+
+fn connect_and_focus(store: &Entity<AppStore>, cx: &mut TestAppContext) {
+    store.update(cx, |s, cx| {
+        s.receive_update(
+            Update {
+                connection: Connection::Connected,
+                display_mode: DisplayMode::WindowedFullscreen,
+                ..Default::default()
+            },
+            cx,
+        );
+        s.on_game_focus(true, cx);
+    });
+    cx.run_until_parked();
 }
 
 fn open_history(cx: &mut TestAppContext) -> (Entity<AppStore>, WindowHandle<TrackerWindow>, f32) {
@@ -126,13 +158,17 @@ fn history_shows_ten_rows_and_keeps_its_scroll_position_after_back(cx: &mut Test
 }
 
 #[gpui::test]
-fn overlay_survives_loading_and_recovers_after_restricted_display_modes(cx: &mut TestAppContext) {
+fn overlay_survives_loading_hides_on_tab_out_and_recovers_after_restricted_display_modes(
+    cx: &mut TestAppContext,
+) {
     use rucon_core::{Match, Phase};
     let (store, _main) = open_tracker(cx);
+    connect_and_focus(&store, cx);
     let send = |cx: &mut TestAppContext, display_mode, phase, score| {
         store.update(cx, |s, cx| {
             s.receive_update(
                 Update {
+                    connection: Connection::Connected,
                     display_mode,
                     game: Match {
                         phase,
@@ -149,11 +185,25 @@ fn overlay_survives_loading_and_recovers_after_restricted_display_modes(cx: &mut
     };
     let borderless = DisplayMode::WindowedFullscreen;
     send(cx, borderless, Phase::Select, None);
-    let popup = store.read_with(cx, |s, _| s.overlay_window.unwrap());
+    assert!(store.read_with(cx, |s, _| s.overlay_window.is_some()));
+    assert_eq!(cx.windows().len(), 2);
+    // Transitioning Select -> Live recenters the popup without leaking windows.
     for score in [[0, 0], [1, 0], [4, 3]] {
         send(cx, borderless, Phase::Live, Some(score));
-        assert!(cx.windows().contains(&popup.into()));
+        assert_eq!(cx.windows().len(), 2);
+        assert!(store.read_with(cx, |s, _| s.overlay_window.is_some()));
     }
+    // Tabbing out of VALORANT hides the overlay; tabbing back restores it cleanly.
+    store.update(cx, |s, cx| s.on_game_focus(false, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    assert!(store.read_with(cx, |s, _| !s.overlay.visible()
+        && s.overlay_window.is_none()));
+    store.update(cx, |s, cx| s.on_game_focus(true, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+    assert!(store.read_with(cx, |s, _| s.overlay.visible() && s.overlay_window.is_some()));
+
     for blocked in [DisplayMode::Fullscreen, DisplayMode::Windowed] {
         send(cx, blocked, Phase::Live, Some([4, 3]));
         store.update(cx, AppStore::toggle_overlay);
@@ -272,6 +322,7 @@ fn tabs_are_keyboard_focusable_and_activate_with_space(cx: &mut TestAppContext) 
 #[gpui::test]
 fn close_button_removes_only_the_popup_and_allows_reopening(cx: &mut TestAppContext) {
     let (store, main) = open_tracker(cx);
+    connect_and_focus(&store, cx);
     for _ in 0..2 {
         store.update(cx, AppStore::toggle_overlay);
         cx.run_until_parked();
@@ -295,6 +346,7 @@ fn close_button_removes_only_the_popup_and_allows_reopening(cx: &mut TestAppCont
 #[gpui::test]
 fn toggling_overlay_closed_mid_open_does_not_leak_popup(cx: &mut TestAppContext) {
     let (store, main) = open_tracker(cx);
+    connect_and_focus(&store, cx);
     store.update(cx, |s, cx| {
         s.toggle_overlay(cx);
         s.toggle_overlay(cx);
@@ -334,6 +386,7 @@ fn resized_short_history_window_scrolls_and_selects_bottom_row(cx: &mut TestAppC
 fn close_to_tray_keeps_overlay_alive_and_tray_actions_reopen_window(cx: &mut TestAppContext) {
     use crate::tray::TrayAction;
     let (store, main) = open_tracker(cx);
+    connect_and_focus(&store, cx);
     store.update(cx, |s, cx| {
         s.close_to_tray = true;
         s.handle_tray_action(TrayAction::ToggleOverlay, cx);
@@ -390,7 +443,6 @@ fn hiding_main_window_mid_open_does_not_leak_window(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn reconnecting_while_on_history_tab_requests_history_once(cx: &mut TestAppContext) {
-    use rucon_core::Connection;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -404,25 +456,7 @@ fn reconnecting_while_on_history_tab_requests_history_once(cx: &mut TestAppConte
     }
 
     let requests = Arc::new(AtomicUsize::new(0));
-    let cmd_counter = requests.clone();
-    let store = cx.new(|_| AppStore {
-        tracker: Tracker::default(),
-        overlay: OverlayState::new(),
-        commands: Box::new(CountingCommands(cmd_counter)),
-        settings: None,
-        main_window: None,
-        opening_main: false,
-        want_main: false,
-        overlay_window: None,
-        hotkey: None,
-        tray: None,
-        close_to_tray: false,
-        quit_on_close: false,
-        _events_task: Task::ready(()),
-        _hotkey_task: None,
-        _tray_task: None,
-        opening_overlay: false,
-    });
+    let store = test_store(cx, CountingCommands(requests.clone()), false, false);
 
     // Reconnecting while on Live must not fetch history.
     store.update(cx, |s, cx| {
@@ -516,25 +550,7 @@ fn revisiting_history_tab_after_partial_load_retries_and_tray_toggle_cancels_mid
     }
 
     let requests = Arc::new(AtomicUsize::new(0));
-    let cmd_counter = requests.clone();
-    let store = cx.new(|_| AppStore {
-        tracker: Tracker::default(),
-        overlay: OverlayState::new(),
-        commands: Box::new(CountingCommands(cmd_counter)),
-        settings: None,
-        main_window: None,
-        opening_main: false,
-        want_main: true,
-        overlay_window: None,
-        hotkey: None,
-        tray: None,
-        close_to_tray: true,
-        quit_on_close: false,
-        _events_task: Task::ready(()),
-        _hotkey_task: None,
-        _tray_task: None,
-        opening_overlay: false,
-    });
+    let store = test_store(cx, CountingCommands(requests.clone()), true, true);
     let height = store.read_with(cx, |s, _| layout::window_height(s.tracker()));
     let main = cx.open_window(size(px(layout::WINDOW_WIDTH), px(height)), |window, cx| {
         TrackerWindow::new(store.clone(), height as u32, window, cx)
@@ -542,7 +558,15 @@ fn revisiting_history_tab_after_partial_load_retries_and_tray_toggle_cancels_mid
     store.update(cx, |s, cx| {
         s.main_window = Some(main);
         s.tracker.receive(Update {
-            history: HistoryState::Partial(vec![HistoryEntry::default().into()]).into(),
+            connection: Connection::Connected,
+            history: HistoryState::Partial(vec![
+                HistoryEntry {
+                    match_id: "m1".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ])
+            .into(),
             ..Default::default()
         });
         cx.notify();
@@ -556,6 +580,21 @@ fn revisiting_history_tab_after_partial_load_retries_and_tray_toggle_cancels_mid
     });
     assert_eq!(store.read_with(cx, |s, _| s.tracker().tab()), Tab::History);
     assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    // Pressing Escape closes an open post-game scoreboard.
+    store.update(cx, |s, cx| {
+        s.dispatch(Action::OpenMatch("m1".into()), cx);
+    });
+    view.run_until_parked();
+    assert_eq!(
+        store.read_with(cx, |s, _| s.tracker().selected_match().map(str::to_owned)),
+        Some("m1".into())
+    );
+    view.simulate_keystrokes("escape");
+    assert_eq!(
+        store.read_with(cx, |s, _| s.tracker().selected_match().map(str::to_owned)),
+        None
+    );
 
     // Toggling the main window from tray while a reopen is still in flight cancels the open.
     store.update(cx, |s, cx| {

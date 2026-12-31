@@ -42,13 +42,21 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
             Some(hk) => format!("Overlay ({hk})").into(),
             None => "Overlay".into(),
         };
-        let overlay_tip = match store.hotkey_label() {
-            Some(hk) => format!(
-                "Toggle always-on-top roster overlay ({hk}). Requires Windowed Fullscreen in VALORANT."
-            ),
-            None => {
-                "Toggle always-on-top roster overlay. Requires Windowed Fullscreen in VALORANT."
-                    .into()
+        let overlay_tip = if !overlay.connected() {
+            "Start VALORANT in Windowed Fullscreen to use the in-game overlay and shortcut."
+                .to_owned()
+        } else if !overlay.game_focused() {
+            "Overlay and shortcut (Alt+R) activate automatically while VALORANT is focused and hide when you tab out."
+                .to_owned()
+        } else {
+            match store.hotkey_label() {
+                Some(hk) => format!(
+                    "Toggle always-on-top roster overlay ({hk}). Hides automatically when you tab out of VALORANT."
+                ),
+                None => {
+                    "Toggle always-on-top roster overlay. Hides automatically when you tab out of VALORANT."
+                        .into()
+                }
             }
         };
         let overlay_btn = button("toggle-overlay", overlay_label, overlay.visible())
@@ -56,7 +64,7 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
             .on_click(cx.listener(|window, _, _, cx| window.toggle_overlay(cx)));
 
         row()
-            .gap(px(12.))
+            .gap(px(10.))
             .child(overlay_btn)
             .child(auto_overlay_switch(overlay.auto_enabled(), cx))
             .into_any_element()
@@ -65,6 +73,8 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
         let tip_title = format!("Overlay disabled in {mode_label} mode");
         row()
             .id("overlay-disabled")
+            .focusable()
+            .tab_index(0)
             .justify_center()
             .h(px(30.))
             .px(px(12.))
@@ -72,6 +82,7 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
             .border_1()
             .border_color(rgb(colors::WARN_BORDER))
             .bg(rgb(colors::WARN_BG))
+            .focus_visible(|s| s.border_color(rgb(colors::ACCENT_MINT)))
             .tooltip(move |_, cx| {
                 tooltip_view(
                     tip_title.clone(),
@@ -87,18 +98,20 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
         .h(px(layout::HEADER_HEIGHT))
         .flex_shrink_0()
         .justify_between()
-        .px(px(24.))
+        .gap(px(12.))
+        .px(px(20.))
         .bg(rgb(colors::BG_SURFACE))
         .border_b_1()
         .border_color(rgb(colors::BORDER_SUBTLE))
         .child(
             row()
-                .gap(px(10.))
+                .flex_shrink_0()
+                .gap(px(8.))
                 .child(vectors::brand_mark())
                 .child(bold("RUCON", 18., colors::TEXT_PRIMARY))
                 .child(
                     div()
-                        .mx(px(6.))
+                        .mx(px(4.))
                         .w(px(1.))
                         .h(px(18.))
                         .bg(rgb(colors::BORDER_DIVIDER)),
@@ -106,18 +119,25 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
                 .child(bold("VALORANT", 11., colors::TEXT_SECONDARY))
                 .child(
                     row()
-                        .ml(px(18.))
-                        .gap(px(8.))
+                        .ml(px(12.))
+                        .gap(px(6.))
                         .child(live_tab)
                         .child(history_tab),
                 ),
         )
         .child(
-            row().gap(px(12.)).child(overlay_controls).child(
+            row().min_w_0().gap(px(10.)).child(overlay_controls).child(
                 row()
-                    .gap(px(8.))
-                    .child(div().size(px(7.)).rounded_full().bg(rgb(dot_color)))
-                    .child(label(status, 13., colors::TEXT_SECONDARY)),
+                    .min_w_0()
+                    .gap(px(7.))
+                    .child(
+                        div()
+                            .size(px(7.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(rgb(dot_color)),
+                    )
+                    .child(label(status, 13., colors::TEXT_SECONDARY).truncate()),
             ),
         )
 }
@@ -149,14 +169,19 @@ fn auto_overlay_switch(enabled: bool, cx: &Context<TrackerWindow>) -> Stateful<D
         .px(px(5.))
         .gap(px(8.))
         .rounded(px(5.))
+        .border_1()
+        .border_color(rgba(0x0000_0000))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(colors::BTN_BG_PRESSED)))
-        .focus_visible(|s| s.bg(rgb(colors::BTN_BG_HOVER)))
+        .focus_visible(|s| {
+            s.border_color(rgb(colors::ACCENT_MINT))
+                .bg(rgb(colors::BTN_BG_HOVER))
+        })
         .child(label(LABEL, 13., colors::TEXT_PRIMARY))
         .child(switch)
         .tooltip(|_, cx| tooltip_view(
             LABEL,
-            "Open the overlay automatically during agent select and match loading. You can still toggle it manually.",
+            "Open the overlay automatically during agent select and match loading while VALORANT is focused.",
             cx,
         ))
         .on_click(cx.listener(|window, _, _, cx| window.toggle_auto_overlay(cx)))

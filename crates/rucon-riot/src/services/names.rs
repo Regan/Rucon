@@ -61,7 +61,7 @@ impl NameDirectory {
 
     pub(crate) fn remember(&self, puuid: String, id: RiotId) {
         let mut entries = self.entries.lock().unwrap();
-        if entries.get(&puuid).is_none() {
+        if !matches!(entries.get(&puuid), Some(Some(_))) {
             entries.insert(puuid, Some(id));
         }
     }
@@ -75,7 +75,10 @@ impl NameDirectory {
 
     pub(crate) fn cancel(&self) {
         self.cancel.cancel();
-        let _pending = self.pending.lock().unwrap();
+        let _pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.ready.notify_all();
     }
 
@@ -171,6 +174,10 @@ mod tests {
         assert_eq!(dir.get("omitted"), None);
         assert!(dir.known("omitted") && matches!(dir.status("omitted"), NameStatus::Unavailable));
         assert!(dir.missing(ids.iter().map(String::as_str)).is_empty());
+
+        // Learning a real RiotId later (e.g. from match details) must replace Unavailable.
+        dir.remember("omitted".into(), RiotId::parse("Recovered#999").unwrap());
+        assert_eq!(dir.get("omitted"), RiotId::parse("Recovered#999"));
     }
 
     #[test]

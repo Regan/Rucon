@@ -31,6 +31,8 @@ pub(crate) struct PregameMatch {
     pub(crate) map_id: String,
     #[serde(default, rename = "QueueID")]
     pub(crate) queue_id: String,
+    #[serde(default)]
+    pub(crate) provisioning_flow: String,
 }
 
 #[derive(Deserialize)]
@@ -60,6 +62,8 @@ pub(crate) struct CoreGameMatch {
     pub(crate) players: Vec<CoreGamePlayer>,
     #[serde(default, rename = "MapID")]
     pub(crate) map_id: String,
+    #[serde(default)]
+    pub(crate) provisioning_flow: String,
     pub(crate) matchmaking_data: Option<MatchmakingData>,
 }
 

@@ -1,34 +1,56 @@
-//! Atomic file replacement with brief Windows `PermissionDenied` rename retries
+//! Atomic file replacement with Windows sharing/access rename retries
 //! to ride out transient antivirus or file-indexer locks.
 
 use std::{
+    ffi::OsString,
     fs,
     io::{self, BufWriter, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     thread,
     time::Duration,
 };
 
-/// Flush a complete file and replace the destination only after writing succeeds.
+fn temp_path(path: &Path, seq: u64) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(OsString::from)
+        .unwrap_or_else(|| OsString::from("rucon"));
+    name.push(format!(".{}.{seq}.tmp", std::process::id()));
+    path.with_file_name(name)
+}
+
+fn create_temp_file(path: &Path) -> io::Result<(PathBuf, fs::File)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    const MAX_ATTEMPTS: usize = 8;
+    for attempt in 0..MAX_ATTEMPTS {
+        let tmp = temp_path(path, NEXT.fetch_add(1, Ordering::Relaxed));
+        match fs::File::create_new(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(err)
+                if err.kind() == io::ErrorKind::AlreadyExists && attempt + 1 < MAX_ATTEMPTS => {}
+            Err(err) => return Err(err),
+        }
+    }
+    unreachable!()
+}
+
+/// Flush and sync a complete file and replace the destination only after writing succeeds.
 pub fn write_atomic(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<fs::File>) -> io::Result<()>,
 ) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = path.parent()
+        && !dir.as_os_str().is_empty()
+    {
         fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension(format!(
-        "{}.{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let file = fs::File::create_new(&tmp)?;
+    let (tmp, file) = create_temp_file(path)?;
     let write_res = (|| -> io::Result<()> {
         let mut writer = BufWriter::with_capacity(32 * 1024, file);
         write(&mut writer)?;
-        writer.flush()
+        writer.flush()?;
+        writer.get_ref().sync_data()
     })();
     let result = write_res.and_then(|()| rename_with_retry(&tmp, path));
     if result.is_err() {
@@ -37,17 +59,33 @@ pub fn write_atomic(
     result
 }
 
+fn is_retryable_rename_error(err: &io::Error) -> bool {
+    if err.kind() == io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_SHARING_VIOLATION (32) and ERROR_LOCK_VIOLATION (33) are not
+        // mapped to `ErrorKind::PermissionDenied` by Rust's Windows stdlib.
+        matches!(err.raw_os_error(), Some(32 | 33))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
-    const RETRIES: usize = 3;
-    for attempt in 0..RETRIES {
+    const BACKOFF_MS: [u64; 3] = [25, 50, 100];
+    for delay_ms in BACKOFF_MS {
         match fs::rename(src, dst) {
-            Err(err) if err.kind() == io::ErrorKind::PermissionDenied && attempt + 1 < RETRIES => {
-                thread::sleep(Duration::from_millis(25));
+            Err(err) if is_retryable_rename_error(&err) => {
+                thread::sleep(Duration::from_millis(delay_ms));
             }
             other => return other,
         }
     }
-    unreachable!()
+    fs::rename(src, dst)
 }
 
 #[cfg(test)]
@@ -102,5 +140,43 @@ mod tests {
         assert!(temp_files(&dir).is_empty());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn temp_path_preserves_original_extension_and_handles_bare_filenames() {
+        let lock = temp_path(Path::new("dir/rucon.lock"), 0);
+        let wake = temp_path(Path::new("dir/rucon.wake"), 0);
+        assert_ne!(lock, wake);
+        assert!(
+            lock.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("rucon.lock.")
+        );
+        let bare = temp_path(Path::new("settings.json"), 7);
+        assert_eq!(bare.parent(), Some(Path::new("")));
+        assert!(
+            bare.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .ends_with(".7.tmp")
+        );
+    }
+
+    #[test]
+    fn retries_sharing_and_permission_errors() {
+        assert!(is_retryable_rename_error(&io::Error::from(
+            io::ErrorKind::PermissionDenied
+        )));
+        assert!(!is_retryable_rename_error(&io::Error::from(
+            io::ErrorKind::NotFound
+        )));
+        #[cfg(windows)]
+        {
+            assert!(is_retryable_rename_error(&io::Error::from_raw_os_error(32)));
+            assert!(is_retryable_rename_error(&io::Error::from_raw_os_error(33)));
+        }
     }
 }

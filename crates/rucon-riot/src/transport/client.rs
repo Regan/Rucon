@@ -78,9 +78,9 @@ impl RiotClient {
     pub(crate) fn connect(paths: &AppPaths, cfg: &RiotConfig) -> Result<Self> {
         let lockfile = Lockfile::read(&paths.lockfile)?;
         let mut client = Self {
-            local: build_agent(true, cfg.connect_timeout, cfg.local_timeout),
-            remote: build_agent(false, cfg.connect_timeout, cfg.remote_timeout),
-            public: build_agent(false, cfg.connect_timeout, cfg.public_timeout),
+            local: build_agent(true, false, cfg.connect_timeout, cfg.local_timeout),
+            remote: build_agent(false, false, cfg.connect_timeout, cfg.remote_timeout),
+            public: build_agent(false, true, cfg.connect_timeout, cfg.public_timeout),
             port: lockfile.port,
             basic: lockfile.basic_auth_header(),
             token_lifetime: cfg.token_lifetime,
@@ -99,7 +99,7 @@ impl RiotClient {
         let sessions: Value = client
             .local("/product-session/v1/external-sessions")
             .map_err(map_local_session_err)?;
-        let region = extract_deployment(&sessions).ok_or(RiotError::GameClosed)?;
+        let (region, _) = extract_session_info(&sessions).ok_or(RiotError::GameClosed)?;
         client.shard = region_to_shard(&region).to_owned();
         client.region = if region == "pbe" { "na".into() } else { region };
 
@@ -123,12 +123,40 @@ impl RiotClient {
         }
     }
 
+    /// Sets the client version only when no authoritative version (from local presence) is known.
+    pub(crate) fn set_fallback_version(&self, version: &str) {
+        if !version.is_empty() {
+            let mut current = self.version.lock().unwrap();
+            if current.is_empty() {
+                *current = version.to_owned();
+            }
+        }
+    }
+
     pub(crate) fn game_running(&self) -> Result<bool> {
         match self
             .local::<Value>("/product-session/v1/external-sessions")
             .map_err(map_local_session_err)
         {
-            Ok(sessions) => Ok(extract_deployment(&sessions).is_some()),
+            Ok(sessions) => {
+                let Some((_, subject)) = extract_session_info(&sessions) else {
+                    return Ok(false);
+                };
+                if subject.as_deref().is_some_and(|s| s != self.puuid) {
+                    self.account_changed.store(true, Ordering::Release);
+                    return Ok(false);
+                }
+                // Confirm the active Riot Client token still belongs to this account
+                // even when `-subject=` is omitted from launch arguments.
+                if subject.is_none()
+                    && let Ok((_, token_subject)) = self.fetch_tokens()
+                    && token_subject != self.puuid
+                {
+                    self.account_changed.store(true, Ordering::Release);
+                    return Ok(false);
+                }
+                Ok(true)
+            }
             Err(RiotError::GameClosed) => Ok(false),
             Err(other) => Err(other),
         }
@@ -141,7 +169,7 @@ impl RiotClient {
             .get(&url)
             .header("Authorization", &self.basic)
             .call()?;
-        decode_response(res, &url)
+        decode_response(res)
     }
 
     pub(crate) fn pd<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
@@ -178,7 +206,7 @@ impl RiotClient {
     }
 
     pub(crate) fn public<T: DeserializeOwned>(&self, url: &str) -> Result<T> {
-        decode_response(self.public.get(url).call()?, url)
+        decode_response(self.public.get(url).call()?)
     }
 
     fn fetch_tokens(&self) -> Result<(Tokens, String)> {
@@ -256,7 +284,7 @@ impl RiotClient {
                 self.expire_tokens_if_matching(&access);
                 continue;
             }
-            return decode_response(res, url);
+            return decode_response(res);
         }
         unreachable!()
     }
@@ -271,27 +299,33 @@ fn map_local_session_err(err: RiotError) -> RiotError {
     }
 }
 
-fn build_agent(local: bool, connect_timeout: Duration, timeout: Duration) -> Agent {
+fn build_agent(
+    local: bool,
+    allow_redirects: bool,
+    connect_timeout: Duration,
+    timeout: Duration,
+) -> Agent {
     let tls = TlsConfig::builder()
         .provider(TlsProvider::NativeTls)
         .root_certs(RootCerts::PlatformVerifier)
         // Only the 127.0.0.1 Riot Client server uses a self-signed certificate.
         .disable_verification(local)
         .build();
-    Agent::config_builder()
+    let builder = Agent::config_builder()
         .tls_config(tls)
         .http_status_as_error(false)
         .timeout_connect(Some(connect_timeout))
         .timeout_global(Some(timeout))
-        .user_agent("ShooterGame/13 Windows/10.0.19043.1.256.64bit")
-        .build()
-        .into()
+        .user_agent("ShooterGame/13 Windows/10.0.19043.1.256.64bit");
+    let builder = if allow_redirects {
+        builder
+    } else {
+        builder.max_redirects(0)
+    };
+    builder.build().into()
 }
 
-fn decode_response<T: DeserializeOwned>(
-    mut res: ureq::http::Response<ureq::Body>,
-    url: &str,
-) -> Result<T> {
+fn decode_response<T: DeserializeOwned>(mut res: ureq::http::Response<ureq::Body>) -> Result<T> {
     let status = res.status().as_u16();
     match status {
         200..=299 => res
@@ -306,10 +340,7 @@ fn decode_response<T: DeserializeOwned>(
                 .get("Retry-After")
                 .and_then(|v| v.to_str().ok()),
         ))),
-        _ => Err(RiotError::Status(
-            status,
-            url.split('?').next().unwrap_or(url).to_owned(),
-        )),
+        _ => Err(RiotError::Status(status)),
     }
 }
 
@@ -320,19 +351,30 @@ fn parse_retry_after(header: Option<&str>) -> Duration {
     Duration::from_secs(secs)
 }
 
-/// Extracts `-ares-deployment=<region>` from the running VALORANT external session.
-fn extract_deployment(sessions: &Value) -> Option<String> {
+/// Extracts `-ares-deployment=<region>` and optional `-subject=<puuid>` from the
+/// running VALORANT external session.
+fn extract_session_info(sessions: &Value) -> Option<(String, Option<String>)> {
     sessions.as_object()?.values().find_map(|s| {
         if s.get("productId")?.as_str()? != "valorant" {
             return None;
         }
-        s.pointer("/launchConfiguration/arguments")?
-            .as_array()?
+        let args = s.pointer("/launchConfiguration/arguments")?.as_array()?;
+        let region = args
             .iter()
             .filter_map(Value::as_str)
             .find_map(|a| a.strip_prefix("-ares-deployment="))
             .map(|r| r.trim().to_ascii_lowercase())
-            .filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+            .filter(|r| {
+                !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })?;
+        let subject = args
+            .iter()
+            .filter_map(Value::as_str)
+            .find_map(|a| a.strip_prefix("-subject="))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        Some((region, subject))
     })
 }
 
@@ -355,17 +397,18 @@ mod tests {
                 ["-subject=x","-ares-deployment=latam","-config-endpoint=https://shared.na.a.pvp.net"]}}}"#,
         )
         .unwrap();
-        let region = extract_deployment(&sessions).unwrap();
+        let (region, subject) = extract_session_info(&sessions).unwrap();
         assert_eq!((region.as_str(), region_to_shard(&region)), ("latam", "na"));
+        assert_eq!(subject.as_deref(), Some("x"));
         assert_eq!(region_to_shard("eu"), "eu");
-        assert_eq!(extract_deployment(&serde_json::json!({})), None);
+        assert_eq!(extract_session_info(&serde_json::json!({})), None);
 
         let bad_host: Value = serde_json::from_str(
             r#"{"abc":{"productId":"valorant","launchConfiguration":{"arguments":
                 ["-ares-deployment=eu.evil.com"]}}}"#,
         )
         .unwrap();
-        assert_eq!(extract_deployment(&bad_host), None);
+        assert_eq!(extract_session_info(&bad_host), None);
     }
 
     #[test]

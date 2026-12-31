@@ -78,7 +78,7 @@ fn main() {
     bench("Tracker::receive 10-player score update", 50_000, || {
         round = round.wrapping_add(1);
         let mut next = base_match.clone();
-        next.score = Some([round % 13, (round + 1) % 13]);
+        next.score = Some([round % 13, round.wrapping_add(1) % 13]);
         black_box(tracker.receive(Update {
             game: Arc::new(next),
             connection: Connection::Connected,

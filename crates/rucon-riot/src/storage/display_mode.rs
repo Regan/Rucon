@@ -168,8 +168,9 @@ impl DisplayModeWatcher {
     /// Shared settings may be saved again as a match loads. A newer timestamp
     /// only wins between equally authoritative files, never across accounts.
     pub(crate) fn poll(&mut self) -> DisplayMode {
+        let notified = self.dirty.swap(false, Ordering::AcqRel);
         if self.watcher.is_some() {
-            if !self.dirty.swap(false, Ordering::AcqRel) && Instant::now() < self.next_check {
+            if !notified && Instant::now() < self.next_check {
                 return self.cached.as_ref().map_or(DisplayMode::Unknown, |v| v.3);
             }
             self.next_check = Instant::now() + self.watch_poll;
@@ -199,7 +200,8 @@ impl DisplayModeWatcher {
         stats.sort_by_key(|&(source, _, mtime, _)| (source, std::cmp::Reverse(mtime)));
 
         for (_, path, mtime, len) in stats {
-            if let Some((cached_path, cached_mtime, cached_len, mode)) = &self.cached
+            if !notified
+                && let Some((cached_path, cached_mtime, cached_len, mode)) = &self.cached
                 && cached_path == path
                 && *cached_mtime == mtime
                 && *cached_len == len
@@ -345,6 +347,8 @@ mod tests {
         save(account, borderless, 1);
         let mut watcher = DisplayModeWatcher::new(&root, Some(("abc", "EU")));
         let mut overlay = OverlayState::new();
+        overlay.on_connection(true);
+        overlay.on_game_focus(true);
         assert_eq!(watcher.poll(), DisplayMode::WindowedFullscreen);
         overlay.on_display_mode(watcher.poll());
         assert_eq!(

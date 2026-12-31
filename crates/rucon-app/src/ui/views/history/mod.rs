@@ -2,13 +2,12 @@
 
 mod list;
 mod scoreboard;
-mod scrollbar;
 
 use crate::{
     assets::vectors,
     ui::{
         TrackerWindow,
-        components::{bold, button, tooltip_view},
+        components::{bold, button, open_external_url, tooltip_view},
         theme::colors,
     },
 };
@@ -70,7 +69,7 @@ pub(super) fn open_match_button(
             if stop_propagation {
                 cx.stop_propagation();
             }
-            cx.open_url(&url);
+            open_external_url(&url, cx);
         });
     if compact {
         btn = btn.h(px(26.)).px(px(10.)).ml(px(8.)).flex_shrink_0();

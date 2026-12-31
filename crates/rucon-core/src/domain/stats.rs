@@ -31,15 +31,19 @@ pub fn percent(part: u64, total: u64) -> u8 {
     if total == 0 {
         return 0;
     }
-    let rounded = (part * 100 + total / 2) / total;
+    if part >= total {
+        return 100;
+    }
+    let total = u128::from(total);
+    let rounded = (u128::from(part) * 100 + total / 2) / total;
     u8::try_from(rounded.min(100)).unwrap_or(100)
 }
 
 /// Rounded per-round average clamped to `u16::MAX`.
 #[must_use]
 pub fn per_round(total: u64, rounds: u64) -> u16 {
-    let rounds = rounds.max(1);
-    let rounded = (total + rounds / 2) / rounds;
+    let rounds = u128::from(rounds.max(1));
+    let rounded = (u128::from(total) + rounds / 2) / rounds;
     u16::try_from(rounded).unwrap_or(u16::MAX)
 }
 
@@ -130,5 +134,16 @@ mod tests {
         assert!(summarize(&[CompletedGame::default()]).is_none());
         assert_eq!(percent(0, 0), 0);
         assert_eq!(percent(5, 0), 0);
+    }
+
+    #[test]
+    fn percent_and_per_round_clamp_without_overflow() {
+        assert_eq!(percent(u64::MAX, u64::MAX), 100);
+        assert_eq!(percent(u64::MAX, 10), 100);
+        assert_eq!(percent(u64::MAX / 2, u64::MAX), 50);
+        assert_eq!(per_round(0, 0), 0);
+        assert_eq!(per_round(5, 2), 3);
+        assert_eq!(per_round(u64::MAX, 1), u16::MAX);
+        assert_eq!(per_round(u64::MAX, u64::MAX), 1);
     }
 }

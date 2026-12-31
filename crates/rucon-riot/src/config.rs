@@ -27,6 +27,21 @@ impl AppPaths {
             history_cache: local_app_data.join("Rucon/history.json"),
         }
     }
+
+    /// Returns a per-account history cache path so switching accounts never wipes
+    /// another account's cached scoreboards.
+    pub(crate) fn history_cache_for(&self, puuid: &str) -> PathBuf {
+        let safe = !puuid.is_empty()
+            && puuid.len() <= 80
+            && puuid
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if !safe {
+            return self.history_cache.clone();
+        }
+        self.history_cache
+            .with_file_name(format!("history-{puuid}.json"))
+    }
 }
 
 /// Tuning knobs for polling, caching, and rate-limit backoff.

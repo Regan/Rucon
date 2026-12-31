@@ -103,7 +103,7 @@ In VALORANT, open **Settings → Video → General** and set **Display Mode** to
 | **Auto-show overlay** | The switch starts on. Rucon opens the overlay during agent select and match loading. Turn it off to open the overlay manually with the button or shortcut. |
 | **×** | Closes the overlay while the desktop app stays open. |
 
-Rucon draws the overlay in a separate, always-on-top Windows window. Detecting **Fullscreen** or **Windowed** closes the overlay and releases the shortcut. Returning to **Windowed Fullscreen** enables both controls again.
+Rucon draws the overlay in a separate, always-on-top Windows window that stays active only while VALORANT is connected, focused, and set to **Windowed Fullscreen**. Tabbing out of VALORANT, closing the game, or detecting **Fullscreen** or **Windowed** hides the overlay and releases the global shortcut (`Alt+R`) so other apps are unaffected. Returning to VALORANT restores both controls automatically.
 
 Closing the main window minimizes Rucon to the **Windows system tray** so the overlay and hotkey stay ready in the background. Click the tray icon to reopen the window, or right-click it to toggle the overlay, switch **Auto-show Overlay**, or choose **Quit Rucon**.
 

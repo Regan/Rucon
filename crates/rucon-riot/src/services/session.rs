@@ -103,8 +103,11 @@ impl LiveSession {
 
         let match_storage =
             MatchCacheStorage::new(paths.match_cache.clone(), cfg.max_cached_matches);
-        let history_storage =
-            HistoryCacheStorage::new(paths.history_cache.clone(), cfg.max_cached_history);
+        let history_storage = HistoryCacheStorage::with_fallback(
+            paths.history_cache_for(client.puuid()),
+            paths.history_cache.clone(),
+            cfg.max_cached_history,
+        );
         let matches = Arc::new(MatchRepository::new(
             Arc::new(ApiMatchProvider(client.clone())),
             cfg,
@@ -121,12 +124,15 @@ impl LiveSession {
         );
         let pool = careers.background();
         let cached = Catalog::load_cached(&paths.catalog_cache);
-        // Only the client version is needed before the first authenticated request.
-        let version = cached.is_empty().then(|| client.catalog_version());
-        client.set_version(version.as_deref().unwrap_or_else(|| cached.version()));
+        let warm_version = !cached.version().is_empty();
+        if warm_version {
+            client.set_fallback_version(cached.version());
+        }
         let catalog = Arc::new(RwLock::new(Arc::new(cached)));
         let catalog_refreshing = Arc::new(AtomicBool::new(false));
-        careers.schedule_rank(client.puuid(), "");
+        if warm_version {
+            careers.schedule_rank(client.puuid(), "");
+        }
         let ws = LocalWsWatcher::start(
             client.puuid().to_owned(),
             client.local_port(),
@@ -187,7 +193,7 @@ impl LiveSession {
             next_fetch: Instant::now(),
             next_retry_check: Instant::now(),
         };
-        session.spawn_catalog_refresh(version);
+        session.spawn_catalog_refresh(None);
         session
     }
 
@@ -213,7 +219,7 @@ impl LiveSession {
         self.careers.background().submit(move || {
             let _reset = reset;
             if let Some(fresh) = fetch_catalog(client.as_ref(), &path, version) {
-                client.set_version(fresh.version());
+                client.set_fallback_version(fresh.version());
                 *catalog.write().unwrap() = Arc::new(fresh);
                 let _ = wake.send(crate::Wake::Roster);
             }

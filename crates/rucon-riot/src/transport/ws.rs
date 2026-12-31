@@ -4,12 +4,12 @@
 //! so Agent Select, match loading, round score changes, and game exit wake
 //! `LiveSession` in <50ms instead of waiting for periodic HTTP polls.
 
-use crate::config::RiotConfig;
+use crate::{config::RiotConfig, transport::CancelToken};
 use native_tls::TlsConnector;
 use serde_json::Value;
 use std::{
     io::ErrorKind,
-    net::{Shutdown, TcpStream},
+    net::{Shutdown, SocketAddr, TcpStream},
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -35,7 +35,7 @@ pub(crate) struct LocalWsWatcher {
 
 #[derive(Default)]
 struct WatchState {
-    stop: AtomicBool,
+    stop: CancelToken,
     connected: AtomicBool,
     dirty: AtomicBool,
     epoch: AtomicU64,
@@ -54,7 +54,7 @@ impl Drop for LocalWsWatcher {
 
 impl LocalWsWatcher {
     pub(crate) fn cancel(&self) {
-        self.state.stop.store(true, Ordering::Release);
+        self.state.stop.cancel();
         if let Some(stream) = self
             .state
             .stream
@@ -133,8 +133,12 @@ fn run_loop(
         stream,
     } = state;
     let mut reported_connect_failure = false;
-    while !stop.load(Ordering::Acquire) {
+    while !stop.is_cancelled() {
         if let Some((mut socket, handle)) = connect(port, basic_auth, cfg.ws_timeout) {
+            if stop.is_cancelled() {
+                let _ = socket.close(None);
+                return;
+            }
             *stream
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = handle;
@@ -145,7 +149,7 @@ fn run_loop(
                 let _ = wake.send(crate::Wake::Live);
             }
             loop {
-                if stop.load(Ordering::Acquire) {
+                if stop.is_cancelled() {
                     let _ = socket.close(None);
                     break;
                 }
@@ -166,7 +170,7 @@ fn run_loop(
                         let _ = socket.send(Message::Pong(payload));
                     }
                     Ok(Message::Close(_)) => {
-                        if !stop.load(Ordering::Acquire) {
+                        if !stop.is_cancelled() {
                             crate::diagnostics::record("ws_disconnected");
                         }
                         break;
@@ -178,7 +182,7 @@ fn run_loop(
                         continue;
                     }
                     Err(_) => {
-                        if !stop.load(Ordering::Acquire) {
+                        if !stop.is_cancelled() {
                             crate::diagnostics::record("ws_disconnected");
                         }
                         break;
@@ -194,12 +198,10 @@ fn run_loop(
             crate::diagnostics::record("ws_connect_failed");
         }
 
-        // Wait gently before retrying so a closed Riot Client doesn't busy-spin.
-        for _ in 0..6 {
-            if stop.load(Ordering::Acquire) {
-                return;
-            }
-            thread::sleep(cfg.reconnect_delay / 6);
+        // Wait gently before retrying so a closed Riot Client doesn't busy-spin,
+        // waking immediately if shutdown cancels the watcher.
+        if stop.wait(cfg.reconnect_delay) {
+            return;
         }
     }
 }
@@ -211,7 +213,8 @@ fn connect(
     basic_auth: &str,
     timeout: Duration,
 ) -> Option<(WsStream, Option<TcpStream>)> {
-    let stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
     stream.set_read_timeout(Some(timeout)).ok()?;
     stream.set_write_timeout(Some(timeout)).ok()?;
     let handle = stream.try_clone().ok();

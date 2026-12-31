@@ -13,13 +13,17 @@ pub enum OverlayEffect {
 }
 
 /// Coordinates automatic overlay pop-ups (Agent Select + Match Loading screen),
-/// Windowed Fullscreen display-mode gating, and manual global hotkey toggles.
-/// The overlay never auto-closes on its own except when VALORANT leaves Windowed Fullscreen.
+/// Windowed Fullscreen display-mode gating, VALORANT connection & focus gating,
+/// and manual global hotkey toggles.
+/// The overlay never auto-closes on its own except when VALORANT leaves Windowed
+/// Fullscreen, loses foreground focus, or disconnects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OverlayState {
     auto_enabled: bool,
     supported: bool,
-    visible: bool,
+    connected: bool,
+    game_focused: bool,
+    desired_visible: bool,
     last_phase: Phase,
 }
 
@@ -40,7 +44,9 @@ impl OverlayState {
         Self {
             auto_enabled,
             supported: true,
-            visible: false,
+            connected: false,
+            game_focused: false,
+            desired_visible: false,
             last_phase: Phase::Waiting,
         }
     }
@@ -57,8 +63,61 @@ impl OverlayState {
     }
 
     #[must_use]
+    pub const fn connected(&self) -> bool {
+        self.connected
+    }
+
+    #[must_use]
+    pub const fn game_focused(&self) -> bool {
+        self.game_focused
+    }
+
+    /// Returns `true` when the overlay and global shortcut are permitted to be active:
+    /// VALORANT must be connected, focused in the foreground, and in Windowed Fullscreen.
+    #[must_use]
+    pub const fn can_display(&self) -> bool {
+        self.supported && self.connected && self.game_focused
+    }
+
+    /// Returns `true` when the overlay popup should currently be visible on screen.
+    #[must_use]
     pub const fn visible(&self) -> bool {
-        self.visible
+        self.desired_visible && self.can_display()
+    }
+
+    /// Updates whether the Riot Client / VALORANT session is connected.
+    /// Disconnecting immediately hides the overlay and clears pending visibility.
+    pub fn on_connection(&mut self, connected: bool) -> OverlayEffect {
+        if self.connected == connected {
+            return OverlayEffect::None;
+        }
+        let was_shown = self.visible();
+        self.connected = connected;
+        if !connected {
+            self.desired_visible = false;
+            self.game_focused = false;
+            self.last_phase = Phase::Waiting;
+        }
+        if was_shown && !self.visible() {
+            OverlayEffect::Hide
+        } else {
+            OverlayEffect::None
+        }
+    }
+
+    /// Updates whether VALORANT (or the active overlay itself) has foreground focus.
+    /// Tabbing out hides the popup temporarily; tabbing back restores it if still active.
+    pub fn on_game_focus(&mut self, focused: bool) -> OverlayEffect {
+        if self.game_focused == focused {
+            return OverlayEffect::None;
+        }
+        let was_shown = self.visible();
+        self.game_focused = focused;
+        match (was_shown, self.visible()) {
+            (false, true) => OverlayEffect::Show,
+            (true, false) => OverlayEffect::Hide,
+            _ => OverlayEffect::None,
+        }
     }
 
     /// Updates whether the current VALORANT display mode supports an external overlay.
@@ -68,9 +127,12 @@ impl OverlayState {
         if self.supported == supported {
             return OverlayEffect::None;
         }
+        let was_shown = self.visible();
         self.supported = supported;
-        if !supported && self.visible {
-            self.visible = false;
+        if !supported {
+            self.desired_visible = false;
+        }
+        if was_shown && !self.visible() {
             OverlayEffect::Hide
         } else {
             OverlayEffect::None
@@ -78,8 +140,14 @@ impl OverlayState {
     }
 
     /// Evaluates a match snapshot update and opens the overlay automatically when
-    /// entering Agent Select or the match loading screen (if supported and `auto_enabled`).
+    /// entering Agent Select or the match loading screen (if supported, connected,
+    /// and `auto_enabled`). If VALORANT is currently tabbed out, it stays hidden
+    /// until focus returns.
     pub fn on_game_update(&mut self, phase: Phase, score: Option<[u16; 2]>) -> OverlayEffect {
+        if !self.connected {
+            self.last_phase = Phase::Waiting;
+            return OverlayEffect::None;
+        }
         let prev_phase = self.last_phase;
         self.last_phase = phase;
 
@@ -91,26 +159,27 @@ impl OverlayState {
             Phase::Select => true,
             // Auto-show on Agent Select -> Live or a fresh loading screen (0-0 / None).
             // Avoids popping over gameplay if launched mid-match with rounds already played.
-            Phase::Live => prev_phase == Phase::Select || score.is_none_or(|[a, b]| a + b == 0),
+            Phase::Live => prev_phase == Phase::Select || score.is_none_or(|s| s == [0, 0]),
             Phase::Waiting => false,
         };
 
-        if should_open && !self.visible {
-            self.visible = true;
-            OverlayEffect::Show
-        } else {
-            OverlayEffect::None
+        if should_open && !self.desired_visible {
+            self.desired_visible = true;
+            if self.can_display() {
+                return OverlayEffect::Show;
+            }
         }
+        OverlayEffect::None
     }
 
     /// Toggles the overlay from the global hotkey or header button.
-    /// No-op when VALORANT is not in Windowed Fullscreen (unless closing an already visible window).
+    /// Only displays when VALORANT is connected, focused, and in Windowed Fullscreen.
     pub fn toggle_manual(&mut self) -> OverlayEffect {
-        if self.visible {
-            self.visible = false;
+        if self.visible() {
+            self.desired_visible = false;
             OverlayEffect::Hide
-        } else if self.supported {
-            self.visible = true;
+        } else if self.can_display() {
+            self.desired_visible = true;
             OverlayEffect::Show
         } else {
             OverlayEffect::None
@@ -119,8 +188,9 @@ impl OverlayState {
 
     /// Hides the overlay (e.g. close button or external window dismissal).
     pub fn dismiss(&mut self) -> OverlayEffect {
-        if self.visible {
-            self.visible = false;
+        let was_shown = self.visible();
+        self.desired_visible = false;
+        if was_shown {
             OverlayEffect::Hide
         } else {
             OverlayEffect::None
@@ -137,11 +207,19 @@ impl OverlayState {
 mod tests {
     use super::*;
 
+    fn focused_state() -> OverlayState {
+        let mut s = OverlayState::new();
+        assert_eq!(s.on_connection(true), OverlayEffect::None);
+        assert_eq!(s.on_game_focus(true), OverlayEffect::None);
+        s
+    }
+
     #[test]
     fn auto_shows_in_select_and_loading_screen_and_never_auto_closes() {
-        let mut s = OverlayState::new();
+        let mut s = focused_state();
         assert!(s.auto_enabled());
         assert!(s.supported());
+        assert!(s.can_display());
         assert!(!s.visible());
 
         // Enter Agent Select -> auto-show.
@@ -172,10 +250,18 @@ mod tests {
     }
 
     #[test]
-    fn mid_match_launch_does_not_auto_popup_and_manual_toggle_always_works() {
-        let mut s = OverlayState::new();
+    fn mid_match_launch_and_large_scores_do_not_auto_popup_and_manual_toggle_works() {
+        let mut s = focused_state();
         assert_eq!(
             s.on_game_update(Phase::Live, Some([4, 3])),
+            OverlayEffect::None
+        );
+        assert!(!s.visible());
+
+        // Regression test: u16 wrapping sum (32768 + 32768 == 0 mod 2^16) must not trigger auto-open.
+        assert_eq!(s.on_game_update(Phase::Waiting, None), OverlayEffect::None);
+        assert_eq!(
+            s.on_game_update(Phase::Live, Some([32_768, 32_768])),
             OverlayEffect::None
         );
         assert!(!s.visible());
@@ -196,8 +282,44 @@ mod tests {
     }
 
     #[test]
-    fn non_windowed_fullscreen_modes_disable_and_hide_overlay() {
+    fn overlay_requires_connected_and_focused_valorant_and_hides_when_tabbed_out() {
         let mut s = OverlayState::new();
+        assert!(!s.can_display());
+        assert_eq!(s.toggle_manual(), OverlayEffect::None);
+        assert_eq!(s.on_game_update(Phase::Select, None), OverlayEffect::None);
+
+        // Connected but tabbed out -> stays hidden; focusing VALORANT reveals armed Select overlay.
+        assert_eq!(s.on_connection(true), OverlayEffect::None);
+        assert_eq!(s.on_game_update(Phase::Select, None), OverlayEffect::None);
+        assert!(!s.visible());
+        assert_eq!(s.toggle_manual(), OverlayEffect::None);
+        assert_eq!(s.on_game_focus(true), OverlayEffect::Show);
+        assert!(s.visible());
+
+        // Tabbing out hides immediately; tabbing back restores.
+        assert_eq!(s.on_game_focus(false), OverlayEffect::Hide);
+        assert!(!s.visible());
+        assert_eq!(s.on_game_focus(true), OverlayEffect::Show);
+        assert!(s.visible());
+
+        // Manual toggle off persists across tab-out/tab-in.
+        assert_eq!(s.toggle_manual(), OverlayEffect::Hide);
+        assert_eq!(s.on_game_focus(false), OverlayEffect::None);
+        assert_eq!(s.on_game_focus(true), OverlayEffect::None);
+        assert!(!s.visible());
+
+        // Disconnect hides an active overlay and clears pending visibility.
+        assert_eq!(s.toggle_manual(), OverlayEffect::Show);
+        assert_eq!(s.on_connection(false), OverlayEffect::Hide);
+        assert!(!s.visible());
+        assert_eq!(s.on_connection(true), OverlayEffect::None);
+        assert_eq!(s.on_game_focus(true), OverlayEffect::None);
+        assert!(!s.visible());
+    }
+
+    #[test]
+    fn non_windowed_fullscreen_modes_disable_and_hide_overlay() {
+        let mut s = focused_state();
         assert_eq!(s.toggle_manual(), OverlayEffect::Show);
         assert!(s.visible());
 

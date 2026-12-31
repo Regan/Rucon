@@ -2,6 +2,7 @@
 
 mod party_rail;
 pub(crate) mod player_table;
+pub(crate) mod scrollbar;
 mod tooltip;
 
 pub(crate) use party_rail::{PartyCellData, party_cell, party_rails};
@@ -38,23 +39,50 @@ pub(crate) fn format_hs(hs: Option<u8>) -> String {
     hs.map_or_else(|| "—".into(), |h| format!("{h}%"))
 }
 
-/// Clamps `target` vertically to fit within a display's usable work area.
-pub(crate) fn clamp_height_to_work_area(
-    target: f32,
-    min_height: f32,
-    display: Option<std::rc::Rc<dyn PlatformDisplay>>,
-) -> f32 {
-    let Some(display) = display else {
-        return target;
-    };
-    let usable = f32::from(display.visible_bounds().size.height);
-    if usable <= 0. {
-        return target;
+/// Validates that an outbound URL uses `https://` with no control characters
+/// or whitespace before passing it to the OS shell handler.
+pub(crate) fn open_external_url(url: &str, cx: &mut App) {
+    if is_safe_external_url(url) {
+        cx.open_url(url);
     }
-    target.min((usable - 48.).max(min_height))
 }
 
-/// Resizes `window` vertically whenever the display-clamped target height changes.
+fn is_safe_external_url(url: &str) -> bool {
+    url.starts_with("https://")
+        && url.len() > "https://".len()
+        && !url.bytes().any(|b| b <= 0x20 || b == 0x7f)
+}
+
+/// Clamps `(width, height)` to fit within a display's usable work area.
+pub(crate) fn clamp_size_to_work_area(
+    width: f32,
+    height: f32,
+    min_width: f32,
+    min_height: f32,
+    display: Option<std::rc::Rc<dyn PlatformDisplay>>,
+) -> (f32, f32) {
+    let Some(display) = display else {
+        return (width, height);
+    };
+    let usable = display.visible_bounds().size;
+    let usable_w = f32::from(usable.width);
+    let usable_h = f32::from(usable.height);
+    let clamped_w = if usable_w > 0. {
+        width.min((usable_w - 32.).max(min_width.min(usable_w)))
+    } else {
+        width
+    };
+    let clamped_h = if usable_h > 0. {
+        height.min((usable_h - 48.).max(min_height.min(usable_h)))
+    } else {
+        height
+    };
+    (clamped_w, clamped_h)
+}
+
+/// Resizes `window` vertically whenever the display-clamped target height changes,
+/// keeping the bottom edge inside the display work area and preserving pending
+/// resizes while maximized or fullscreen.
 pub(crate) fn resize_height_if_needed(
     window: &mut Window,
     cx: &App,
@@ -62,14 +90,25 @@ pub(crate) fn resize_height_if_needed(
     target: f32,
     min_height: f32,
 ) {
-    let clamped = clamp_height_to_work_area(target, min_height, window.display(cx));
+    if window.is_maximized() || window.is_fullscreen() {
+        return;
+    }
+    let display = window.display(cx);
+    let (_, mut clamped) = clamp_size_to_work_area(0., target, 0., min_height, display.clone());
+    if let Some(display) = display {
+        let visible = display.visible_bounds();
+        let bottom = f32::from(visible.bottom());
+        let top = f32::from(window.bounds().origin.y);
+        let available = bottom - top - 12.;
+        if available > 0. {
+            clamped = clamped.min(available.max(min_height));
+        }
+    }
     let key = clamped as u32;
     if key != *sized_height {
         *sized_height = key;
-        if !window.is_maximized() && !window.is_fullscreen() {
-            let width = window.viewport_size().width;
-            window.resize(size(width, px(clamped)));
-        }
+        let width = window.viewport_size().width;
+        window.resize(size(width, px(clamped)));
     }
 }
 
@@ -232,21 +271,23 @@ pub(crate) fn player_link(
     url: Option<String>,
 ) -> Div {
     let container = row().w(px(width)).pr(px(8.));
+    let has_tag = !tag.is_empty();
     let Some(url) = url else {
-        return container.child(
-            row()
-                .h(px(26.))
-                .px(px(6.))
-                .max_w_full()
-                .overflow_hidden()
-                .gap(px(4.))
-                .child(bold(name, 14., color).line_height(px(16.)).truncate())
-                .child(
-                    label(tag, 11., colors::TEXT_MUTED)
-                        .line_height(px(14.))
-                        .truncate(),
-                ),
-        );
+        let mut inner = row()
+            .h(px(26.))
+            .px(px(6.))
+            .max_w_full()
+            .overflow_hidden()
+            .gap(px(4.))
+            .child(bold(name, 14., color).line_height(px(16.)).truncate());
+        if has_tag {
+            inner = inner.child(
+                label(tag, 11., colors::TEXT_MUTED)
+                    .line_height(px(14.))
+                    .flex_shrink_0(),
+            );
+        }
+        return container.child(inner);
     };
 
     let group: SharedString = format!("{prefix}-{id}").into();
@@ -258,50 +299,75 @@ pub(crate) fn player_link(
         colors::ACCENT_MINT
     };
 
+    let mut link = row()
+        .id((prefix, id))
+        .role(Role::Link)
+        .focusable()
+        .tab_index(0)
+        .group(group.clone())
+        .h(px(26.))
+        .px(px(6.))
+        .max_w_full()
+        .overflow_hidden()
+        .gap(px(4.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(rgba(0x0000_0000))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgba(colors::LINK_HOVER_TINT)))
+        .focus_visible(|s| {
+            s.border_color(rgb(colors::ACCENT_MINT))
+                .bg(rgba(colors::LINK_HOVER_TINT))
+        })
+        .active(|s| s.bg(rgba(colors::LINK_ACTIVE_TINT)))
+        .tooltip(move |_, cx| {
+            tooltip_view(
+                "View on Tracker.gg",
+                format!("Open {tip_name}{tip_tag}'s profile in your browser"),
+                cx,
+            )
+        })
+        .on_click(move |_, _, cx| open_external_url(&url, cx))
+        .child(
+            bold(name, 14., color)
+                .line_height(px(16.))
+                .truncate()
+                .group_hover(group.clone(), move |s| s.text_color(rgb(hover_name))),
+        );
+    if has_tag {
+        link = link.child(
+            label(tag, 11., colors::TEXT_MUTED)
+                .line_height(px(14.))
+                .flex_shrink_0()
+                .group_hover(group.clone(), |s| s.text_color(rgb(colors::TEXT_SECONDARY))),
+        );
+    }
     container.child(
-        row()
-            .id((prefix, id))
-            .role(Role::Link)
-            .focusable()
-            .tab_index(0)
-            .group(group.clone())
-            .h(px(26.))
-            .px(px(6.))
-            .max_w_full()
-            .overflow_hidden()
-            .gap(px(4.))
-            .rounded(px(4.))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgba(colors::LINK_HOVER_TINT)))
-            .focus_visible(|s| s.bg(rgba(colors::LINK_HOVER_TINT)))
-            .active(|s| s.bg(rgba(colors::LINK_ACTIVE_TINT)))
-            .tooltip(move |_, cx| {
-                tooltip_view(
-                    "View on Tracker.gg",
-                    format!("Open {tip_name}{tip_tag}'s profile in your browser"),
-                    cx,
-                )
-            })
-            .on_click(move |_, _, cx| cx.open_url(&url))
-            .child(
-                bold(name, 14., color)
-                    .line_height(px(16.))
-                    .truncate()
-                    .group_hover(group.clone(), move |s| s.text_color(rgb(hover_name))),
-            )
-            .child(
-                label(tag, 11., colors::TEXT_MUTED)
-                    .line_height(px(14.))
-                    .truncate()
-                    .group_hover(group.clone(), |s| s.text_color(rgb(colors::TEXT_SECONDARY))),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .ml(px(2.))
-                    .opacity(0.)
-                    .group_hover(group, |s| s.opacity(0.9))
-                    .child(vectors::external_link(11., hover_name)),
-            ),
+        link.child(
+            div()
+                .flex_shrink_0()
+                .ml(px(2.))
+                .opacity(0.)
+                .group_hover(group, |s| s.opacity(0.9))
+                .child(vectors::external_link(11., hover_name)),
+        ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_hs, is_safe_external_url};
+
+    #[test]
+    fn external_url_validation_and_hs_formatting() {
+        assert!(is_safe_external_url(
+            "https://tracker.gg/valorant/match/abc-123"
+        ));
+        assert!(!is_safe_external_url("http://tracker.gg/"));
+        assert!(!is_safe_external_url("file:///C:/Windows/System32/cmd.exe"));
+        assert!(!is_safe_external_url("https://tracker.gg/bad url"));
+        assert!(!is_safe_external_url("https://"));
+        assert_eq!(format_hs(Some(27)), "27%");
+        assert_eq!(format_hs(None), "—");
+    }
 }

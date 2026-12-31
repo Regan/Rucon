@@ -5,7 +5,7 @@ use crate::{
     assets,
     ui::{
         TrackerWindow,
-        components::{bold, button, format_hs, glossary_label, label, rank_badge, row},
+        components::{bold, button, format_hs, glossary_label, label, rank_badge, row, scrollbar},
         theme::{colors, layout},
     },
 };
@@ -23,7 +23,7 @@ pub(super) fn render_list(
 
     let refresh = button(
         "history-refresh",
-        if loading { "Loading …" } else { "Refresh" },
+        if loading { "Loading…" } else { "Refresh" },
         false,
     )
     .on_click(cx.listener(|window, _, _, cx| {
@@ -64,29 +64,37 @@ pub(super) fn render_list(
         .child(heading);
 
     if entries.is_empty() {
-        let message = if matches!(
-            tracker.connection(),
-            Connection::ClientClosed | Connection::GameClosed
-        ) {
-            "Start VALORANT to view your match history.".to_owned()
-        } else {
-            match state {
+        let message = match tracker.connection() {
+            Connection::ClientClosed | Connection::GameClosed => {
+                "Start VALORANT to view your match history.".to_owned()
+            }
+            Connection::Error(e) => format!("Connection issue: {e}"),
+            Connection::Connected => match state {
                 HistoryState::Idle | HistoryState::Loading(_) => {
-                    "Loading recent matches …".to_owned()
+                    "Loading recent matches…".to_owned()
                 }
                 HistoryState::Ready(_) | HistoryState::Partial(_) => {
                     "No recent matches found.".to_owned()
                 }
                 HistoryState::Error(e) => format!("Could not load match history: {e}"),
-            }
+            },
         };
         return body.child(
             row()
-                .h(px(120.))
+                .min_h(px(120.))
+                .px(px(24.))
+                .py(px(16.))
                 .justify_center()
                 .bg(rgb(colors::BG_CARD))
                 .rounded(px(6.))
-                .child(label(message, 14., colors::TEXT_SECONDARY)),
+                .child(
+                    div()
+                        .max_w(px(680.))
+                        .text_center()
+                        .text_size(px(14.))
+                        .text_color(rgb(colors::TEXT_SECONDARY))
+                        .child(message),
+                ),
         );
     }
 
@@ -111,7 +119,7 @@ pub(super) fn render_list(
             .min_h_0()
             .mr(px(-24.))
             .child(list)
-            .child(super::scrollbar::render(scroll.clone())),
+            .child(scrollbar::render("history-scrollbar", scroll.clone())),
     )
 }
 
@@ -159,7 +167,10 @@ fn history_card(
             colors::ROW_ODD
         }))
         .hover(|s| s.bg(rgb(colors::ROW_HOVER)))
-        .focus_visible(|s| s.bg(rgb(colors::ROW_HOVER)))
+        .focus_visible(|s| {
+            s.bg(rgb(colors::ROW_HOVER))
+                .border_color(rgb(colors::ACCENT_MINT))
+        })
         .cursor_pointer()
         .border_l(px(4.))
         .border_color(rgb(accent))
@@ -208,7 +219,7 @@ fn history_card(
                 .pl(px(10.))
                 .child(rank_badge(entry.local_rank, entry.local_rr)),
         )
-        .child(metric_stack("K / D / A", format!("{k} / {d} / {a}"), i * 4))
+        .child(metric_stack("K / D / A", format!("{k} / {d} / {a}"), i * 4).min_w(px(76.)))
         .child(metric_stack("K/D", format!("{kd:.2}"), i * 4 + 1))
         .child(metric_stack("ACS", entry.local_acs.to_string(), i * 4 + 2))
         .child(metric_stack("HS %", hs, i * 4 + 3));

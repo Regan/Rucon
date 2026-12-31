@@ -50,6 +50,7 @@ enum SourceCmd {
 /// Coalescing event stream fed by the background Riot session supervisor.
 pub struct RiotEvents {
     rx: Arc<Mailbox>,
+    wake_slot: Arc<Mutex<Option<Sender<Wake>>>>,
 }
 
 impl MatchEvents for RiotEvents {
@@ -65,6 +66,14 @@ impl MatchEvents for RiotEvents {
 impl Drop for RiotEvents {
     fn drop(&mut self) {
         self.rx.close();
+        if let Some(wake) = self
+            .wake_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            let _ = wake.send(Wake::Control);
+        }
     }
 }
 
@@ -146,7 +155,10 @@ impl RiotSource {
             .expect("failed to start Riot session thread");
 
         (
-            RiotEvents { rx: rx.clone() },
+            RiotEvents {
+                rx: rx.clone(),
+                wake_slot: wake_tx.clone(),
+            },
             RiotCommands {
                 commands,
                 wake_tx: wake_tx.clone(),
@@ -255,12 +267,11 @@ fn supervise(
                         game
                     }
                     Err(err @ (RiotError::ClientClosed | RiotError::GameClosed)) => {
-                        offline_display = DisplayModeWatcher::new(&paths.valorant_config, None);
                         sink.send(Update {
                             game: Arc::default(),
                             connection: err.to_connection(),
                             history: Arc::default(),
-                            display_mode: offline_display.poll(),
+                            display_mode,
                         });
                         break;
                     }
@@ -377,7 +388,10 @@ mod tests {
     #[test]
     fn events_coalesce_bursts_to_latest_snapshot_and_close_cleanly() {
         let tx = Arc::new(Mailbox::default());
-        let mut events = RiotEvents { rx: tx.clone() };
+        let mut events = RiotEvents {
+            rx: tx.clone(),
+            wake_slot: Arc::new(Mutex::new(None)),
+        };
         assert!(tx.send(Update {
             connection: Connection::ClientClosed,
             ..Default::default()

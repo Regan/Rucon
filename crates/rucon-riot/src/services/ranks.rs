@@ -82,9 +82,16 @@ impl RankDirectory {
 
     pub(crate) fn cancel_pending(&self) {
         self.cancel.cancel();
-        self.store.lock().unwrap().pending.clear();
+        self.store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pending
+            .clear();
         self.completed.notify_all();
-        let _seasons = self.seasons.lock().unwrap();
+        let _seasons = self
+            .seasons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.seasons_ready.notify_all();
     }
 

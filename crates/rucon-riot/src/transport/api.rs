@@ -21,6 +21,7 @@ pub(crate) trait RiotApi: Send + Sync {
     fn local_port(&self) -> u16;
     fn local_basic_auth(&self) -> &str;
     fn set_version(&self, version: &str);
+    fn set_fallback_version(&self, version: &str);
     fn game_running(&self) -> Result<bool>;
     fn presences(&self) -> Result<PresenceList>;
     fn pregame_match_id(&self, puuid: &str) -> Result<MatchRef>;
@@ -63,6 +64,10 @@ impl RiotApi for RiotClient {
 
     fn set_version(&self, version: &str) {
         RiotClient::set_version(self, version);
+    }
+
+    fn set_fallback_version(&self, version: &str) {
+        RiotClient::set_fallback_version(self, version);
     }
 
     fn game_running(&self) -> Result<bool> {
@@ -139,6 +144,9 @@ impl RiotApi for RiotClient {
         }
         let path = match queue {
             Some(queue) => {
+                if !is_safe_path_segment(queue) {
+                    return Err(RiotError::NotFound);
+                }
                 format!(
                     "/match-history/v1/history/{puuid}?startIndex=0&endIndex={end_index}&queue={queue}"
                 )

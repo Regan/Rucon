@@ -6,24 +6,23 @@
 use crate::{
     assets::vectors,
     ui::{
-        components::{bold, button, label, resize_height_if_needed, row},
+        components::{bold, button, label, row, scrollbar},
         store::AppStore,
         theme::{colors, layout},
         views::roster,
     },
 };
 use gpui::{prelude::*, *};
-use rucon_core::Phase;
+use rucon_core::{Connection, Phase};
 
 pub(crate) struct OverlayWindow {
     store: Entity<AppStore>,
-    sized_height: u32,
+    scroll: ScrollHandle,
 }
 
 impl OverlayWindow {
     pub(crate) fn new(
         store: Entity<AppStore>,
-        initial_height: u32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -43,17 +42,15 @@ impl OverlayWindow {
         });
         Self {
             store,
-            sized_height: initial_height,
+            scroll: ScrollHandle::new(),
         }
     }
 }
 
 impl Render for OverlayWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store_ref = self.store.read(cx);
         let tracker = store_ref.tracker();
-        let (_, target_height) = layout::overlay_size(tracker);
-        resize_height_if_needed(window, cx, &mut self.sized_height, target_height, 190.);
 
         let data = tracker.game();
         let phase = data.phase;
@@ -74,6 +71,7 @@ impl Render for OverlayWindow {
         };
 
         let dismiss_store = self.store.clone();
+        let escape_store = self.store.clone();
         let controls = row()
             .gap(px(8.))
             .child(label(hint_text, 11., colors::TEXT_MUTED))
@@ -110,7 +108,17 @@ impl Render for OverlayWindow {
             .child(controls);
 
         let body: AnyElement = if phase == Phase::Waiting {
-            let subtitle = "Join a match to see stats of your teammates and opponents.";
+            let (title, subtitle) = match tracker.connection() {
+                Connection::ClientClosed | Connection::GameClosed => (
+                    "Waiting for VALORANT",
+                    "Start VALORANT to see stats of your teammates and opponents.".to_owned(),
+                ),
+                Connection::Error(e) => ("Connection issue", format!("{e}. Retrying…")),
+                Connection::Connected => (
+                    "Waiting for a VALORANT match",
+                    "Join a match to see stats of your teammates and opponents.".to_owned(),
+                ),
+            };
             div()
                 .flex_1()
                 .flex()
@@ -119,22 +127,31 @@ impl Render for OverlayWindow {
                 .justify_center()
                 .gap(px(6.))
                 .px(px(24.))
-                .child(bold(
-                    "Waiting for a VALORANT match",
-                    16.,
-                    colors::TEXT_PRIMARY,
-                ))
-                .child(label(subtitle, 12., colors::TEXT_MUTED))
+                .child(bold(title, 16., colors::TEXT_PRIMARY))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(colors::TEXT_MUTED))
+                        .child(subtitle),
+                )
                 .into_any_element()
         } else {
+            let scroll = self.scroll.clone();
             div()
-                .id("overlay-scroll")
+                .relative()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .px(px(18.))
-                .pb(px(14.))
-                .child(roster::render_tables(tracker))
+                .child(
+                    div()
+                        .id("overlay-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .px(px(18.))
+                        .pb(px(14.))
+                        .child(roster::render_tables(tracker)),
+                )
+                .child(scrollbar::render("overlay-scrollbar", scroll))
                 .into_any_element()
         };
 
@@ -150,6 +167,12 @@ impl Render for OverlayWindow {
             .text_color(rgb(colors::TEXT_SECONDARY))
             .font_family("Segoe UI")
             .text_size(px(14.))
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    window.remove_window();
+                    escape_store.update(cx, AppStore::on_overlay_closed);
+                }
+            })
             .child(top_bar)
             .child(body)
     }

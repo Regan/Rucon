@@ -338,6 +338,8 @@ pub(crate) struct MatchDetailTeam {
     pub(crate) won: bool,
     #[serde(default)]
     pub(crate) rounds_won: u32,
+    #[serde(default)]
+    pub(crate) num_points: u32,
 }
 
 #[derive(Deserialize, Default)]

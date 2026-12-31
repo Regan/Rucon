@@ -49,7 +49,10 @@ pub(crate) fn tooltip_view(
 /// Human-readable title and description for stat table and card acronyms.
 pub(crate) fn stat_glossary(term: &str) -> Option<(&'static str, &'static str)> {
     match term {
-        "RANK" => Some(("Competitive Rank", "Current act rank and Rank Rating (RR)")),
+        "RANK" => Some((
+            "Competitive Rank",
+            "Current act rank & RR (or match rank in Competitive history)",
+        )),
         "K/D" => Some(("Kill / Death Ratio", "Total kills divided by deaths")),
         "WIN %" => Some(("Win Rate", "Percentage of recent matches won")),
         "ACS" => Some((

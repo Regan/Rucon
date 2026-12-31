@@ -2,7 +2,11 @@
 //! into `rucon_core::HistoryEntry` post-game scoreboards.
 
 use crate::{
-    dto::{match_data::MatchDetailsResponse, mmr::RankSummary},
+    dto::{
+        match_data::{MatchDetailTeam, MatchDetailsResponse},
+        mmr::RankSummary,
+    },
+    services::queue_rank_tier,
     storage::Catalog,
 };
 use rucon_core::{
@@ -87,12 +91,7 @@ pub(super) fn build_entry(
             let party = party_ids.get(&(ally, p.party_id.as_str())).copied();
             // Riot only populates `competitiveTier` in Competitive matches; in Swiftplay/Unrated/DM
             // it sends 0 for everyone, so leave 0 as `None` to be hydrated from MMR instead.
-            let raw_tier = u8::try_from(p.competitive_tier).ok();
-            let rank = if mode == Mode::Competitive {
-                raw_tier.and_then(RankTier::from_tier)
-            } else {
-                raw_tier.and_then(|t| RankTier::from_ranked(t, false))
-            };
+            let rank = queue_rank_tier(mode, p.competitive_tier);
             Some(ScoreboardPlayer {
                 puuid: p.subject.clone(),
                 riot_id: RiotId::new(&p.game_name, &p.tag_line),
@@ -129,17 +128,24 @@ pub(super) fn build_entry(
         Outcome::Draw
     };
 
+    let team_score = |t: &MatchDetailTeam| {
+        if t.num_points > 0 {
+            t.num_points
+        } else {
+            t.rounds_won
+        }
+    };
     let ally_rounds = saturating_u16(
         teams
             .iter()
             .find(|t| t.team_id == my_team)
-            .map_or(0, |t| t.rounds_won),
+            .map_or(0, team_score),
     );
     let enemy_rounds = saturating_u16(
         teams
             .iter()
             .filter(|t| t.team_id != my_team)
-            .map(|t| t.rounds_won)
+            .map(team_score)
             .max()
             .unwrap_or(0),
     );
@@ -265,6 +271,28 @@ mod tests {
         let entry = build_entry(&raw, "me", &Catalog::default()).unwrap();
         assert_eq!(entry.local_rank, None);
         assert_eq!(entry.players[0].rank, None);
+    }
+
+    #[test]
+    fn team_deathmatch_uses_num_points_instead_of_single_round_win_flag() {
+        let raw: MatchDetailsResponse = serde_json::from_str(
+            r#"{
+                "matchInfo": {"matchId": "tdm-1", "mapId": "/Game/Maps/HURM/HURM_Alley/HURM_Alley", "queueID": "hurm"},
+                "players": [
+                    {"subject":"me","gameName":"Ace","tagLine":"001","teamId":"Blue","stats":{"score":2400,"roundsPlayed":1,"kills":24,"deaths":11,"assists":4}},
+                    {"subject":"foe","gameName":"Foe","tagLine":"002","teamId":"Red","stats":{"score":1800,"roundsPlayed":1,"kills":18,"deaths":15,"assists":2}}
+                ],
+                "teams": [
+                    {"teamId":"Blue","won":true,"roundsWon":1,"numPoints":100},
+                    {"teamId":"Red","won":false,"roundsWon":0,"numPoints":87}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let entry = build_entry(&raw, "me", &Catalog::default()).unwrap();
+        assert_eq!(entry.mode, Mode::TeamDeathmatch);
+        assert_eq!(entry.outcome, Outcome::Win);
+        assert_eq!(entry.score, [100, 87]);
     }
 
     #[test]

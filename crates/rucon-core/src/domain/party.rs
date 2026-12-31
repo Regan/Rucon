@@ -64,18 +64,22 @@ pub fn assign_parties<S1: BuildHasher, S2: BuildHasher>(
         }
     }
 
+    // Resolve live presence party IDs once (`O(n)` instead of `O(n^2)` map lookups).
+    let mut live_ids: Vec<Option<&str>> = puuids
+        .iter()
+        .map(|id| {
+            presence_parties
+                .get(*id)
+                .map(String::as_str)
+                .filter(|p| !p.is_empty())
+        })
+        .collect();
+
     // Live presence partyId (friends in the match).
     for i in 0..n {
+        let Some(a) = live_ids[i] else { continue };
         for j in (i + 1)..n {
-            if in_local_party[i] != in_local_party[j] {
-                continue;
-            }
-            if let (Some(a), Some(b)) = (
-                presence_parties.get(puuids[i]),
-                presence_parties.get(puuids[j]),
-            ) && !a.is_empty()
-                && a == b
-            {
+            if in_local_party[i] == in_local_party[j] && live_ids[j] == Some(a) {
                 dsu.union(i, j);
             }
         }
@@ -83,10 +87,6 @@ pub fn assign_parties<S1: BuildHasher, S2: BuildHasher>(
 
     // History can fill gaps, but must never connect two different live parties,
     // even through a third player whose presence is missing.
-    let mut live_ids: Vec<_> = puuids
-        .iter()
-        .map(|id| presence_parties.get(*id).filter(|p| !p.is_empty()))
-        .collect();
     for &(i, j) in history_pairs {
         if i >= n || j >= n || in_local_party[i] || in_local_party[j] {
             continue;
@@ -100,41 +100,52 @@ pub fn assign_parties<S1: BuildHasher, S2: BuildHasher>(
         live_ids[dsu.find(a)] = known;
     }
 
-    let mut root_to_comp = vec![usize::MAX; n];
-    let mut components: Vec<Vec<usize>> = Vec::with_capacity(n);
+    let mut roots = vec![0usize; n];
+    let mut comp_size = vec![0usize; n];
+    let mut comp_has_local = vec![false; n];
+    let mut comp_first = vec![usize::MAX; n];
     for i in 0..n {
         let root = dsu.find(i);
-        let slot = root_to_comp[root];
-        if slot == usize::MAX {
-            root_to_comp[root] = components.len();
-            components.push(vec![i]);
-        } else {
-            components[slot].push(i);
+        roots[i] = root;
+        comp_size[root] += 1;
+        if puuids[i] == local_puuid {
+            comp_has_local[root] = true;
+            comp_first[root] = i;
+        } else if !comp_has_local[root] && i < comp_first[root] {
+            comp_first[root] = i;
         }
     }
-    for comp in &mut components {
-        comp.sort_by_key(|&i| (puuids[i] != local_puuid, i));
-    }
-    components.sort_by_key(|comp| {
-        let has_local = comp.iter().any(|&i| puuids[i] == local_puuid);
-        let is_party = comp.len() >= 2;
-        (!has_local, !is_party, Reverse(comp.len()), comp[0])
+
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| {
+        let root = roots[i];
+        (
+            !comp_has_local[root],
+            comp_size[root] < 2,
+            Reverse(comp_size[root]),
+            comp_first[root],
+            puuids[i] != local_puuid,
+            i,
+        )
     });
 
     let mut groups = vec![None; n];
-    let mut order = Vec::with_capacity(n);
-    for comp in components {
-        let id = if comp.len() >= 2 {
+    let mut prev_root = usize::MAX;
+    let mut current_id = None;
+    for &idx in &order {
+        let root = roots[idx];
+        if comp_size[root] < 2 {
+            prev_root = root;
+            current_id = None;
+            continue;
+        }
+        if root != prev_root {
             let id = *next_group;
             *next_group = next_group.wrapping_add(1);
-            Some(id)
-        } else {
-            None
-        };
-        for idx in comp {
-            groups[idx] = id;
-            order.push(idx);
+            current_id = Some(id);
+            prev_root = root;
         }
+        groups[idx] = current_id;
     }
     (order, groups)
 }
@@ -195,5 +206,46 @@ mod tests {
             );
             assert!(g[0].is_none() || g[0] != g[1]);
         }
+    }
+
+    #[test]
+    fn handles_empty_roster_out_of_bounds_history_and_stack_sizes() {
+        let empty = HashSet::new();
+        let live = HashMap::new();
+        let mut next = 0;
+        assert_eq!(
+            assign_parties(&[], "me", &empty, &live, &[(0, 1)], &mut next),
+            (vec![], vec![])
+        );
+        assert_eq!(next, 0);
+
+        // Authoritative solo local player resists stale history and presence.
+        let solo_local: HashSet<String> = ["me".into()].into();
+        let stale_presence: HashMap<String, String> =
+            [("me".into(), "p".into()), ("other".into(), "p".into())].into();
+        let (_, g) = assign_parties(
+            &["me", "other"],
+            "me",
+            &solo_local,
+            &stale_presence,
+            &[(0, 1), (9, 10)],
+            &mut next,
+        );
+        assert_eq!(g, [None, None]);
+
+        // Larger stack precedes smaller stack.
+        let (order, groups) = assign_parties(
+            &["d1", "d2", "t1", "t2", "t3"],
+            "other",
+            &empty,
+            &live,
+            &[(0, 1), (2, 3), (3, 4)],
+            &mut next,
+        );
+        assert_eq!(order, [2, 3, 4, 0, 1]);
+        assert_eq!(
+            order.iter().map(|&i| groups[i]).collect::<Vec<_>>(),
+            [Some(0), Some(0), Some(0), Some(1), Some(1)]
+        );
     }
 }

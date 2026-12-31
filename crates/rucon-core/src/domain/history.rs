@@ -145,4 +145,37 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn hydration_kd_and_history_state_helpers_behave_consistently() {
+        let mut p = ScoreboardPlayer {
+            kills: 6,
+            deaths: 0,
+            ..Default::default()
+        };
+        assert_eq!(p.kd(), 6.0);
+        assert!(p.needs_rank_hydration());
+        p.rank = Some(RankTier::UNRATED);
+        assert!(!p.needs_rank_hydration());
+        p.rank = RankTier::from_tier(18);
+        assert!(p.needs_rank_hydration());
+        p.rr = Some(42);
+        assert!(!p.needs_rank_hydration());
+
+        let entry = Arc::new(HistoryEntry {
+            match_id: "m1".into(),
+            local_kda: [9, 0, 2],
+            ..Default::default()
+        });
+        assert_eq!(entry.local_kd(), 9.0);
+        assert!(!HistoryState::Idle.is_loading());
+        assert!(HistoryState::Loading(vec![]).is_loading());
+        assert_eq!(
+            HistoryState::Partial(vec![entry.clone()])
+                .find("m1")
+                .map(|e| e.match_id.as_str()),
+            Some("m1")
+        );
+        assert!(HistoryState::Error("fail".into()).entries().is_empty());
+    }
 }

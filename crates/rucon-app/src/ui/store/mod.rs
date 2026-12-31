@@ -1,19 +1,25 @@
 //! Shared reactive GPUI entity coordinating `Tracker`, `OverlayState`,
-//! background `MatchEvents`, `MatchCommands`, and the global overlay hotkey.
+//! background `MatchEvents`, `MatchCommands`, VALORANT foreground focus,
+//! and the global overlay hotkey.
 
 mod windows;
 
 use crate::{
+    focus::{self, ForegroundTarget},
     hotkey::{self, GlobalHotkey},
     settings::{SettingsStore, SettingsWriter, UserSettings},
+    signal::EventQueue,
     tray::{self, TrayAction, TrayController, TraySnapshot},
-    ui::{TrackerWindow, overlay::OverlayWindow, status_label},
+    ui::{TrackerWindow, overlay::OverlayWindow, status_label, theme::layout},
 };
 use gpui::{prelude::*, *};
 use rucon_core::{
     Action, Connection, HistoryState, MatchCommands, MatchEvents, OverlayEffect, OverlayState, Tab,
     Tracker, Update,
 };
+use std::{sync::Arc, time::Duration};
+
+const FOCUS_POLL_INTERVAL: Duration = Duration::from_millis(150);
 
 pub(crate) struct AppStore {
     tracker: Tracker,
@@ -24,13 +30,17 @@ pub(crate) struct AppStore {
     opening_main: bool,
     want_main: bool,
     overlay_window: Option<WindowHandle<OverlayWindow>>,
+    overlay_size_key: (u32, u32),
     hotkey: Option<GlobalHotkey>,
+    hotkey_probe_failed: bool,
     tray: Option<TrayController>,
     close_to_tray: bool,
     quit_on_close: bool,
+    focus_wake: Arc<EventQueue<()>>,
     _events_task: Task<()>,
     _hotkey_task: Option<Task<()>>,
     _tray_task: Option<Task<()>>,
+    _focus_task: Option<Task<()>>,
     opening_overlay: bool,
 }
 
@@ -65,7 +75,7 @@ impl AppStore {
                 loop {
                     let pressed_id = hotkey::next_press().await;
                     let alive = this.update(cx, |store, cx| {
-                        if store.overlay.supported()
+                        if store.overlay.can_display()
                             && store.hotkey.as_ref().and_then(GlobalHotkey::active_id)
                                 == Some(pressed_id)
                         {
@@ -91,7 +101,29 @@ impl AppStore {
             }
         }));
 
-        Self {
+        let focus_wake = Arc::new(EventQueue::new());
+        let focus_signal = focus_wake.clone();
+        let focus_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let connected = this
+                    .read_with(cx, |store, _| {
+                        *store.tracker.connection() == Connection::Connected
+                    })
+                    .unwrap_or(false);
+                if !connected {
+                    focus_signal.next().await;
+                    continue;
+                }
+                let target = focus::foreground_target();
+                let alive = this.update(cx, |store, cx| store.on_foreground_change(target, cx));
+                if alive.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(FOCUS_POLL_INTERVAL).await;
+            }
+        }));
+
+        let mut store = Self {
             tracker,
             overlay: OverlayState::with_auto_enabled(initial_settings.auto_show_overlay),
             commands: Box::new(commands),
@@ -100,46 +132,89 @@ impl AppStore {
             opening_main: false,
             want_main: false,
             overlay_window: None,
+            overlay_size_key: (0, 0),
             hotkey,
+            hotkey_probe_failed: false,
             tray,
             close_to_tray,
             quit_on_close: !close_to_tray,
+            focus_wake,
             _events_task: events_task,
             _hotkey_task: hotkey_task,
             _tray_task: tray_task,
+            _focus_task: focus_task,
             opening_overlay: false,
-        }
+        };
+        store.sync_tray();
+        store
     }
 
     fn receive_update(&mut self, update: Update, cx: &mut Context<Self>) {
         let was_connected = *self.tracker.connection() == Connection::Connected;
         let prev_supported = self.overlay.supported();
+        let prev_can_display = self.overlay.can_display();
         let previous = self.tracker.main_revision();
         let roster = self.tracker.roster_revision();
         self.tracker.receive(update);
-        if !was_connected
-            && *self.tracker.connection() == Connection::Connected
-            && self.tracker.tab() == Tab::History
-            && matches!(
-                self.tracker.history(),
-                HistoryState::Idle | HistoryState::Partial(_) | HistoryState::Error(_)
-            )
-        {
-            self.commands.request_history();
+        let is_connected = *self.tracker.connection() == Connection::Connected;
+        if !was_connected && is_connected {
+            self.focus_wake.push(());
+            if self.tracker.tab() == Tab::History
+                && matches!(
+                    self.tracker.history(),
+                    HistoryState::Idle | HistoryState::Partial(_) | HistoryState::Error(_)
+                )
+            {
+                self.commands.request_history();
+            }
         }
+        let conn_effect = self.overlay.on_connection(is_connected);
+        self.apply_overlay_effect(conn_effect, cx);
         let mode_effect = self.overlay.on_display_mode(self.tracker.display_mode());
         self.apply_overlay_effect(mode_effect, cx);
-        let hotkey_changed = self.sync_hotkey();
         let game = self.tracker.game();
         let game_effect = self.overlay.on_game_update(game.phase, game.score);
         self.apply_overlay_effect(game_effect, cx);
+        if self.overlay.visible() && self.overlay_window.is_some() {
+            let (w, h) = layout::overlay_size(&self.tracker);
+            let target_key = (w as u32, h as u32);
+            if target_key != self.overlay_size_key {
+                self.recenter_overlay_window(cx);
+            }
+        }
+        let hotkey_changed = self.sync_hotkey();
         self.sync_tray();
         if previous != self.tracker.main_revision()
             || (self.overlay.visible() && roster != self.tracker.roster_revision())
             || prev_supported != self.overlay.supported()
+            || prev_can_display != self.overlay.can_display()
             || hotkey_changed
+            || conn_effect != OverlayEffect::None
             || mode_effect != OverlayEffect::None
             || game_effect != OverlayEffect::None
+        {
+            cx.notify();
+        }
+    }
+
+    fn on_foreground_change(&mut self, target: ForegroundTarget, cx: &mut Context<Self>) {
+        let focused = match target {
+            ForegroundTarget::Valorant => true,
+            ForegroundTarget::RuconOverlay => self.overlay.visible() || self.opening_overlay,
+            ForegroundTarget::Other => false,
+        };
+        self.on_game_focus(focused, cx);
+    }
+
+    pub(crate) fn on_game_focus(&mut self, focused: bool, cx: &mut Context<Self>) {
+        let prev_can_display = self.overlay.can_display();
+        let effect = self.overlay.on_game_focus(focused);
+        self.apply_overlay_effect(effect, cx);
+        let hotkey_changed = self.sync_hotkey();
+        self.sync_tray();
+        if effect != OverlayEffect::None
+            || prev_can_display != self.overlay.can_display()
+            || hotkey_changed
         {
             cx.notify();
         }
@@ -153,10 +228,11 @@ impl AppStore {
         &self.overlay
     }
 
-    pub(crate) fn main_key(&self) -> (u64, bool, bool, Option<&'static str>) {
+    pub(crate) fn main_key(&self) -> (u64, bool, bool, bool, Option<&'static str>) {
         (
             self.tracker.main_revision(),
             self.overlay.visible(),
+            self.overlay.can_display(),
             self.overlay.auto_enabled(),
             self.hotkey_label(),
         )
@@ -171,10 +247,23 @@ impl AppStore {
     }
 
     fn sync_hotkey(&mut self) -> bool {
-        let enabled = self.overlay.supported();
-        self.hotkey
-            .as_mut()
-            .is_some_and(|hk| hk.set_enabled(enabled))
+        let enabled = self.overlay.can_display();
+        if !enabled {
+            self.hotkey_probe_failed = false;
+            return self.hotkey.as_mut().is_some_and(|hk| hk.set_enabled(false));
+        }
+        if self.hotkey_probe_failed {
+            return false;
+        }
+        let Some(hk) = self.hotkey.as_mut() else {
+            return false;
+        };
+        let had_label = hk.label().is_some();
+        let changed = hk.set_enabled(true);
+        if !had_label && !changed {
+            self.hotkey_probe_failed = true;
+        }
+        changed
     }
 
     pub(crate) fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -212,9 +301,10 @@ impl AppStore {
         };
         let status = status_label(self.tracker.connection(), self.tracker.game().phase);
         tray.sync(TraySnapshot {
-            main_open: self.main_window.is_some(),
+            main_open: self.main_window.is_some() || self.want_main,
             overlay_visible: self.overlay.visible(),
             overlay_supported: self.overlay.supported(),
+            overlay_active: self.overlay.can_display(),
             auto_enabled: self.overlay.auto_enabled(),
             hotkey,
             status,

@@ -205,7 +205,10 @@ impl SharedQueue {
     }
 
     pub(super) fn close(&self) {
-        let mut q = self.state.lock().unwrap();
+        let mut q = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         q.closed = true;
         // Drop all queued senders and pending jobs to unblock consumers during shutdown.
         q.background.clear();

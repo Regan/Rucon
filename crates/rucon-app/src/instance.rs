@@ -11,7 +11,7 @@ use std::{
     env,
     fs::{self, File, OpenOptions, TryLockError},
     hash::BuildHasher,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
@@ -23,6 +23,8 @@ use std::{
 };
 
 const IO_TIMEOUT: Duration = Duration::from_millis(250);
+const ACCEPT_POLL: Duration = Duration::from_millis(40);
+const MAX_WAKE_BYTES: u64 = 256;
 
 pub(crate) struct SingleInstance {
     _lock: File,
@@ -86,10 +88,14 @@ fn acquire_at(path: &Path, on_wake: impl Fn() + Send + 'static) -> AcquireResult
         Ok(()) => {
             let stop = Arc::new(AtomicBool::new(false));
             let (stored_wake, wake_port, listener) =
-                start_wake_listener(&wake_path, &stop, on_wake)
-                    .map_or((None, None, None), |(port, handle)| {
-                        (Some(wake_path), Some(port), Some(handle))
-                    });
+                match start_wake_listener(&wake_path, &stop, on_wake) {
+                    Some((port, handle)) => (Some(wake_path), Some(port), Some(handle)),
+                    None => {
+                        // Remove any stale wake file from a previous crashed run.
+                        let _ = fs::remove_file(&wake_path);
+                        (None, None, None)
+                    }
+                };
             AcquireResult::Primary(Some(SingleInstance {
                 _lock: file,
                 wake_path: stored_wake,
@@ -112,6 +118,7 @@ fn start_wake_listener(
     on_wake: impl Fn() + Send + 'static,
 ) -> Option<(u16, JoinHandle<()>)> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
+    listener.set_nonblocking(true).ok()?;
     let port = listener.local_addr().ok()?.port();
     let nonce = format!(
         "{:016x}",
@@ -122,13 +129,19 @@ fn start_wake_listener(
     let handle = thread::Builder::new()
         .name("rucon-wake".into())
         .spawn(move || {
-            for incoming in listener.incoming() {
+            while !stop_flag.load(Ordering::Acquire) {
+                let stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(ACCEPT_POLL);
+                        continue;
+                    }
+                    Err(_) => break,
+                };
                 if stop_flag.load(Ordering::Acquire) {
                     break;
                 }
-                let Ok(stream) = incoming else {
-                    continue;
-                };
+                let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
                 let mut msg = String::new();
                 if BufReader::new(stream.take(64)).read_line(&mut msg).is_err() {
@@ -153,9 +166,18 @@ fn start_wake_listener(
 }
 
 fn signal_primary(wake_path: &Path) {
-    let Ok(raw) = fs::read_to_string(wake_path) else {
+    let Ok(file) = File::open(wake_path) else {
         return;
     };
+    let mut raw = String::new();
+    if file
+        .take(MAX_WAKE_BYTES + 1)
+        .read_to_string(&mut raw)
+        .is_err()
+        || raw.len() as u64 > MAX_WAKE_BYTES
+    {
+        return;
+    }
     let Some((port_str, nonce)) = raw.trim().split_once(':') else {
         return;
     };
@@ -209,5 +231,15 @@ mod tests {
         assert!(matches!(second, AcquireResult::Primary(Some(_))));
         drop(second);
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn signal_primary_ignores_corrupt_or_oversized_wake_files() {
+        let wake = std::env::temp_dir().join(format!("rucon-bad-wake-{}.wake", std::process::id()));
+        for bad in ["", "notaport:abc", "0:abc", "12345:", &"x".repeat(512)] {
+            fs::write(&wake, bad).unwrap();
+            signal_primary(&wake);
+        }
+        let _ = fs::remove_file(wake);
     }
 }

@@ -9,7 +9,7 @@ use crate::{
     transport::RiotApi,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rucon_core::RiotId;
+use rucon_core::{Mode, RiotId};
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
     sync::mpsc::channel,
@@ -70,6 +70,7 @@ impl RiotApi for FakeRiotApi {
         ""
     }
     fn set_version(&self, _: &str) {}
+    fn set_fallback_version(&self, _: &str) {}
     fn game_running(&self) -> Result<bool> {
         Ok(self.state.lock().unwrap().game_running)
     }
@@ -723,6 +724,101 @@ fn unrelated_lobby_party_presence_does_not_flicker_incognito_duo() {
     let duo = conflict.players.iter().find(|p| p.puuid == "duo").unwrap();
     assert!(duo.hidden);
     assert_eq!(duo.riot_id, None);
+
+    drop(session);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn non_competitive_pregame_leaves_zero_tier_unhydrated_and_custom_filters_observers() {
+    let (dir, paths) = temp_paths("custom-and-pregame");
+    let cfg = RiotConfig {
+        detail_pace: Duration::ZERO,
+        ..RiotConfig::default()
+    };
+    let swiftplay_pregame = serde_json::json!({
+        "MapID": "/Game/Maps/Ascent/Ascent",
+        "QueueID": "swiftplay",
+        "AllyTeam": {
+            "Players": [
+                {
+                    "Subject": "me",
+                    "CharacterID": "jett-id",
+                    "CharacterSelectionState": "locked",
+                    "CompetitiveTier": 0,
+                    "PlayerIdentity": { "Incognito": false, "AccountLevel": 50 }
+                }
+            ]
+        }
+    })
+    .to_string();
+    let custom_core = serde_json::json!({
+        "MapID": "/Game/Maps/Ascent/Ascent",
+        "ProvisioningFlow": "CustomGame",
+        "Players": [
+            {
+                "Subject": "me",
+                "TeamID": "Blue",
+                "CharacterID": "jett-id",
+                "IsCoach": false,
+                "PlayerIdentity": { "Incognito": false, "AccountLevel": 50 }
+            },
+            {
+                "Subject": "obs-1",
+                "TeamID": "Neutral",
+                "CharacterID": "",
+                "IsCoach": false,
+                "PlayerIdentity": { "Incognito": false, "AccountLevel": 10 }
+            },
+            {
+                "Subject": "enemy-1",
+                "TeamID": "Red",
+                "CharacterID": "jett-id",
+                "IsCoach": false,
+                "PlayerIdentity": { "Incognito": false, "AccountLevel": 90 }
+            }
+        ]
+    })
+    .to_string();
+
+    let api = FakeRiotApi::new(FakeState {
+        game_running: true,
+        presences_json: presence_json(
+            "PREGAME",
+            "/Game/Maps/Ascent/Ascent",
+            "swiftplay",
+            "",
+            [0, 0],
+        ),
+        pregame_id: Some("pre-sw".into()),
+        pregame_json: Some(swiftplay_pregame),
+        core_id: Some("custom-1".into()),
+        core_json: Some(custom_core),
+        party_json: None,
+        names: vec![("me".into(), "Me".into(), "001".into())],
+    });
+    let (wake_tx, _) = channel();
+    let mut session = LiveSession::new(api.clone(), paths, cfg, wake_tx);
+
+    // Non-Competitive pregame tier 0 must remain None (not flash Unrated before MMR loads).
+    let select = session.tick(true).unwrap().unwrap();
+    assert_eq!(select.mode, Mode::Swiftplay);
+    assert_eq!(select.players[0].rank, None);
+
+    // Custom game ProvisioningFlow must classify as Mode::Custom even when presence queue is stale,
+    // and must filter out Neutral/Observer spectators.
+    api.state.lock().unwrap().presences_json = presence_json(
+        "INGAME",
+        "/Game/Maps/Ascent/Ascent",
+        "competitive",
+        "",
+        [0, 0],
+    );
+    session.next_fetch = Instant::now();
+    let live = session.tick(true).unwrap().unwrap();
+    assert_eq!(live.mode, Mode::Custom);
+    assert_eq!(live.players.len(), 2);
+    assert!(!live.players.iter().any(|p| p.puuid == "obs-1"));
 
     drop(session);
     let _ = std::fs::remove_dir_all(dir);

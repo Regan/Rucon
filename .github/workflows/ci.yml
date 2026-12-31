@@ -1,9 +1,14 @@
 name: Rucon checks
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
   schedule:
     - cron: '15 6 * * 1'
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 permissions:
   contents: read
 
@@ -31,7 +36,7 @@ jobs:
             throw "Expected a release tag matching v$version"
           }
       - run: cargo fmt --all -- --check
-      - name: Check documentation links
+      - name: Check documentation links and images
         shell: pwsh
         run: |
           $files = @('README.md') + (Get-ChildItem docs -Filter '*.md' -File | ForEach-Object { $_.FullName })
@@ -40,8 +45,14 @@ jobs:
             $dir = Split-Path (Resolve-Path $md)
             $lines = Get-Content $md
             for ($i = 0; $i -lt $lines.Count; $i++) {
+              $targets = @()
               foreach ($m in [regex]::Matches($lines[$i], '\]\(([^)#\s]+)(?:#[^)]*)?\)')) {
-                $target = $m.Groups[1].Value
+                $targets += $m.Groups[1].Value
+              }
+              foreach ($m in [regex]::Matches($lines[$i], '<img[^>]+src="([^"]+)"')) {
+                $targets += $m.Groups[1].Value
+              }
+              foreach ($target in $targets) {
                 if ($target -notmatch '^(https?:|mailto:)') {
                   $resolved = Join-Path $dir $target
                   if (-not (Test-Path $resolved)) {
@@ -60,6 +71,15 @@ jobs:
         run: cargo doc --workspace --no-deps --locked
       - run: cargo test --locked --workspace
       - run: cargo build -p rucon --release --locked
+      - name: Verify embedded Windows version metadata
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq 'rucon').version
+          $info = (Get-Item target/release/rucon.exe).VersionInfo
+          if ($info.ProductName -cne 'Rucon' -or $info.ProductVersion -cne $version) {
+            throw "Unexpected VersionInfo: ProductName='$($info.ProductName)' ProductVersion='$($info.ProductVersion)' (expected Rucon / $version)"
+          }
       - run: cargo bench --locked -p rucon-core --bench tracker
       - run: cargo bench --locked -p rucon-riot --bench cache
       - run: cargo bench --locked -p rucon-riot --bench decode
@@ -79,11 +99,23 @@ jobs:
   dependencies:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      CARGO_AUDIT_VERSION: 0.23.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo install cargo-audit --locked
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: audit-cache
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ runner.os }}-${{ env.CARGO_AUDIT_VERSION }}
+      - name: Install pinned cargo-audit
+        if: steps.audit-cache.outputs.cache-hit != 'true'
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
       - run: cargo audit
 
   publish:

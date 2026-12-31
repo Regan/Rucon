@@ -51,18 +51,29 @@ impl Mode {
 
     #[must_use]
     pub fn from_queue(queue: &str) -> Self {
-        match queue.trim().to_ascii_lowercase().as_str() {
-            "competitive" => Self::Competitive,
-            "unrated" => Self::Unrated,
-            "swiftplay" => Self::Swiftplay,
-            "spikerush" => Self::SpikeRush,
-            "deathmatch" => Self::Deathmatch,
-            "hurm" => Self::TeamDeathmatch,
-            "ggteam" => Self::Escalation,
-            "onefa" => Self::Replication,
-            "premier" => Self::Premier,
-            "" | "custom" => Self::Custom,
-            _ => Self::Unknown,
+        let q = queue.trim();
+        if q.eq_ignore_ascii_case("competitive") {
+            Self::Competitive
+        } else if q.eq_ignore_ascii_case("unrated") {
+            Self::Unrated
+        } else if q.eq_ignore_ascii_case("swiftplay") {
+            Self::Swiftplay
+        } else if q.eq_ignore_ascii_case("spikerush") {
+            Self::SpikeRush
+        } else if q.eq_ignore_ascii_case("deathmatch") {
+            Self::Deathmatch
+        } else if q.eq_ignore_ascii_case("hurm") {
+            Self::TeamDeathmatch
+        } else if q.eq_ignore_ascii_case("ggteam") {
+            Self::Escalation
+        } else if q.eq_ignore_ascii_case("onefa") {
+            Self::Replication
+        } else if q.eq_ignore_ascii_case("premier") {
+            Self::Premier
+        } else if q.is_empty() || q.eq_ignore_ascii_case("custom") {
+            Self::Custom
+        } else {
+            Self::Unknown
         }
     }
 

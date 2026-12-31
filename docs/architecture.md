@@ -117,11 +117,11 @@ Career requests carry a generation number. Late results from a superseded reques
 
 ## Match history
 
-The [history service](../crates/rucon-riot/src/services/history/mod.rs) loads cached scoreboards for the active account when the session starts. Opening **Match History** from an idle or error state requests a list. **Refresh** requests it again. The service asks for the latest 12 matches across queues and publishes available scoreboards as it goes. Rucon reconciles the returned IDs with cached cards in list order before requesting details. A partial refresh keeps available cards and the selected scoreboard accessible. A successful empty response clears the list. Selecting a match queues missing rank and RR lookups for that scoreboard.
+The [history service](../crates/rucon-riot/src/services/history/mod.rs) loads cached scoreboards for the active account when the session starts (persisted per account as `history-<puuid>.json`, with automatic fallback from legacy `history.json`). Opening **Match History** from an idle, partial, or error state requests a list. **Refresh** requests it again. The service asks for the latest 12 matches across queues and publishes available scoreboards as it goes. Rucon reconciles the returned IDs with cached cards in list order before requesting details. A partial refresh keeps available cards and the selected scoreboard accessible. A successful empty response clears the list. Selecting a match queues missing rank and RR lookups for that scoreboard.
 
 The worker refreshes stale [player MMR](https://valapidocs.techchrism.me/endpoint/player-mmr) in parallel with loading cards. A newly listed Competitive result can trigger an earlier refresh. Rucon preserves the historical tier from [match details](https://valapidocs.techchrism.me/endpoint/match-details) and shows current RR only beside the corresponding tier. Stored current RR is cleared at session start.
 
-The [history list](../crates/rucon-app/src/ui/views/history/list.rs) displays up to 10 rows at a time. The heading and refresh control stay fixed while the cards scroll. The [scrollbar](../crates/rucon-app/src/ui/views/history/scrollbar.rs) appears when the cards overflow. It shares the desktop window’s scroll position with the mouse wheel, so opening a scoreboard and going back preserves the selected row’s position. Scrolling uses the matches already loaded and makes no additional requests.
+The [history list](../crates/rucon-app/src/ui/views/history/list.rs) displays up to 10 rows at a time. The heading and refresh control stay fixed while the cards scroll. The shared [scrollbar](../crates/rucon-app/src/ui/components/scrollbar.rs) appears whenever the cards, live roster, or overlay overflow. It shares the desktop window’s scroll position with the mouse wheel, so opening a scoreboard and going back preserves the selected row’s position. Scrolling uses the matches already loaded and makes no additional requests.
 
 When Competitive entries lack an RR change, the history worker makes at most one [competitive updates](https://valapidocs.techchrism.me/endpoint/competitive-updates) request for the signed-in player after loading the cards. It checks the account ID and joins `RankedRatingEarned` to the matching `MatchID`. This keeps gains and losses accurate across rank changes. The cache stores this signed value separately from current RR. Older cache entries load with no change recorded. A failed lookup leaves the cards usable.
 
@@ -155,15 +155,16 @@ The desktop and overlay use the [same roster renderer](../crates/rucon-app/src/u
 
 | Input | Effect |
 |---|---|
-| Enter agent select with **Auto-show overlay** enabled | Open the overlay if supported. |
+| Enter agent select with **Auto-show overlay** enabled | Open the overlay when VALORANT is connected, focused, and in Windowed Fullscreen (or reveal it when focus returns). |
 | Enter a live game with **Auto-show overlay** enabled | Open after agent select, or when the score is missing or 0–0. Starting Rucon during an ongoing game with rounds played avoids an automatic popup. |
-| Press the registered shortcut or click Overlay | Toggle visibility. Closing the popup leaves the main window open. |
+| Tab out of VALORANT or disconnect | Hide the overlay immediately and release the global shortcut (`Alt+R`) so other apps are unaffected. Tabbing back into VALORANT restores an active overlay and re-registers the shortcut. |
+| Press the registered shortcut or click Overlay | Toggle visibility while VALORANT is connected and focused. Closing the popup leaves the main window open. |
 | Turn off **Auto-show overlay** | Suppress automatic opening on phase changes. Keep the current popup state, manual button and shortcut. |
 | Detect Fullscreen or Windowed | Close the popup and unregister the shortcut. |
 | Dismiss the display warning | Hide the banner and reclaim its height. The **Overlay off** indicator and shortcut restrictions remain in effect. The tracker resets dismissal on a display mode change. |
-| Detect Windowed Fullscreen | Enable the controls and attempt hotkey registration. An unknown display mode also permits the overlay. |
+| Detect Windowed Fullscreen | Enable the controls and allow hotkey registration whenever VALORANT is connected and focused. An unknown display mode also permits the overlay. |
 
-While connected, [DisplayModeWatcher](../crates/rucon-riot/src/storage/display_mode.rs) listens for changes to the settings files and rechecks them every three seconds in case an event was missed. If file notifications are unavailable, it checks every 400 ms. The watcher also discovers account folders every 15 seconds, even with a valid shared file. The [hotkey handler](../crates/rucon-app/src/hotkey.rs) tries Alt+R, Alt+T, Alt+Shift+R and F9 in order. The header shows the registered shortcut when available.
+While connected, [DisplayModeWatcher](../crates/rucon-riot/src/storage/display_mode.rs) listens for changes to the settings files and rechecks them every three seconds in case an event was missed. If file notifications are unavailable, it checks every 400 ms. The watcher also discovers account folders every 15 seconds, even with a valid shared file. The [focus detector](../crates/rucon-app/src/focus.rs) checks public foreground window metadata (`GetForegroundWindow`, class `UnrealWindow`, title `VALORANT`) without opening the game process or installing OS hooks, and pauses completely when disconnected. The [hotkey handler](../crates/rucon-app/src/hotkey.rs) tries Alt+R, Alt+T, Alt+Shift+R and F9 in order while VALORANT is connected, focused, and in Windowed Fullscreen. The header shows the registered shortcut when available.
 
 While connected, the watcher prefers the active account’s regional `GameUserSettings.ini`, then other folders for that account, then shared settings. Modification time breaks ties within a priority group. This prevents a shared file saved during loading from overriding the account’s display mode. Offline, the newest usable settings for the last known account or shared configuration apply. Detection uses saved VALORANT settings and does not inspect the running game’s graphics device.
 
@@ -175,7 +176,7 @@ While connected, the watcher prefers the active account’s regional `GameUserSe
 |---|---|---|
 | `catalog.json` | Agent names, map names and client version metadata | Reused on startup and refreshed in the background. |
 | `matches.json` | Per-player combat summaries and party identifiers shared by multiple players | Up to 500 matches on disk, saved in oldest-first LRU order (legacy maps still load). The service saves after 20 new entries, when the detail queue drains, and on shutdown. |
-| `history.json` | Personal post-game scoreboards, including resolved player names, optional account levels and ranks | Up to 30 entries on disk, newest first. A history refresh requests up to 12 recent matches. |
+| `history-<puuid>.json` | Per-account personal post-game scoreboards, including resolved player names, optional account levels and ranks (reads legacy `history.json` as fallback) | Up to 30 entries per account on disk, newest first. A history refresh requests up to 12 recent matches. |
 | `settings.json` | Persisted user preferences (`auto_show_overlay`) | Schema version 1, updated atomically on change. |
 | `rucon.lock` / `rucon.wake` | Exclusive single-instance OS file lock and sibling loopback wakeup endpoint (`<port>:<nonce>`) | Held for the lifetime of the primary `rucon.exe` process so a second launch focuses the running window. |
 
@@ -226,17 +227,23 @@ Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log time
 | [`services/ranks.rs`](../crates/rucon-riot/src/services/ranks.rs) | Shared `RankDirectory` caching `/mmr/v1/players` & single-flight `/content-service/v3/content` (pre-warmed at startup). |
 | [`services/careers/`](../crates/rucon-riot/src/services/careers/) | Four workers (`mod.rs`) with priority scheduling (`queue.rs`) and coalesced background saves. |
 | [`services/history/`](../crates/rucon-riot/src/services/history/) | Disk-cached personal match history loader and parallel rank lookups (`mod.rs`), plus pure DTO → scoreboard translation (`scoreboard.rs`). |
-| [`services/session.rs`](../crates/rucon-riot/src/services/session.rs) | `LiveSession` orchestrator with WebSocket updates, background lookups, roster reuse and Deathmatch handling. |
-| [`services/session/live_match.rs`](../crates/rucon-riot/src/services/session/live_match.rs) | `CoreCache` and `glz` pregame / live match fetchers with presence-based invalidation. |
-| [`lib.rs`](../crates/rucon-riot/src/lib.rs) | Session supervisor, snapshot deduplication (`Update.game: Arc<Match>`, `catalog: RwLock<Arc<Catalog>>`) and `RiotSource::start()` returning `(RiotEvents, RiotCommands, SessionGuard)`. |
+| [`services/session.rs`](../crates/rucon-riot/src/services/session.rs) | `LiveSession` orchestrator owning `catalog: RwLock<Arc<Catalog>>`, WebSocket updates, background lookups, roster reuse and Deathmatch/Custom handling. |
+| [`services/session/live_match.rs`](../crates/rucon-riot/src/services/session/live_match.rs) | `CoreCache` and `glz` pregame / live match fetchers with presence-based invalidation and observer filtering. |
+| [`lib.rs`](../crates/rucon-riot/src/lib.rs) | Session supervisor, snapshot deduplication (`Update.game: Arc<Match>`) and `RiotSource::start()` returning `(RiotEvents, RiotCommands, SessionGuard)`. |
+
+### rucon-storage
+
+| Module | Responsibility |
+|---|---|
+| [`lib.rs`](../crates/rucon-storage/src/lib.rs) | Shared crash-durable atomic file replacement (`sync_data` + Windows `PermissionDenied` / `ERROR_SHARING_VIOLATION` / `ERROR_LOCK_VIOLATION` rename retries) for settings, instance notifications and Riot caches. |
 
 ### rucon-app
 
 | Module | Responsibility |
 |---|---|
 | [`main.rs`](../crates/rucon-app/src/main.rs) | Acquires the single-instance lock, loads settings, starts the Riot session, creates the shared store and opens the main GPUI window. |
-| [`instance.rs`](../crates/rucon-app/src/instance.rs) | Safe `File::try_lock` single-instance guard (`rucon.lock`) with loopback wake-to-focus signaling (`rucon.wake`). |
-| [`rucon-storage`](../crates/rucon-storage/src/lib.rs) | Shared atomic file replacement for settings, instance notifications and Riot caches. |
+| [`focus.rs`](../crates/rucon-app/src/focus.rs) | Safe read-only Windows foreground focus detection (`UnrealWindow` / `VALORANT` and active overlay) with zero process handles or hooks. |
+| [`instance.rs`](../crates/rucon-app/src/instance.rs) | Safe `File::try_lock` single-instance guard (`rucon.lock`) with non-blocking loopback wake-to-focus signaling (`rucon.wake`). |
 | [`signal.rs`](../crates/rucon-app/src/signal.rs) | Generic single-consumer `EventQueue<T>` future bridging OS callbacks onto GPUI's foreground executor for `tray.rs` and `hotkey.rs`. |
 | [`settings.rs`](../crates/rucon-app/src/settings.rs) | Atomic schema-1 persistence for `UserSettings` (`settings.json`). |
 | [`build.rs`](../crates/rucon-app/build.rs) | Build script for 30 agent portraits (`96×96`), 26 rank emblems (`64×64`), the `32×32` tray icon RGBA asset, and the multi-size Windows icon (`16`/`32`/`48`/`256`) plus `VS_VERSION_INFO` metadata. |
@@ -244,11 +251,11 @@ Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log time
 | [`assets/`](../crates/rucon-app/src/assets/) | `OnceLock<Arc<Image>>` binary-searched asset decoders and GPUI vector canvases (`brand_mark`, `radar`, `party_rail`, `external_link`, `close_icon`, `arrow_left`). |
 | [`hotkey.rs`](../crates/rucon-app/src/hotkey.rs) | `GlobalHotkey` wrapping Win32 `RegisterHotKey` (`Alt+R` with automatic fallback chain) and non-blocking `set_event_handler` async wakeup. |
 | [`ui/theme.rs`](../crates/rucon-app/src/ui/theme.rs) | Semantic color tokens, non-clashing rank & party palettes, and auto-fit window/overlay layout formulas. |
-| [`ui/components/`](../crates/rucon-app/src/ui/components/) | Shared primitives & `table_header_bar` / `player_link` (`mod.rs`), styled tooltips & stat acronym glossary (`tooltip.rs`), and multi-lane party brackets (`party_rail.rs`). |
+| [`ui/components/`](../crates/rucon-app/src/ui/components/) | Shared primitives & `table_header_bar` / `player_link` (`mod.rs`), styled tooltips & stat acronym glossary (`tooltip.rs`), multi-lane party brackets (`party_rail.rs`), and reusable vertical scrollbar (`scrollbar.rs`). |
 | [`ui/store/`](../crates/rucon-app/src/ui/store/mod.rs) | Shared GPUI `AppStore` entity (`mod.rs`), main/overlay window lifecycles (`windows.rs`), and UI integration tests (`tests.rs`). |
-| [`ui/window.rs`](../crates/rucon-app/src/ui/window.rs) | `TrackerWindow` main view observing `AppStore`, display-mode advice banner, and DPI-clamped auto-height sizing. |
-| [`ui/overlay.rs`](../crates/rucon-app/src/ui/overlay.rs) | `OverlayWindow` borderless always-on-top (`WindowKind::PopUp`, `focus: false`) centered roster overlay. |
-| [`ui/views/`](../crates/rucon-app/src/ui/views/) | `header`, `waiting`, `roster` (shared by main window & overlay), and `history/` (`mod`, `list`, `scoreboard`, `scrollbar`). |
+| [`ui/window.rs`](../crates/rucon-app/src/ui/window.rs) | `TrackerWindow` main view observing `AppStore`, display-mode advice banner, Escape-to-close scoreboard, and DPI-clamped auto-height sizing. |
+| [`ui/overlay.rs`](../crates/rucon-app/src/ui/overlay.rs) | `OverlayWindow` borderless always-on-top (`WindowKind::PopUp`, `focus: false`) centered roster overlay, active only while VALORANT is focused and connected. |
+| [`ui/views/`](../crates/rucon-app/src/ui/views/) | `header`, `waiting`, `roster` (shared by main window & overlay), and `history/` (`mod`, `list`, `scoreboard`). |
 | [`ui/components/player_table.rs`](../crates/rucon-app/src/ui/components/player_table.rs) | Shared identity cells, party brackets and column widths. |
 
 <details>

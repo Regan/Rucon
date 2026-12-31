@@ -1,4 +1,4 @@
-//! Vertical scrollbar in the history list's existing right gutter.
+//! Reusable vertical overlay scrollbar for GPUI scrollable containers.
 
 use crate::ui::theme::colors;
 use gpui::{prelude::*, *};
@@ -9,28 +9,45 @@ fn thumb_length(height: Pixels, max: Pixels) -> Pixels {
     (height * (height / (height + max))).clamp(min_len, height)
 }
 
-pub(super) fn render(scroll: ScrollHandle) -> impl IntoElement {
+#[derive(Default)]
+struct ScrollbarState {
+    grip: Cell<Option<Pixels>>,
+    hovered: Cell<bool>,
+}
+
+pub(crate) fn render(id: &'static str, scroll: ScrollHandle) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |bounds, hitbox, window, cx| {
-            let grip = window.use_keyed_state("history-scrollbar-grip", cx, |_, _| {
-                Cell::new(None::<Pixels>)
-            });
+            let state = window.use_keyed_state(id, cx, |_, _| ScrollbarState::default());
             // Measure after list layout so resizing, refresh and the first frame agree.
             let max = scroll.max_offset().y;
             let height = bounds.size.height;
             if max <= px(0.) || height <= px(0.) {
-                grip.read(cx).set(None);
+                let s = state.read(cx);
+                if s.grip.take().is_some() {
+                    window.release_pointer();
+                }
+                s.hovered.set(false);
                 return;
             }
             let length = thumb_length(height, max);
             let travel = height - length;
             if travel <= px(0.) {
-                grip.read(cx).set(None);
+                let s = state.read(cx);
+                if s.grip.take().is_some() {
+                    window.release_pointer();
+                }
+                s.hovered.set(false);
                 return;
             }
             let top = bounds.top() + travel * (-scroll.offset().y / max).clamp(0., 1.);
-            let active = grip.read(cx).get().is_some() || hitbox.is_hovered(window);
+            let is_hovered = hitbox.is_hovered(window);
+            let active = {
+                let s = state.read(cx);
+                s.hovered.set(is_hovered);
+                s.grip.get().is_some() || is_hovered
+            };
             let color = if active {
                 colors::ACCENT_MINT
             } else {
@@ -49,10 +66,13 @@ pub(super) fn render(scroll: ScrollHandle) -> impl IntoElement {
                 scroll.set_offset(point(px(0.), -max * progress));
                 window.refresh();
             };
-            let down_grip = grip.clone();
+            let down_state = state.clone();
+            let down_hitbox = hitbox.clone();
             let jump = seek.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window)
+                if phase.bubble()
+                    && event.button == MouseButton::Left
+                    && down_hitbox.is_hovered(window)
                 {
                     let y = event.position.y;
                     let offset = if y >= top && y <= top + length {
@@ -60,21 +80,26 @@ pub(super) fn render(scroll: ScrollHandle) -> impl IntoElement {
                     } else {
                         length / 2.
                     };
-                    down_grip.read(cx).set(Some(offset));
-                    window.capture_pointer(hitbox.id);
+                    down_state.read(cx).grip.set(Some(offset));
+                    window.capture_pointer(down_hitbox.id);
                     jump(y - offset, window);
                     cx.stop_propagation();
                 }
             });
-            let move_grip = grip.clone();
+            let move_state = state.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase.capture() {
                     if event.pressed_button == Some(MouseButton::Left) {
-                        if let Some(offset) = move_grip.read(cx).get() {
+                        if let Some(offset) = move_state.read(cx).grip.get() {
                             seek(event.position.y - offset, window);
                             cx.stop_propagation();
                         }
-                    } else if move_grip.read(cx).take().is_some() {
+                    } else if move_state.read(cx).grip.take().is_some() {
+                        window.release_pointer();
+                        window.refresh();
+                    }
+                    let now_hovered = hitbox.is_hovered(window);
+                    if move_state.read(cx).hovered.replace(now_hovered) != now_hovered {
                         window.refresh();
                     }
                 }
@@ -82,8 +107,9 @@ pub(super) fn render(scroll: ScrollHandle) -> impl IntoElement {
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                 if phase.capture()
                     && event.button == MouseButton::Left
-                    && grip.read(cx).take().is_some()
+                    && state.read(cx).grip.take().is_some()
                 {
+                    window.release_pointer();
                     window.refresh();
                     cx.stop_propagation();
                 }
