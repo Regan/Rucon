@@ -12,11 +12,16 @@ use ui::{AppStore, TrackerWindow, layout};
 fn main() {
     let (events, commands, _runtime) = RiotSource::start();
     let tracker = Tracker::default();
-    let initial_height = layout::window_height(&tracker);
+    let raw_height = layout::window_height(&tracker);
 
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
+            let initial_height = ui::components::clamp_height_to_work_area(
+                raw_height,
+                layout::MIN_WINDOW_HEIGHT,
+                cx.primary_display(),
+            );
             let store = cx.new(move |cx| AppStore::new(tracker, events, commands, cx));
             let bounds =
                 Bounds::centered(None, size(px(layout::WINDOW_WIDTH), px(initial_height)), cx);

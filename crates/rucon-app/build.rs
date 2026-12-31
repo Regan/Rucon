@@ -110,12 +110,7 @@ fn embed_windows_icon(icon_png: &Path, out: &Path) {
     if target != "x86_64-pc-windows-gnu" && target != "x86_64-pc-windows-msvc" {
         return;
     }
-    let png = fs::read(icon_png).unwrap();
-    let png_len = u32::try_from(png.len()).expect("icon.png exceeds 4 GiB");
-    let mut ico = vec![0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0];
-    ico.extend_from_slice(&png_len.to_le_bytes());
-    ico.extend_from_slice(&22u32.to_le_bytes());
-    ico.extend_from_slice(&png);
+    let ico = build_multi_size_ico(icon_png);
     fs::write(out.join("rucon.ico"), ico).unwrap();
     fs::write(out.join("icon.rc"), "1 ICON \"rucon.ico\"\n").unwrap();
 
@@ -156,18 +151,67 @@ fn embed_windows_icon(icon_png: &Path, out: &Path) {
     }
 }
 
+fn build_multi_size_ico(icon_png: &Path) -> Vec<u8> {
+    const SIZES: &[u32] = &[16, 32, 48, 256];
+    let img = image::open(icon_png).unwrap();
+    let original_png = fs::read(icon_png).unwrap();
+
+    let mut payloads: Vec<(u32, Vec<u8>)> = Vec::with_capacity(SIZES.len());
+    for &dim in SIZES {
+        let bytes = if dim == 256 && img.width() == 256 && img.height() == 256 {
+            original_png.clone()
+        } else {
+            let resized = img.resize_exact(dim, dim, image::imageops::FilterType::Lanczos3);
+            let mut buf = std::io::Cursor::new(Vec::new());
+            resized.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+            buf.into_inner()
+        };
+        payloads.push((dim, bytes));
+    }
+
+    let count = u16::try_from(payloads.len()).unwrap();
+    let mut ico = Vec::with_capacity(
+        6 + 16 * payloads.len() + payloads.iter().map(|(_, b)| b.len()).sum::<usize>(),
+    );
+    // ICONDIR header: reserved (0), type (1 = icon), image count.
+    ico.extend_from_slice(&[0, 0, 1, 0]);
+    ico.extend_from_slice(&count.to_le_bytes());
+
+    let mut offset = u32::try_from(6 + 16 * payloads.len()).unwrap();
+    for (dim, bytes) in &payloads {
+        let dim_byte = if *dim >= 256 { 0 } else { *dim as u8 };
+        let len = u32::try_from(bytes.len()).expect("icon PNG exceeds 4 GiB");
+        ico.extend_from_slice(&[dim_byte, dim_byte, 0, 0]);
+        ico.extend_from_slice(&1u16.to_le_bytes()); // color planes
+        ico.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
+        ico.extend_from_slice(&len.to_le_bytes());
+        ico.extend_from_slice(&offset.to_le_bytes());
+        offset = offset.checked_add(len).expect("icon size overflow");
+    }
+    for (_, bytes) in payloads {
+        ico.extend_from_slice(&bytes);
+    }
+    ico
+}
+
+fn parse_sdk_version(name: &str) -> Vec<u32> {
+    name.split('.')
+        .map(|part| part.parse::<u32>().unwrap_or(0))
+        .collect()
+}
+
 fn find_msvc_rc() -> Option<PathBuf> {
     let pf86 = env::var_os("ProgramFiles(x86)")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
     let bin_root = pf86.join(r"Windows Kits\10\bin");
-    let mut candidates: Vec<(String, PathBuf)> = fs::read_dir(bin_root)
+    let mut candidates: Vec<(Vec<u32>, PathBuf)> = fs::read_dir(bin_root)
         .ok()?
         .filter_map(|entry| {
             let entry = entry.ok()?;
             let name = entry.file_name().into_string().ok()?;
             let rc = entry.path().join(r"x64\rc.exe");
-            rc.is_file().then_some((name, rc))
+            rc.is_file().then_some((parse_sdk_version(&name), rc))
         })
         .collect();
     candidates.sort_by(|a, b| a.0.cmp(&b.0));

@@ -82,8 +82,10 @@ impl Render for TrackerWindow {
         let tracker = store.tracker();
         resize_height_if_needed(
             window,
+            cx,
             &mut self.sized_height,
             layout::window_height(tracker),
+            layout::MIN_WINDOW_HEIGHT,
         );
 
         let content = match tracker.tab() {

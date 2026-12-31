@@ -4,6 +4,11 @@ use crate::ui::theme::colors;
 use gpui::{prelude::*, *};
 use std::cell::Cell;
 
+fn thumb_length(height: Pixels, max: Pixels) -> Pixels {
+    let min_len = px(28.).min(height);
+    (height * (height / (height + max))).clamp(min_len, height)
+}
+
 pub(super) fn render(scroll: ScrollHandle) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -18,7 +23,7 @@ pub(super) fn render(scroll: ScrollHandle) -> impl IntoElement {
                 grip.read(cx).set(None);
                 return;
             }
-            let length = (height * (height / (height + max))).clamp(px(28.), height);
+            let length = thumb_length(height, max);
             let travel = height - length;
             if travel <= px(0.) {
                 grip.read(cx).set(None);
@@ -90,4 +95,18 @@ pub(super) fn render(scroll: ScrollHandle) -> impl IntoElement {
     .top_0()
     .bottom_0()
     .w(px(16.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::thumb_length;
+    use gpui::px;
+
+    #[test]
+    fn thumb_length_never_panics_when_viewport_is_shorter_than_min_thumb() {
+        assert_eq!(thumb_length(px(12.), px(200.)), px(12.));
+        assert_eq!(thumb_length(px(28.), px(200.)), px(28.));
+        assert_eq!(thumb_length(px(200.), px(10_000.)), px(28.));
+        assert_eq!(thumb_length(px(200.), px(200.)), px(100.));
+    }
 }

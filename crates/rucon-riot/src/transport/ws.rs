@@ -9,9 +9,9 @@ use native_tls::TlsConnector;
 use serde_json::Value;
 use std::{
     io::ErrorKind,
-    net::TcpStream,
+    net::{Shutdown, TcpStream},
     sync::{
-        Arc, RwLock,
+        Arc, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::Sender,
     },
@@ -24,6 +24,7 @@ use tungstenite::{
 
 const PRESENCE_EVENT: &str = "OnJsonApiEvent_chat_v4_presences";
 const SESSION_EVENT: &str = "OnJsonApiEvent_product-session_v1_external-sessions";
+const WS_POLL_READ_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Background WebSocket listener pushing instant presence/session invalidations.
 /// Dropping the watcher stops the listener thread cleanly.
@@ -39,6 +40,7 @@ struct WatchState {
     dirty: AtomicBool,
     epoch: AtomicU64,
     tracked: RwLock<Vec<String>>,
+    stream: Mutex<Option<TcpStream>>,
 }
 
 impl Drop for LocalWsWatcher {
@@ -53,6 +55,15 @@ impl Drop for LocalWsWatcher {
 impl LocalWsWatcher {
     pub(crate) fn cancel(&self) {
         self.state.stop.store(true, Ordering::Release);
+        if let Some(stream) = self
+            .state
+            .stream
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
     }
     pub(crate) fn track(&self, roster: &[&str]) {
         let mut ids = self.state.tracked.write().unwrap();
@@ -113,10 +124,14 @@ fn run_loop(
         dirty,
         epoch,
         tracked,
+        stream,
     } = state;
     let mut reported_connect_failure = false;
     while !stop.load(Ordering::Acquire) {
-        if let Some(mut socket) = connect(port, basic_auth, cfg.ws_timeout) {
+        if let Some((mut socket, handle)) = connect(port, basic_auth, cfg.ws_timeout) {
+            *stream
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = handle;
             reported_connect_failure = false;
             epoch.fetch_add(1, Ordering::AcqRel);
             connected.store(true, Ordering::Release);
@@ -132,6 +147,9 @@ fn run_loop(
                             && !dirty.swap(true, Ordering::AcqRel)
                             && wake.send(crate::Wake::Live).is_err()
                         {
+                            *stream
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                             return;
                         }
                     }
@@ -158,6 +176,9 @@ fn run_loop(
                     }
                 }
             }
+            *stream
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             connected.store(false, Ordering::Release);
         } else if !reported_connect_failure {
             reported_connect_failure = true;
@@ -174,14 +195,17 @@ fn run_loop(
     }
 }
 
+type WsStream = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>;
+
 fn connect(
     port: u16,
     basic_auth: &str,
     timeout: Duration,
-) -> Option<tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>> {
+) -> Option<(WsStream, Option<TcpStream>)> {
     let stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
     stream.set_read_timeout(Some(timeout)).ok()?;
     stream.set_write_timeout(Some(timeout)).ok()?;
+    let handle = stream.try_clone().ok();
 
     // Only the localhost Riot Client server uses a self-signed certificate.
     let tls = TlsConnector::builder()
@@ -200,7 +224,13 @@ fn connect(
     socket
         .send(Message::Text(format!(r#"[5,"{SESSION_EVENT}"]"#).into()))
         .ok()?;
-    Some(socket)
+    // Keep reads responsive during shutdown even if the peer does not echo FIN.
+    if let tungstenite::stream::MaybeTlsStream::NativeTls(tls) = socket.get_ref() {
+        let _ = tls
+            .get_ref()
+            .set_read_timeout(Some(timeout.min(WS_POLL_READ_TIMEOUT)));
+    }
+    Some((socket, handle))
 }
 
 /// Checks whether a WAMP message is a relevant Riot presence or session event.
@@ -270,5 +300,43 @@ mod tests {
             r#"[5,"OnJsonApiEvent_chat_v4_presences"]"#,
             &ids
         ));
+    }
+
+    #[test]
+    fn cancel_shutdown_unblocks_socket_read_immediately() {
+        use std::io::Read;
+        use std::net::TcpListener;
+        use std::time::Instant;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 8];
+            let _ = conn.read(&mut buf);
+        });
+
+        let mut reader = TcpStream::connect(addr).unwrap();
+        reader
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let state = Arc::new(WatchState {
+            stream: Mutex::new(Some(reader.try_clone().unwrap())),
+            ..Default::default()
+        });
+        let watcher = LocalWsWatcher {
+            worker: None,
+            state,
+        };
+        let start = Instant::now();
+        let blocker = thread::spawn(move || {
+            let mut buf = [0u8; 8];
+            let _ = reader.read(&mut buf);
+        });
+        thread::sleep(Duration::from_millis(30));
+        watcher.cancel();
+        blocker.join().unwrap();
+        assert!(start.elapsed() < Duration::from_millis(500));
+        drop(server);
     }
 }

@@ -15,7 +15,7 @@ use crate::{
         ranks::RankDirectory,
     },
     storage::{Catalog, DisplayModeWatcher, HistoryCacheStorage, MatchCacheStorage},
-    transport::{LocalWsWatcher, RiotClient},
+    transport::{LocalWsWatcher, RiotClient, is_safe_path_segment},
 };
 use live_match::CoreCache;
 use roster::{PartyMembership, Roster};
@@ -63,6 +63,8 @@ pub(crate) struct LiveSession {
     party_pending: Option<Receiver<Option<Party>>>,
     names_pending: Option<Receiver<()>>,
     names_dirty: bool,
+    names_resolved: bool,
+    next_name_check: Instant,
     presence_parties: HashMap<String, String>,
     pregame_id: Option<String>,
     core: Option<CoreCache>,
@@ -161,6 +163,8 @@ impl LiveSession {
             party_pending: None,
             names_pending: None,
             names_dirty: false,
+            names_resolved: true,
+            next_name_check: Instant::now(),
             presence_parties: HashMap::new(),
             pregame_id: None,
             core: None,
@@ -260,8 +264,10 @@ impl LiveSession {
     fn fetch(&mut self) -> Result<(Duration, bool)> {
         let ws_epoch = self.ws.epoch();
         if ws_epoch != self.ws_epoch {
+            if self.ws_epoch > 0 {
+                self.core = None;
+            }
             self.ws_epoch = ws_epoch;
-            self.core = None;
         }
         if self.catalog.read().unwrap().is_empty()
             && self.catalog_at.elapsed() > self.cfg.catalog_retry
@@ -334,6 +340,9 @@ impl LiveSession {
                 .retain_roster(&previous, self.roster.mode, &active, next.mode);
             self.names_pending = None;
             self.party_pending = None;
+            self.names_dirty = !next.players.is_empty();
+            self.names_resolved = next.players.is_empty();
+            self.next_name_check = Instant::now();
         }
         let parties = entries.parties(&self.client.puuid, presence.as_ref(), |id| {
             next.players.iter().any(|p| p.puuid.as_ref() == id)
@@ -353,13 +362,24 @@ impl LiveSession {
                 ..Default::default()
             };
             self.party_pending = None;
+            self.names_dirty = self.roster.phase != Phase::Waiting;
+            self.names_resolved = self.roster.phase == Phase::Waiting;
         }
-        if !party_id.is_empty() && self.party_pending.is_none() && self.party.members.is_empty() {
+        if !party_id.is_empty()
+            && is_safe_path_segment(party_id)
+            && self.party_pending.is_none()
+            && self.party.members.is_empty()
+        {
             let client = self.client.clone();
             let path = format!("/parties/v1/parties/{party_id}");
             self.party_pending = Some(self.careers.lookup(move || client.glz::<Party>(&path).ok()));
         }
-        self.names_dirty = self.roster.phase != Phase::Waiting;
+        if self.roster.phase != Phase::Waiting
+            && !self.names_resolved
+            && Instant::now() >= self.next_name_check
+        {
+            self.names_dirty = true;
+        }
         Ok((delay, changed))
     }
 
@@ -370,6 +390,7 @@ impl LiveSession {
                 Ok(Some(party)) => {
                     self.party.members = party.members.into_iter().map(|m| m.subject).collect();
                     self.names_dirty = true;
+                    self.names_resolved = false;
                     self.party_pending = None;
                     changed = true;
                 }
@@ -398,10 +419,23 @@ impl LiveSession {
         if !missing.is_empty() {
             let client = self.client.clone();
             let names = self.names.clone();
+            self.next_name_check = Instant::now() + self.cfg.name_retry_wait;
             self.names_pending = Some(
                 self.careers
                     .lookup(move || names.resolve_missing(&client, &missing)),
             );
+        } else {
+            let all_known = self
+                .roster
+                .players
+                .iter()
+                .filter(|p| !self.is_hidden(p))
+                .all(|p| self.names.get(&p.puuid).is_some());
+            if all_known {
+                self.names_resolved = true;
+            } else {
+                self.next_name_check = Instant::now() + self.cfg.name_retry_wait;
+            }
         }
         changed
     }

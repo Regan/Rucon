@@ -102,11 +102,20 @@ pub struct RiotSource;
 /// event loop exits even if a background receiver is still blocked.
 pub struct SessionGuard {
     mailbox: Arc<Mailbox>,
+    wake_slot: Arc<Mutex<Option<Sender<Wake>>>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Drop for SessionGuard {
     fn drop(&mut self) {
         self.mailbox.close();
+        if let Some(wake) = self
+            .wake_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            let _ = wake.send(Wake::Control);
+        }
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
         }
@@ -134,9 +143,13 @@ impl RiotSource {
 
         (
             RiotEvents { rx: rx.clone() },
-            RiotCommands { commands, wake_tx },
+            RiotCommands {
+                commands,
+                wake_tx: wake_tx.clone(),
+            },
             SessionGuard {
                 mailbox: rx,
+                wake_slot: wake_tx,
                 worker: Some(worker),
             },
         )

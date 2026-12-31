@@ -3,7 +3,7 @@ use crate::{
     config::RiotConfig,
     dto::match_data::MatchDetailsResponse,
     error::{Result, RiotError},
-    transport::{RiotClient, with_rate_limit_retry},
+    transport::{RiotClient, is_safe_path_segment, with_rate_limit_retry},
 };
 use rucon_core::HISTORY_LIMIT;
 use std::{
@@ -16,6 +16,9 @@ pub(crate) trait MatchProvider: Send + Sync {
 }
 impl MatchProvider for RiotClient {
     fn fetch(&self, id: &str) -> Result<MatchDetailsResponse> {
+        if !is_safe_path_segment(id) {
+            return Err(RiotError::NotFound);
+        }
         self.pd(&format!("/match-details/v1/matches/{id}"))
     }
 }

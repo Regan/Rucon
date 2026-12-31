@@ -12,7 +12,7 @@ use crate::{
     repositories::MatchRepository,
     services::ranks::RankDirectory,
     storage::{CachedMatch, MatchCacheStorage},
-    transport::{RiotClient, with_rate_limit_retry},
+    transport::{RiotClient, is_safe_path_segment, with_rate_limit_retry},
 };
 use queue::{DetailJob, Job, SharedQueue};
 use rucon_core::{HISTORY_LIMIT, Mode, Stats, summarize};
@@ -369,6 +369,16 @@ fn handle_history(
         return;
     }
     let puuid = &request.key.player.0;
+    if !is_safe_path_segment(puuid) {
+        if let Some(entry) = store.lock().unwrap().current(request) {
+            entry.loading_list = false;
+            if entry.stats == Stats::Loading {
+                entry.stats = Stats::Unavailable;
+            }
+            entry.updated = Instant::now();
+        }
+        return;
+    }
     let mode = request.key.mode;
     let list = with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, || {
         client.pd::<MatchHistoryResponse>(&format!(

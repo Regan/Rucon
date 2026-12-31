@@ -3,7 +3,7 @@
 
 use crate::{
     hotkey::{self, GlobalHotkey},
-    ui::{overlay::OverlayWindow, theme::layout},
+    ui::{components::clamp_height_to_work_area, overlay::OverlayWindow, theme::layout},
 };
 use gpui::{prelude::*, *};
 use rucon_core::{
@@ -192,7 +192,8 @@ impl AppStore {
             return;
         }
         self.opening_overlay = true;
-        let (width, height) = layout::overlay_size(&self.tracker);
+        let (width, raw_height) = layout::overlay_size(&self.tracker);
+        let height = clamp_height_to_work_area(raw_height, 190., cx.primary_display());
         let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         let store = cx.entity();
         let initial_height = height as u32;
@@ -221,6 +222,9 @@ impl AppStore {
                     } else {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }
+                } else {
+                    let _ = store.overlay.dismiss();
+                    cx.notify();
                 }
             });
         })

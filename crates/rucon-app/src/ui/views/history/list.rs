@@ -113,7 +113,7 @@ pub(super) fn render_list(
 fn history_card(entry: &HistoryEntry, i: usize, cx: &Context<TrackerWindow>) -> Stateful<Div> {
     let (outcome_text, accent) = outcome_style(entry.outcome, false);
     let [k, d, a] = entry.local_kda;
-    let kd = f32::from(k) / f32::from(d.max(1));
+    let kd = entry.local_kd();
     let hs = format_hs(entry.local_hs);
 
     let score_el = if entry.mode.is_ffa() {

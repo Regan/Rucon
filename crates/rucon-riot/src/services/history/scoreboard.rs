@@ -10,11 +10,20 @@ use rucon_core::{
 };
 use std::{cmp::Reverse, collections::HashMap};
 
+pub(super) fn rank_summary_would_change(
+    mut rank: Option<RankTier>,
+    mut rr: Option<u16>,
+    summary: RankSummary,
+) -> bool {
+    apply_rank_summary(&mut rank, &mut rr, summary)
+}
+
 pub(super) fn apply_rank_summary(
     rank: &mut Option<RankTier>,
     rr: &mut Option<u16>,
     summary: RankSummary,
-) {
+) -> bool {
+    let before = (*rank, *rr);
     if let Some(current) = summary.rank
         && (rank.is_none() || (*rank == Some(RankTier::UNRATED) && current.is_ranked()))
     {
@@ -23,6 +32,7 @@ pub(super) fn apply_rank_summary(
     if rank.is_some_and(RankTier::is_ranked) && summary.rr.is_some() {
         *rr = summary.rr;
     }
+    (*rank, *rr) != before
 }
 
 pub(super) fn set_player_rank(entry: &mut HistoryEntry, puuid: &str, summary: RankSummary) {

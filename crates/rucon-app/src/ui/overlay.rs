@@ -53,7 +53,7 @@ impl Render for OverlayWindow {
         let store_ref = self.store.read(cx);
         let tracker = store_ref.tracker();
         let (_, target_height) = layout::overlay_size(tracker);
-        resize_height_if_needed(window, &mut self.sized_height, target_height);
+        resize_height_if_needed(window, cx, &mut self.sized_height, target_height, 190.);
 
         let data = tracker.game();
         let phase = data.phase;

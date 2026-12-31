@@ -10,6 +10,7 @@ use crate::{
         presence::Presence,
     },
     error::{Result, RiotError},
+    transport::is_safe_path_segment,
 };
 use rucon_core::{Mode, Phase, RankTier};
 use std::time::Instant;
@@ -52,11 +53,15 @@ impl LiveSession {
                 .client
                 .glz::<MatchRef>(&format!("/pregame/v1/players/{}", self.client.puuid))
             {
-                Ok(r) => r.match_id,
-                Err(RiotError::NotFound) => return Ok(None),
+                Ok(r) if is_safe_path_segment(&r.match_id) => r.match_id,
+                Ok(_) | Err(RiotError::NotFound) => return Ok(None),
                 Err(e) => return Err(e),
             },
         };
+        if !is_safe_path_segment(&id) {
+            self.pregame_id = None;
+            return Ok(None);
+        }
         let game: PregameMatch = match self.client.glz(&format!("/pregame/v1/matches/{id}")) {
             Ok(g) => g,
             Err(RiotError::NotFound) => {
@@ -128,8 +133,8 @@ impl LiveSession {
             .client
             .glz::<MatchRef>(&format!("/core-game/v1/players/{}", self.client.puuid))
         {
-            Ok(r) => r.match_id,
-            Err(RiotError::NotFound) => return Ok(None),
+            Ok(r) if is_safe_path_segment(&r.match_id) => r.match_id,
+            Ok(_) | Err(RiotError::NotFound) => return Ok(None),
             Err(e) => return Err(e),
         };
         let game: CoreGameMatch = match self.client.glz(&format!("/core-game/v1/matches/{id}")) {

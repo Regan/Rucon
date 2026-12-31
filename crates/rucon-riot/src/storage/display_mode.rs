@@ -27,10 +27,14 @@ enum Source {
 }
 
 pub(crate) struct DisplayModeWatcher {
+    config_root: PathBuf,
+    account_puuid: Option<String>,
+    account_source: Source,
     candidates: Vec<(Source, PathBuf)>,
     watcher: Option<notify::RecommendedWatcher>,
     watch_poll: Duration,
     dirty: Arc<AtomicBool>,
+    rescan: Arc<AtomicBool>,
     next_check: Instant,
     cached: Option<(PathBuf, SystemTime, u64, DisplayMode)>,
 }
@@ -48,7 +52,7 @@ impl DisplayModeWatcher {
         };
         add_folder(Source::Fallback, config_root);
 
-        let (puuid, source) = match account {
+        let (account_puuid, account_source) = match account {
             Some((puuid, region)) if !puuid.is_empty() => {
                 if !region.is_empty() {
                     let folder = format!("{puuid}-{}", region.to_ascii_lowercase());
@@ -59,30 +63,49 @@ impl DisplayModeWatcher {
             _ => (read_last_known_user(config_root), Source::Fallback),
         };
 
-        // Also discover `<puuid>-*` folders in case the account folder suffix differs from `region`
-        // (e.g. `latam`/`br` accounts stored under another shard suffix, or offline `LastKnownUser`).
-        if let Some(puuid) = puuid {
-            let prefix = format!("{}-", puuid.to_ascii_lowercase());
-            if let Ok(entries) = fs::read_dir(config_root) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name();
-                    let Some(name) = name.to_str() else {
-                        continue;
-                    };
-                    if name.to_ascii_lowercase().starts_with(&prefix) {
-                        add_folder(source, &entry.path());
-                    }
-                }
-            }
-        }
-
-        Self {
+        let mut watcher = Self {
+            config_root: config_root.to_path_buf(),
+            account_puuid,
+            account_source,
             candidates,
             cached: None,
             watcher: None,
             watch_poll: Duration::from_secs(3),
             dirty: Arc::new(AtomicBool::new(true)),
+            rescan: Arc::new(AtomicBool::new(false)),
             next_check: Instant::now(),
+        };
+        watcher.scan_account_dirs();
+        watcher
+    }
+
+    /// Discovers `<puuid>-*` folders in case the account folder suffix differs from `region`
+    /// (e.g. `latam`/`br` accounts stored under another shard suffix, offline `LastKnownUser`,
+    /// or folders created mid-session).
+    fn scan_account_dirs(&mut self) {
+        let Some(puuid) = self.account_puuid.as_deref() else {
+            return;
+        };
+        let prefix = format!("{}-", puuid.to_ascii_lowercase());
+        if let Ok(entries) = fs::read_dir(&self.config_root) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                if name.to_ascii_lowercase().starts_with(&prefix) {
+                    for platform in ["WindowsClient", "Windows"] {
+                        let path = entry.path().join(platform).join("GameUserSettings.ini");
+                        if !self
+                            .candidates
+                            .iter()
+                            .any(|(_, existing)| *existing == path)
+                        {
+                            self.candidates.push((self.account_source, path));
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -104,20 +127,26 @@ impl DisplayModeWatcher {
     ) {
         self.watch_poll = watch_poll;
         let dirty = self.dirty.clone();
+        let rescan = self.rescan.clone();
         let Ok(mut watcher) =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                let relevant = match event {
+                let (relevant, needs_rescan) = match event {
                     Ok(event) => {
-                        !event.kind.is_access()
-                            && (event.need_rescan()
+                        let rescan = event.need_rescan() || event.kind.is_create();
+                        let relevant = !event.kind.is_access()
+                            && (rescan
                                 || event.paths.iter().any(|p| {
                                     p.file_name().is_some_and(|f| {
                                         f.eq_ignore_ascii_case("GameUserSettings.ini")
                                     })
-                                }))
+                                }));
+                        (relevant, rescan)
                     }
-                    Err(_) => true,
+                    Err(_) => (true, true),
                 };
+                if needs_rescan {
+                    rescan.store(true, Ordering::Release);
+                }
                 if relevant && !dirty.swap(true, Ordering::AcqRel) {
                     let _ = wake.send(crate::Wake::Control);
                 }
@@ -141,6 +170,9 @@ impl DisplayModeWatcher {
                 return self.cached.as_ref().map_or(DisplayMode::Unknown, |v| v.3);
             }
             self.next_check = Instant::now() + self.watch_poll;
+        }
+        if self.rescan.swap(false, Ordering::AcqRel) || self.cached.is_none() {
+            self.scan_account_dirs();
         }
         let mut stats: Vec<_> = self
             .candidates
@@ -458,6 +490,34 @@ FullscreenMode=2
         )
         .unwrap();
         assert_eq!(watcher.poll(), DisplayMode::Fullscreen);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn discovers_account_folder_created_after_watcher_start() {
+        let root = std::env::temp_dir().join(format!("rucon-late-dir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let shared = root.join("WindowsClient");
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(
+            shared.join("GameUserSettings.ini"),
+            "[/Script/ShooterGame.ShooterGameUserSettings]\nFullscreenMode=2\n",
+        )
+        .unwrap();
+
+        let mut watcher = DisplayModeWatcher::new(&root, Some(("abc", "latam")));
+        assert_eq!(watcher.poll(), DisplayMode::Windowed);
+
+        let shard_dir = root.join("abc-na/WindowsClient");
+        fs::create_dir_all(&shard_dir).unwrap();
+        fs::write(
+            shard_dir.join("GameUserSettings.ini"),
+            "[/Script/ShooterGame.ShooterGameUserSettings]\nFullscreenMode=1\n",
+        )
+        .unwrap();
+        watcher.rescan.store(true, Ordering::Release);
+        assert_eq!(watcher.poll(), DisplayMode::WindowedFullscreen);
 
         let _ = fs::remove_dir_all(&root);
     }

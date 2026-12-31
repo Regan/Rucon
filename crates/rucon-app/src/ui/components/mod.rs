@@ -38,14 +38,37 @@ pub(crate) fn format_hs(hs: Option<u8>) -> String {
     hs.map_or_else(|| "—".into(), |h| format!("{h}%"))
 }
 
-/// Resizes `window` vertically whenever the rounded target height changes.
-pub(crate) fn resize_height_if_needed(window: &mut Window, sized_height: &mut u32, target: f32) {
-    let key = target as u32;
+/// Clamps `target` vertically to fit within a display's usable work area.
+pub(crate) fn clamp_height_to_work_area(
+    target: f32,
+    min_height: f32,
+    display: Option<std::rc::Rc<dyn PlatformDisplay>>,
+) -> f32 {
+    let Some(display) = display else {
+        return target;
+    };
+    let usable = f32::from(display.visible_bounds().size.height);
+    if usable <= 0. {
+        return target;
+    }
+    target.min((usable - 48.).max(min_height))
+}
+
+/// Resizes `window` vertically whenever the display-clamped target height changes.
+pub(crate) fn resize_height_if_needed(
+    window: &mut Window,
+    cx: &App,
+    sized_height: &mut u32,
+    target: f32,
+    min_height: f32,
+) {
+    let clamped = clamp_height_to_work_area(target, min_height, window.display(cx));
+    let key = clamped as u32;
     if key != *sized_height {
         *sized_height = key;
         if !window.is_maximized() && !window.is_fullscreen() {
             let width = window.viewport_size().width;
-            window.resize(size(width, px(target)));
+            window.resize(size(width, px(clamped)));
         }
     }
 }

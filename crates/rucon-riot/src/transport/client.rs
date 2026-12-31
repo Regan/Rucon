@@ -28,9 +28,18 @@ struct Tokens {
     fetched: Option<Instant>,
 }
 
+/// Returns `true` when `id` is safe to interpolate into a single URL path segment.
+pub(crate) fn is_safe_path_segment(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 pub(crate) struct RiotClient {
     local: Agent,
     remote: Agent,
+    public: Agent,
     port: u16,
     basic: String,
     token_lifetime: Duration,
@@ -45,8 +54,9 @@ impl RiotClient {
     pub(crate) fn connect(paths: &AppPaths, cfg: &RiotConfig) -> Result<Self> {
         let lockfile = Lockfile::read(&paths.lockfile)?;
         let mut client = Self {
-            local: build_agent(true, cfg.local_timeout),
-            remote: build_agent(false, cfg.remote_timeout),
+            local: build_agent(true, cfg.connect_timeout, cfg.local_timeout),
+            remote: build_agent(false, cfg.connect_timeout, cfg.remote_timeout),
+            public: build_agent(false, cfg.connect_timeout, cfg.public_timeout),
             port: lockfile.port,
             basic: lockfile.basic_auth_header(),
             token_lifetime: cfg.token_lifetime,
@@ -143,7 +153,7 @@ impl RiotClient {
     }
 
     pub(crate) fn public<T: DeserializeOwned>(&self, url: &str) -> Result<T> {
-        decode_response(self.remote.get(url).call()?, url)
+        decode_response(self.public.get(url).call()?, url)
     }
 
     fn fetch_tokens(&self) -> Result<(Tokens, String)> {
@@ -225,7 +235,7 @@ fn map_local_session_err(err: RiotError) -> RiotError {
     }
 }
 
-fn build_agent(local: bool, timeout: Duration) -> Agent {
+fn build_agent(local: bool, connect_timeout: Duration, timeout: Duration) -> Agent {
     let tls = TlsConfig::builder()
         .provider(TlsProvider::NativeTls)
         .root_certs(RootCerts::PlatformVerifier)
@@ -235,6 +245,7 @@ fn build_agent(local: bool, timeout: Duration) -> Agent {
     Agent::config_builder()
         .tls_config(tls)
         .http_status_as_error(false)
+        .timeout_connect(Some(connect_timeout))
         .timeout_global(Some(timeout))
         .user_agent("ShooterGame/13 Windows/10.0.19043.1.256.64bit")
         .build()
@@ -327,5 +338,15 @@ mod tests {
         let mut expired = tokens;
         expired.fetched = None;
         assert!(expired.fetched.is_none());
+    }
+
+    #[test]
+    fn validates_url_path_segments() {
+        assert!(is_safe_path_segment("ddbad91f-b924-4059-8260-1fd841445d9d"));
+        assert!(is_safe_path_segment("abc_123-XYZ"));
+        assert!(!is_safe_path_segment(""));
+        assert!(!is_safe_path_segment("../admin"));
+        assert!(!is_safe_path_segment("id?foo=bar"));
+        assert!(!is_safe_path_segment("id/sub"));
     }
 }

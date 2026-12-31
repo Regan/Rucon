@@ -17,8 +17,8 @@ use crate::{
     storage::{Catalog, HistoryCacheStorage},
     transport::{RiotClient, with_rate_limit_retry},
 };
-use rucon_core::{HistoryEntry, HistoryState, Mode, RankTier};
-use scoreboard::{apply_rank_summary, build_entry, set_player_rank};
+use rucon_core::{HistoryEntry, HistoryState, Mode};
+use scoreboard::{apply_rank_summary, build_entry, rank_summary_would_change, set_player_rank};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -248,12 +248,17 @@ fn fetch_all(
             return;
         }
         // Keep the cached record and visible scoreboard on the same revision.
-        // Later rank lookups can then update one copy without losing local RR.
+        // Avoid cloning the entire entry when cached ranks already match.
         let cached = shared.cache.lock().unwrap().get_mut(&id).map(|entry| {
-            apply_cached_ranks(ranks, Arc::make_mut(entry), local_summary);
-            entry.clone()
+            let dirty = if cached_ranks_would_change(ranks, entry, local_summary) {
+                apply_cached_ranks(ranks, Arc::make_mut(entry), local_summary)
+            } else {
+                false
+            };
+            (entry.clone(), dirty)
         });
-        if let Some(cached) = cached {
+        if let Some((cached, dirty)) = cached {
+            cache_dirty |= dirty;
             entries.push(cached);
             unpushed_cache_hits = true;
             continue;
@@ -384,9 +389,7 @@ fn hydrate_match_ranks(
         entry
             .players
             .iter()
-            .filter(|p| {
-                p.rank.is_none() || (p.rr.is_none() && p.rank.is_some_and(RankTier::is_ranked))
-            })
+            .filter(|p| p.needs_rank_hydration())
             .map(|p| p.puuid.clone())
             .collect()
     };
@@ -437,13 +440,34 @@ fn hydrate_match_ranks(
     }
 }
 
+fn cached_ranks_would_change(
+    ranks: &RankDirectory,
+    entry: &HistoryEntry,
+    local_summary: Option<RankSummary>,
+) -> bool {
+    if let Some(summary) = local_summary
+        && rank_summary_would_change(entry.local_rank, entry.local_rr, summary)
+    {
+        return true;
+    }
+    entry.players.iter().any(|p| {
+        let summary = if p.local {
+            local_summary
+        } else {
+            ranks.get(&p.puuid)
+        };
+        summary.is_some_and(|s| rank_summary_would_change(p.rank, p.rr, s))
+    })
+}
+
 fn apply_cached_ranks(
     ranks: &RankDirectory,
     entry: &mut HistoryEntry,
     local_summary: Option<RankSummary>,
-) {
+) -> bool {
+    let mut changed = false;
     if let Some(summary) = local_summary {
-        apply_rank_summary(&mut entry.local_rank, &mut entry.local_rr, summary);
+        changed |= apply_rank_summary(&mut entry.local_rank, &mut entry.local_rr, summary);
     }
     for p in &mut entry.players {
         let summary = if p.local {
@@ -452,9 +476,10 @@ fn apply_cached_ranks(
             ranks.get(&p.puuid)
         };
         if let Some(summary) = summary {
-            apply_rank_summary(&mut p.rank, &mut p.rr, summary);
+            changed |= apply_rank_summary(&mut p.rank, &mut p.rr, summary);
         }
     }
+    changed
 }
 
 fn hydrate_names(client: &RiotClient, names: &NameDirectory, entry: &mut HistoryEntry) {

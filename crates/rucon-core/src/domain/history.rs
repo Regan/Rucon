@@ -40,6 +40,11 @@ impl ScoreboardPlayer {
     pub fn kd(&self) -> f32 {
         f32::from(self.kills) / f32::from(self.deaths.max(1))
     }
+
+    #[must_use]
+    pub const fn needs_rank_hydration(&self) -> bool {
+        self.rank.is_none() || (self.rr.is_none() && matches!(self.rank, Some(t) if t.is_ranked()))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -65,6 +70,11 @@ pub struct HistoryEntry {
 impl HistoryEntry {
     pub fn team(&self, teammate: bool) -> impl Iterator<Item = &ScoreboardPlayer> {
         self.players.iter().filter(move |p| p.teammate == teammate)
+    }
+
+    #[must_use]
+    pub fn local_kd(&self) -> f32 {
+        f32::from(self.local_kda[0]) / f32::from(self.local_kda[1].max(1))
     }
 
     /// Tracker.gg match report URL for this match, if it has a non-empty ID.
