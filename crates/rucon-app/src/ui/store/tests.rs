@@ -287,8 +287,9 @@ fn auto_show_switch_toggles_without_opening_the_popup(cx: &mut TestAppContext) {
     let mut view = VisualTestContext::from_window(main.into(), cx);
     let enabled = || store.read_with(cx, |s, _| s.overlay.auto_enabled());
     assert!(enabled());
-    // Header tab order: tab-live (1), tab-history (2), toggle-overlay (3), toggle-auto-overlay (4).
-    for _ in 0..4 {
+    // While disconnected, toggle-overlay is non-actionable so tab order is:
+    // tab-live (1), tab-history (2), toggle-auto-overlay (3).
+    for _ in 0..3 {
         view.update(gpui::Window::focus_next);
     }
     view.simulate_keystrokes("space");
@@ -303,6 +304,21 @@ fn auto_show_switch_toggles_without_opening_the_popup(cx: &mut TestAppContext) {
     view.simulate_click(label, Modifiers::default());
     assert!(enabled());
     assert_eq!(cx.windows(), vec![main.into()]);
+
+    // In Fullscreen or Windowed mode, the Auto-show switch is disabled and ignores clicks.
+    store.update(cx, |s, cx| {
+        s.receive_update(
+            Update {
+                connection: Connection::Connected,
+                display_mode: DisplayMode::Fullscreen,
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    view.run_until_parked();
+    view.simulate_click(label, Modifiers::default());
+    assert!(store.read_with(cx, |s, _| s.overlay.auto_enabled()));
 }
 
 #[gpui::test]

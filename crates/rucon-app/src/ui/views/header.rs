@@ -37,76 +37,74 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
         }),
     );
 
-    let overlay_controls: AnyElement = if overlay.supported() {
-        let shortcut = store.hotkey_label();
-        let overlay_label: SharedString = match shortcut {
-            Some(hk) => format!("Overlay ({hk})").into(),
-            None => "Overlay".into(),
-        };
-        let overlay_tip = if !overlay.connected() {
-            "Start VALORANT in Windowed Fullscreen to use the in-game overlay and shortcut."
-                .to_owned()
-        } else if !overlay.game_focused() {
-            match (overlay.armed(), shortcut) {
-                (true, Some(hk)) => format!(
-                    "Overlay ready ({hk}) — will appear when you switch back to VALORANT. Click to hide."
-                ),
-                (false, Some(hk)) => format!(
-                    "Click or press {hk} in VALORANT to show the overlay. Hides automatically when you tab out."
-                ),
-                (true, None) => {
-                    "Overlay ready — will appear when you switch back to VALORANT. Click to hide."
-                        .into()
+    let shortcut = store.hotkey_label();
+    let overlay_label: SharedString = match shortcut {
+        Some(hk) => format!("Overlay ({hk})").into(),
+        None => "Overlay".into(),
+    };
+    let overlay_controls = if overlay.supported() {
+        let overlay_btn: AnyElement = if overlay.connected() {
+            let overlay_tip = if !overlay.game_focused() {
+                match (overlay.armed(), shortcut) {
+                    (true, Some(hk)) => format!(
+                        "Overlay ready ({hk}) — will appear when you switch back to VALORANT. Click to hide."
+                    ),
+                    (false, Some(hk)) => format!(
+                        "Click or press {hk} in VALORANT to show the overlay. Hides automatically when you tab out."
+                    ),
+                    (true, None) => {
+                        "Overlay ready — will appear when you switch back to VALORANT. Click to hide."
+                            .into()
+                    }
+                    (false, None) => {
+                        "Click to show the overlay when you switch back to VALORANT. Hides automatically when you tab out."
+                            .into()
+                    }
                 }
-                (false, None) => {
-                    "Click to show the overlay when you switch back to VALORANT. Hides automatically when you tab out."
-                        .into()
+            } else {
+                match shortcut {
+                    Some(hk) => format!(
+                        "Toggle always-on-top roster overlay ({hk}). Hides automatically when you tab out of VALORANT."
+                    ),
+                    None => {
+                        "Toggle always-on-top roster overlay. Hides automatically when you tab out of VALORANT."
+                            .into()
+                    }
                 }
-            }
+            };
+            button("toggle-overlay", overlay_label, overlay.armed())
+                .tooltip(move |_, cx| tooltip_view("In-Game Overlay", overlay_tip.clone(), cx))
+                .on_click(cx.listener(|window, _, _, cx| window.toggle_overlay(cx)))
+                .into_any_element()
         } else {
-            match shortcut {
-                Some(hk) => format!(
-                    "Toggle always-on-top roster overlay ({hk}). Hides automatically when you tab out of VALORANT."
-                ),
-                None => {
-                    "Toggle always-on-top roster overlay. Hides automatically when you tab out of VALORANT."
-                        .into()
-                }
-            }
+            disabled_overlay_button(
+                overlay_label,
+                "In-Game Overlay",
+                "Start VALORANT in Windowed Fullscreen to use the in-game overlay and shortcut.",
+            )
+            .into_any_element()
         };
-        let overlay_btn = button("toggle-overlay", overlay_label, overlay.armed())
-            .tooltip(move |_, cx| tooltip_view("In-Game Overlay", overlay_tip.clone(), cx))
-            .on_click(cx.listener(|window, _, _, cx| window.toggle_overlay(cx)));
 
         row()
             .gap(px(10.))
             .child(overlay_btn)
-            .child(auto_overlay_switch(overlay.auto_enabled(), cx))
-            .into_any_element()
+            .child(auto_overlay_switch(overlay.auto_enabled(), None, cx))
     } else {
         let mode_label = tracker.display_mode().label();
         let tip_title = format!("Overlay disabled in {mode_label} mode");
+        let tip_body = "Set VALORANT to Windowed Fullscreen to enable the overlay and shortcut. Rucon detects the change automatically.";
         row()
-            .id("overlay-disabled")
-            .focusable()
-            .tab_index(0)
-            .justify_center()
-            .h(px(30.))
-            .px(px(12.))
-            .rounded(px(5.))
-            .border_1()
-            .border_color(rgb(colors::WARN_BORDER))
-            .bg(rgb(colors::WARN_BG))
-            .focus_visible(|s| s.border_color(rgb(colors::ACCENT_MINT)))
-            .tooltip(move |_, cx| {
-                tooltip_view(
-                    tip_title.clone(),
-                    "Set VALORANT to Windowed Fullscreen to enable the overlay and shortcut. Rucon detects the change automatically.",
-                    cx,
-                )
-            })
-            .child(bold("Overlay off", 12., colors::ACCENT_GOLD))
-            .into_any_element()
+            .gap(px(10.))
+            .child(disabled_overlay_button(
+                overlay_label,
+                tip_title.clone(),
+                tip_body,
+            ))
+            .child(auto_overlay_switch(
+                overlay.auto_enabled(),
+                Some((tip_title, tip_body)),
+                cx,
+            ))
     };
 
     row()
@@ -157,11 +155,48 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
         )
 }
 
-fn auto_overlay_switch(enabled: bool, cx: &Context<TrackerWindow>) -> Stateful<Div> {
-    let (track, knob) = if enabled {
-        (colors::ACCENT_MINT, colors::BG_APP)
+fn disabled_overlay_button(
+    title: SharedString,
+    tip_title: impl Into<SharedString>,
+    tip_body: &'static str,
+) -> Stateful<Div> {
+    let tip_title = tip_title.into();
+    row()
+        .id("toggle-overlay-disabled")
+        .role(Role::Button)
+        .justify_center()
+        .h(px(30.))
+        .px(px(13.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(rgb(colors::BORDER_SUBTLE))
+        .bg(rgb(colors::BG_APP))
+        .opacity(0.45)
+        .cursor_default()
+        .tooltip(move |_, cx| tooltip_view(tip_title.clone(), tip_body, cx))
+        .child(bold(title, 12., colors::TEXT_MUTED))
+}
+
+fn auto_overlay_switch(
+    enabled: bool,
+    disabled_reason: Option<(String, &'static str)>,
+    cx: &Context<TrackerWindow>,
+) -> Stateful<Div> {
+    let disabled = disabled_reason.is_some();
+    let (track, knob, text_color) = if disabled {
+        (
+            colors::BORDER_SUBTLE,
+            colors::TEXT_MUTED,
+            colors::TEXT_MUTED,
+        )
+    } else if enabled {
+        (colors::ACCENT_MINT, colors::BG_APP, colors::TEXT_PRIMARY)
     } else {
-        (colors::BTN_BORDER_ACTIVE, colors::TEXT_PRIMARY)
+        (
+            colors::BTN_BORDER_ACTIVE,
+            colors::TEXT_PRIMARY,
+            colors::TEXT_PRIMARY,
+        )
     };
     let switch = row()
         .w(px(32.))
@@ -173,27 +208,43 @@ fn auto_overlay_switch(enabled: bool, cx: &Context<TrackerWindow>) -> Stateful<D
         .child(div().size(px(12.)).rounded_full().bg(rgb(knob)));
 
     const LABEL: &str = "Auto-show overlay";
-    row()
-        .id("toggle-auto-overlay")
+    let base = row()
+        .id(if disabled {
+            "toggle-auto-overlay-disabled"
+        } else {
+            "toggle-auto-overlay"
+        })
         .role(Role::Switch)
         .aria_label(LABEL)
-        .aria_toggled(if enabled { Toggled::True } else { Toggled::False })
-        .focusable()
-        .tab_index(0)
+        .aria_toggled(if enabled {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
         .h(px(30.))
         .px(px(5.))
         .gap(px(8.))
         .rounded(px(5.))
         .border_1()
         .border_color(rgba(0x0000_0000))
+        .child(label(LABEL, 13., text_color))
+        .child(switch);
+
+    if let Some((tip_title, tip_body)) = disabled_reason {
+        return base
+            .opacity(0.45)
+            .cursor_default()
+            .tooltip(move |_, cx| tooltip_view(tip_title.clone(), tip_body, cx));
+    }
+
+    base.focusable()
+        .tab_index(0)
         .cursor_pointer()
         .hover(|s| s.bg(rgb(colors::BTN_BG_PRESSED)))
         .focus_visible(|s| {
             s.border_color(rgb(colors::ACCENT_MINT))
                 .bg(rgb(colors::BTN_BG_HOVER))
         })
-        .child(label(LABEL, 13., colors::TEXT_PRIMARY))
-        .child(switch)
         .tooltip(|_, cx| tooltip_view(
             LABEL,
             "Open the overlay automatically during agent select and match loading while VALORANT is focused.",

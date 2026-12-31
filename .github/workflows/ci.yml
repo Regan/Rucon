@@ -59,7 +59,7 @@ jobs:
                 }
               }
             }
-            return $slugs
+            return ,$slugs
           }
           $files = @('README.md') + @(Get-ChildItem docs -Filter '*.md' -File | ForEach-Object { $_.FullName })
           $anchorCache = @{}

@@ -44,6 +44,22 @@ impl TrackerWindow {
             }
         })
         .detach();
+        // When the desktop window becomes active, immediately clear VALORANT focus
+        // (eliminating the 150ms poll lag) and apply any deferred height resize.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.store.update(cx, |s, cx| s.on_game_focus(false, cx));
+                let target = layout::window_height(this.tracker(cx));
+                resize_height_if_needed(
+                    window,
+                    cx,
+                    &mut this.sized_height,
+                    target,
+                    layout::MIN_WINDOW_HEIGHT,
+                );
+            }
+        })
+        .detach();
         let close_store = store.clone();
         window.on_window_should_close(cx, move |_, cx| {
             close_store.update(cx, AppStore::on_main_window_closed);
@@ -108,9 +124,9 @@ impl Render for TrackerWindow {
             self.last_main_view = (tracker.tab(), tracker.selected_match().map(str::to_owned));
             self.main_scroll.set_offset(point(px(0.), px(0.)));
         }
-        // Avoid calling Win32 `SetWindowPos` on an inactive main window while the
-        // overlay is active, which could otherwise steal focus from the overlay.
-        if !store.overlay().visible() || window.is_window_active() {
+        // Only call Win32 `SetWindowPos` while this desktop window is active so background
+        // phase updates or `Alt+T` overlay dismissals never raise Rucon over VALORANT.
+        if window.is_window_active() {
             resize_height_if_needed(
                 window,
                 cx,

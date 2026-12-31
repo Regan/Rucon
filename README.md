@@ -180,9 +180,10 @@ Check the top right of the desktop window. You can keep the live roster open in 
 | What you see | What to do |
 |---|---|
 | **Auto-show overlay** switched off | Click **Overlay** or use the shortcut shown on the button. Turn the switch on to open the roster automatically at the next agent select or match loading screen. |
-| **Overlay off** | VALORANT is running in **Fullscreen** or **Windowed**. In **Settings → Video → General**, set **Display Mode** to **Windowed Fullscreen**. Rucon detects the change and restores the controls automatically. |
+| **Overlay** and **Auto-show overlay** dimmed with an amber banner | VALORANT is running in **Fullscreen** or **Windowed**. In **Settings → Video → General**, set **Display Mode** to **Windowed Fullscreen**. Rucon detects the change and re-enables the controls automatically. |
+| VALORANT tabbed out or closed | The overlay stays hidden while VALORANT does not have focus. Click **Overlay** in the header or tray to arm it for when you switch back. |
 
-Click **×** at the right end of the amber banner to dismiss the warning. The **Overlay off** indicator stays visible. Changing tabs or joining a match keeps the banner dismissed. It can return when the display mode changes or you restart Rucon.
+Click **×** at the right end of the amber banner to dismiss the warning. The overlay controls stay disabled until VALORANT switches back to **Windowed Fullscreen**. Changing tabs or joining a match keeps the banner dismissed; it returns if the display mode changes again or you restart Rucon.
 
 <details>
   <summary><b>Auto-show switched off · manual controls available</b></summary>

@@ -165,8 +165,10 @@ impl DisplayModeWatcher {
         }
     }
 
-    /// Shared settings may be saved again as a match loads. A newer timestamp
-    /// only wins between equally authoritative files, never across accounts.
+    /// Picks the newest readable settings file across the active account and the
+    /// machine-wide `WindowsClient/GameUserSettings.ini` (breaking equal-mtime ties
+    /// in favor of the active account). VALORANT writes live Video Settings changes
+    /// directly to `WindowsClient/GameUserSettings.ini` before syncing `<puuid>-*`.
     pub(crate) fn poll(&mut self) -> DisplayMode {
         let notified = self.dirty.swap(false, Ordering::AcqRel);
         if self.watcher.is_some() {
@@ -197,7 +199,7 @@ impl DisplayModeWatcher {
             return DisplayMode::Unknown;
         }
 
-        stats.sort_by_key(|&(source, _, mtime, _)| (source, std::cmp::Reverse(mtime)));
+        stats.sort_by_key(|&(source, _, mtime, _)| (std::cmp::Reverse(mtime), source));
 
         for (_, path, mtime, len) in stats {
             if !notified
@@ -239,15 +241,16 @@ fn read_last_known_user(config_root: &Path) -> Option<String> {
     None
 }
 
-/// Parses `FullscreenMode` from Unreal Engine's `[/Script/ShooterGame.ShooterGameUserSettings]`.
+/// Parses `FullscreenMode` and `LastConfirmedFullscreenMode` from Unreal Engine's
+/// `[/Script/ShooterGame.ShooterGameUserSettings]`.
 ///
 /// Unreal Engine omits `FullscreenMode=0` (FullScreen) when saving because `0` is the C++
-/// default value, even while `LastConfirmedFullscreenMode` or `PreferredFullscreenMode` may
-/// still hold a previous non-zero value. When the section contains video settings keys and
-/// `FullscreenMode` is absent, the configured mode is `DisplayMode::Fullscreen`.
+/// default value — and in VALORANT's per-account INI it can also leave a stale earlier
+/// `FullscreenMode=1` line in place while updating `LastConfirmedFullscreenMode=0` (or `2`).
 fn parse_display_mode(ini: &str) -> DisplayMode {
     let mut in_section = false;
     let mut explicit = None;
+    let mut last_confirmed = None;
     let mut has_video_settings = false;
 
     for raw_line in ini.lines() {
@@ -267,21 +270,33 @@ fn parse_display_mode(ini: &str) -> DisplayMode {
         };
         match key.trim() {
             "FullscreenMode" => explicit = value.trim().parse::<u8>().ok(),
-            "LastConfirmedFullscreenMode"
-            | "PreferredFullscreenMode"
-            | "ResolutionSizeX"
-            | "ResolutionSizeY" => has_video_settings = true,
+            "LastConfirmedFullscreenMode" => {
+                has_video_settings = true;
+                last_confirmed = value.trim().parse::<u8>().ok();
+            }
+            "PreferredFullscreenMode" | "ResolutionSizeX" | "ResolutionSizeY" => {
+                has_video_settings = true;
+            }
             _ => {}
         }
     }
 
-    match explicit {
+    let mode = match (explicit, last_confirmed) {
+        (Some(0), _) => Some(0),
+        (Some(2), _) => Some(2),
+        // Stale `FullscreenMode=1` left behind when UE omits default `0` or writes `2`.
+        (Some(1), Some(confirmed @ (0 | 2))) => Some(confirmed),
+        (Some(1), _) => Some(1),
+        (Some(_), _) => None,
+        (None, _) if has_video_settings => Some(0),
+        (None, _) => None,
+    };
+
+    match mode {
         Some(0) => DisplayMode::Fullscreen,
         Some(1) => DisplayMode::WindowedFullscreen,
         Some(2) => DisplayMode::Windowed,
-        Some(_) => DisplayMode::Unknown,
-        None if has_video_settings => DisplayMode::Fullscreen,
-        None => DisplayMode::Unknown,
+        _ => DisplayMode::Unknown,
     }
 }
 
@@ -357,13 +372,11 @@ mod tests {
         );
         overlay.on_game_update(Phase::Live, Some([0, 0]));
 
-        // The shared file can be rewritten after the player's borderless settings.
-        save(
-            "WindowsClient",
-            "LastConfirmedFullscreenMode=2\nFullscreenMode=2",
-            3,
-        );
-        save("abc-other/WindowsClient", "FullscreenMode=0", 3);
+        // A newer live write to shared `WindowsClient/GameUserSettings.ini` (such as
+        // applying Display Mode in VALORANT settings before `<puuid>-<region>` syncs)
+        // takes effect immediately, while an equal-timestamp tie prefers ActiveRegion.
+        save("WindowsClient", borderless, 3);
+        save(account, borderless, 3);
         assert_eq!(watcher.poll(), DisplayMode::WindowedFullscreen);
         overlay.on_display_mode(watcher.poll());
         overlay.on_game_update(Phase::Live, Some([1, 0]));
@@ -373,18 +386,27 @@ mod tests {
             (4, "FullscreenMode=0", DisplayMode::Fullscreen),
             (
                 6,
+                "FullscreenMode=1\nLastConfirmedFullscreenMode=0\nPreferredFullscreenMode=0",
+                DisplayMode::Fullscreen,
+            ),
+            (
+                8,
                 "ResolutionSizeX=2368\nLastConfirmedFullscreenMode=1",
                 DisplayMode::Fullscreen,
             ),
-            (8, "FullscreenMode=2", DisplayMode::Windowed),
+            (
+                10,
+                "FullscreenMode=1\nFullscreenMode=2\nLastConfirmedFullscreenMode=2",
+                DisplayMode::Windowed,
+            ),
         ] {
             save(account, settings, tick);
-            save("WindowsClient", borderless, tick + 1);
             assert_eq!(watcher.poll(), mode);
             assert_eq!(overlay.on_display_mode(watcher.poll()), OverlayEffect::Hide);
             assert!(!overlay.supported());
             assert_eq!(overlay.toggle_manual(), OverlayEffect::None);
-            save(account, borderless, tick + 1);
+            // Switching back to Windowed Fullscreen in VALORANT writes shared WindowsClient first.
+            save("WindowsClient", borderless, tick + 1);
             assert_eq!(watcher.poll(), DisplayMode::WindowedFullscreen);
             overlay.on_display_mode(watcher.poll());
             assert!(overlay.supported());
@@ -431,10 +453,25 @@ PreferredFullscreenMode=1
             DisplayMode::Fullscreen
         );
 
+        // Stale FullscreenMode=1 left in the INI while LastConfirmedFullscreenMode=0.
+        let fullscreen_with_stale_mode1 = "\
+[/Script/ShooterGame.ShooterGameUserSettings]
+FullscreenMode=1
+ResolutionSizeX=2368
+ResolutionSizeY=1332
+LastConfirmedFullscreenMode=0
+PreferredFullscreenMode=0
+";
+        assert_eq!(
+            parse_display_mode(fullscreen_with_stale_mode1),
+            DisplayMode::Fullscreen
+        );
+
         let windowed = "\
 [/Script/ShooterGame.ShooterGameUserSettings]
-LastConfirmedFullscreenMode=1
+FullscreenMode=1
 FullscreenMode=2
+LastConfirmedFullscreenMode=2
 ";
         assert_eq!(parse_display_mode(windowed), DisplayMode::Windowed);
 

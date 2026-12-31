@@ -259,14 +259,17 @@ impl AppStore {
     }
 
     pub(crate) fn hotkey_label(&self) -> Option<&'static str> {
-        self.hotkey.as_ref().map(GlobalHotkey::label)
+        (!self.hotkey_probe_failed)
+            .then(|| self.hotkey.as_ref().map(GlobalHotkey::label))
+            .flatten()
     }
 
     fn sync_hotkey(&mut self) -> bool {
         let enabled = self.overlay.can_display();
         if !enabled {
-            self.hotkey_probe_failed = false;
-            return self.hotkey.as_mut().is_some_and(|hk| hk.set_enabled(false));
+            let cleared_failure = std::mem::take(&mut self.hotkey_probe_failed);
+            let unregistered = self.hotkey.as_mut().is_some_and(|hk| hk.set_enabled(false));
+            return cleared_failure || unregistered;
         }
         if self.hotkey_probe_failed {
             return false;
@@ -278,6 +281,7 @@ impl AppStore {
         let changed = hk.set_enabled(true);
         if !was_registered && !changed {
             self.hotkey_probe_failed = true;
+            return true;
         }
         changed
     }
