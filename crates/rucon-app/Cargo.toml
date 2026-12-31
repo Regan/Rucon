@@ -30,6 +30,7 @@ winsafe.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
 image.workspace = true
 
 [build-dependencies]

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/banner.png" alt="Rucon, a VALORANT match tracker and overlay for Windows" width="100%" />
+<img src="docs/images/banner.png" alt="Rucon for VALORANT on Windows. Alt+T is the default overlay shortcut." width="100%" />
 
 <h1>Rucon · VALORANT match tracker and overlay</h1>
 
@@ -43,7 +43,7 @@ To see the roster over the game, set VALORANT to **Windowed Fullscreen**. Look a
 
 ## Screenshots
 
-These screenshots show Rucon’s desktop and overlay windows with fictional players and match results.
+Rucon renders these screenshots using the same desktop and overlay views you see in the app. The players and results are fictional. The examples show the default **Alt+T** shortcut.
 
 ### VALORANT live match
 
@@ -55,6 +55,11 @@ Colored brackets mark likely parties based on current party information and past
   <summary><b>VALORANT agent select</b></summary>
   <p>Rucon shows teammate picks, a lock counter, account levels, ranks and recent results. Opponents appear after the match loads.</p>
   <img src="docs/images/agent-select.png" alt="VALORANT agent select on Ascent with five sample teammates and three locked picks" width="100%" />
+</details>
+
+<details>
+  <summary><b>Waiting for the next match</b></summary>
+  <img src="docs/images/waiting.png" alt="Rucon connected to VALORANT in the menus, waiting for the next match" width="100%" />
 </details>
 
 ## Reading the roster
@@ -161,6 +166,16 @@ The [CI workflow](.github/workflows/ci.yml) checks the Windows build and tests, 
 
 The default suite skips the live connection test. With VALORANT running, you can run it separately with `cargo test -p rucon-riot --release --locked live_probe -- --ignored --nocapture`.
 
+### Refresh the screenshots
+
+On Windows, run the [documentation renderer](crates/rucon-app/src/ui/store/tests/screenshots.rs) from the workspace root. It uses hidden GPUI windows with sample data. It runs without a Riot session and leaves global shortcuts alone.
+
+```powershell
+cargo test --locked -p rucon render_documentation -- --ignored --test-threads=1
+```
+
+Review the PNGs in `target/docs-images` before copying them into `docs/images`. The [banner](crates/rucon-app/src/ui/store/tests/screenshots/artwork.rs) uses the app icon, waiting-screen radar and preferred shortcut from the current build.
+
 ### Publishing a release
 
 Set the workspace version in [Cargo.toml](Cargo.toml), update `Cargo.lock` and commit both to `main`. Tag the release commit with the same version prefixed by `v` (for example, `v0.4.0`) and push the tag to GitHub.
@@ -192,12 +207,12 @@ Click **×** at the right end of the amber banner to dismiss the warning. The ov
 
 <details>
   <summary><b>Overlay disabled · Fullscreen</b></summary>
-  <img src="docs/images/overlay-fullscreen.png" alt="Agent select with a Fullscreen warning and the Overlay off indicator" width="100%" />
+  <img src="docs/images/overlay-fullscreen.png" alt="Agent select with dimmed overlay controls and a dismissible Fullscreen warning" width="100%" />
 </details>
 
 <details>
   <summary><b>Overlay disabled · Windowed</b></summary>
-  <img src="docs/images/overlay-windowed.png" alt="Live roster with a Windowed display mode warning and the Overlay off indicator" width="100%" />
+  <img src="docs/images/overlay-windowed.png" alt="Live roster with dimmed overlay controls and a dismissible Windowed mode warning" width="100%" />
 </details>
 
 ### Other questions

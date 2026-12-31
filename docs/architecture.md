@@ -259,8 +259,8 @@ Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log time
 | [`ui/components/player_table.rs`](../crates/rucon-app/src/ui/components/player_table.rs) | Shared identity cells, party brackets and column widths. |
 
 <details>
-  <summary>Earlier design diagrams</summary>
+  <summary>Downloadable architecture diagrams</summary>
 
-The original [workspace](images/architecture.png), [event flow](images/data-flow.png) and [career queue](images/career-pipeline.png) diagrams predate the single-slot mailbox and shared match repository. They are retained for comparison. The diagrams above describe the current implementation.
+The [workspace dependencies](images/architecture.png), [event flow](images/data-flow.png) and [career stats](images/career-pipeline.png) diagrams summarize the current design. The [documentation renderer](../README.md#refresh-the-screenshots) generates them alongside the application screenshots.
 
 </details>

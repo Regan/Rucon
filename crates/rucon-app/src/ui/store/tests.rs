@@ -13,6 +13,9 @@ use rucon_core::{
 };
 use std::sync::Arc;
 
+#[cfg(windows)]
+mod screenshots;
+
 struct NoCommands;
 impl MatchCommands for NoCommands {}
 
@@ -22,7 +25,11 @@ fn test_store(
     want_main: bool,
     close_to_tray: bool,
 ) -> Entity<AppStore> {
-    cx.new(|_| AppStore {
+    cx.new(|_| fixture_store(commands, want_main, close_to_tray))
+}
+
+fn fixture_store(commands: impl MatchCommands, want_main: bool, close_to_tray: bool) -> AppStore {
+    AppStore {
         tracker: Tracker::default(),
         overlay: OverlayState::new(),
         commands: Box::new(commands),
@@ -44,7 +51,7 @@ fn test_store(
         _tray_task: None,
         _focus_task: None,
         opening_overlay: false,
-    })
+    }
 }
 
 fn open_tracker(cx: &mut TestAppContext) -> (Entity<AppStore>, WindowHandle<TrackerWindow>) {
