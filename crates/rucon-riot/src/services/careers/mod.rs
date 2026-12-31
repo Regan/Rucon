@@ -137,18 +137,23 @@ impl Store {
             return;
         };
         entry.any_failure |= failed;
-        let games: Vec<_> = entry
-            .ids
-            .iter()
-            .filter_map(|id| {
-                self.matches
-                    .get(id)?
-                    .games
-                    .get(request.key.player.0.as_ref())
-                    .copied()
-            })
-            .collect();
-        if let Some(career) = summarize(&games) {
+        let mut games = [rucon_core::CompletedGame::default(); HISTORY_LIMIT];
+        let mut count = 0usize;
+        for id in &entry.ids {
+            if let Some(game) = self
+                .matches
+                .get(id)
+                .and_then(|m| m.games.get(request.key.player.0.as_ref()))
+                .copied()
+            {
+                games[count] = game;
+                count += 1;
+                if count == HISTORY_LIMIT {
+                    break;
+                }
+            }
+        }
+        if let Some(career) = summarize(&games[..count]) {
             entry.stats = Stats::Ready(career);
         } else if entry.outstanding == 0 {
             entry.stats = if entry.any_failure {

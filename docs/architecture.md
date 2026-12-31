@@ -227,14 +227,16 @@ Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log time
 |---|---|
 | [`main.rs`](../crates/rucon-app/src/main.rs) | Acquires the single-instance lock, loads settings, starts the Riot session, creates the shared store and opens the main GPUI window. |
 | [`instance.rs`](../crates/rucon-app/src/instance.rs) | Safe `File::try_lock` single-instance guard (`rucon.lock`) with loopback wake-to-focus signaling (`rucon.wake`). |
+| [`fs_atomic.rs`](../crates/rucon-app/src/fs_atomic.rs) | Atomic temp-file write and Windows `PermissionDenied` rename-retry helper shared by `settings.rs` and `instance.rs`. |
+| [`signal.rs`](../crates/rucon-app/src/signal.rs) | Generic single-consumer `EventQueue<T>` future bridging OS callbacks onto GPUI's foreground executor for `tray.rs` and `hotkey.rs`. |
 | [`settings.rs`](../crates/rucon-app/src/settings.rs) | Atomic schema-1 persistence for `UserSettings` (`settings.json`). |
-| [`build.rs`](../crates/rucon-app/build.rs) | Build script for 30 agent portraits (`96×96`), 26 rank emblems (`64×64`), the `32×32` tray icon RGBA asset, and the multi-size Windows icon (`16`/`32`/`48`/`256`). |
+| [`build.rs`](../crates/rucon-app/build.rs) | Build script for 30 agent portraits (`96×96`), 26 rank emblems (`64×64`), the `32×32` tray icon RGBA asset, and the multi-size Windows icon (`16`/`32`/`48`/`256`) plus `VS_VERSION_INFO` metadata. |
 | [`tray.rs`](../crates/rucon-app/src/tray.rs) | `TrayController` owning the Windows system tray icon, context menu (`Open`/`Hide to Tray`, `Overlay`, `Auto-show Overlay`, `Quit Rucon`), and non-blocking async event queue. |
 | [`assets/`](../crates/rucon-app/src/assets/) | `OnceLock<Arc<Image>>` binary-searched asset decoders and GPUI vector canvases (`brand_mark`, `radar`, `party_rail`, `external_link`, `close_icon`, `arrow_left`). |
 | [`hotkey.rs`](../crates/rucon-app/src/hotkey.rs) | `GlobalHotkey` wrapping Win32 `RegisterHotKey` (`Alt+R` with automatic fallback chain) and non-blocking `set_event_handler` async wakeup. |
 | [`ui/theme.rs`](../crates/rucon-app/src/ui/theme.rs) | Semantic color tokens, non-clashing rank & party palettes, and auto-fit window/overlay layout formulas. |
 | [`ui/components/`](../crates/rucon-app/src/ui/components/) | Shared primitives & `table_header_bar` / `player_link` (`mod.rs`), styled tooltips & stat acronym glossary (`tooltip.rs`), and multi-lane party brackets (`party_rail.rs`). |
-| [`ui/store/`](../crates/rucon-app/src/ui/store/mod.rs) | Shared GPUI `AppStore` entity (`mod.rs`) bridging `MatchEvents`, `MatchCommands`, `SettingsStore`, and global hotkey events, plus UI integration tests (`tests.rs`). |
+| [`ui/store/`](../crates/rucon-app/src/ui/store/mod.rs) | Shared GPUI `AppStore` entity (`mod.rs`), main/overlay window lifecycles (`windows.rs`), and UI integration tests (`tests.rs`). |
 | [`ui/window.rs`](../crates/rucon-app/src/ui/window.rs) | `TrackerWindow` main view observing `AppStore`, display-mode advice banner, and DPI-clamped auto-height sizing. |
 | [`ui/overlay.rs`](../crates/rucon-app/src/ui/overlay.rs) | `OverlayWindow` borderless always-on-top (`WindowKind::PopUp`, `focus: false`) centered roster overlay. |
 | [`ui/views/`](../crates/rucon-app/src/ui/views/) | `header`, `waiting`, `roster` (shared by main window & overlay), and `history/` (`mod`, `list`, `scoreboard`, `scrollbar`). |

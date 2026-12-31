@@ -79,6 +79,7 @@ impl Render for OverlayWindow {
             .child(label(hint_text, 11., colors::TEXT_MUTED))
             .child(
                 button("overlay-close", "", false)
+                    .aria_label("Close overlay")
                     .h(px(26.))
                     .px(px(9.))
                     .child(vectors::close_icon(11., colors::TEXT_SECONDARY))

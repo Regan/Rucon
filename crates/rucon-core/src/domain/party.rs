@@ -100,13 +100,18 @@ pub fn assign_parties<S1: BuildHasher, S2: BuildHasher>(
         live_ids[dsu.find(a)] = known;
     }
 
-    let mut members_by_root: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut root_to_comp = vec![usize::MAX; n];
+    let mut components: Vec<Vec<usize>> = Vec::with_capacity(n);
     for i in 0..n {
         let root = dsu.find(i);
-        members_by_root.entry(root).or_default().push(i);
+        let slot = root_to_comp[root];
+        if slot == usize::MAX {
+            root_to_comp[root] = components.len();
+            components.push(vec![i]);
+        } else {
+            components[slot].push(i);
+        }
     }
-
-    let mut components: Vec<Vec<usize>> = members_by_root.into_values().collect();
     for comp in &mut components {
         comp.sort_by_key(|&i| (puuids[i] != local_puuid, i));
     }

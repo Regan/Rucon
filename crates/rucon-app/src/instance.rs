@@ -5,6 +5,7 @@
 //! cross-process reads on `rucon.lock`) holding `<port>:<nonce>` so a second
 //! launch wakes the already-running instance and brings its window forward.
 
+use crate::fs_atomic::write_atomic;
 use std::{
     collections::hash_map::RandomState,
     env,
@@ -105,20 +106,6 @@ fn acquire_at(path: &Path, on_wake: impl Fn() + Send + 'static) -> AcquireResult
     }
 }
 
-fn write_wake_atomic(path: &Path, content: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let result = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(content.as_bytes())?;
-        file.flush()
-    })()
-    .and_then(|()| fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
-}
-
 fn start_wake_listener(
     wake_path: &Path,
     stop: &Arc<AtomicBool>,
@@ -153,7 +140,7 @@ fn start_wake_listener(
             }
         })
         .ok()?;
-    if write_wake_atomic(wake_path, &format!("{port}:{nonce}\n")).is_err() {
+    if write_atomic(wake_path, |w| writeln!(w, "{port}:{nonce}")).is_err() {
         stop.store(true, Ordering::Release);
         let _ = TcpStream::connect_timeout(
             &std::net::SocketAddr::from(([127, 0, 0, 1], port)),

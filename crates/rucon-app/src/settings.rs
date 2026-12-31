@@ -1,13 +1,11 @@
 //! Persisted user preferences (`%LOCALAPPDATA%\Rucon\settings.json`).
 
+use crate::fs_atomic::write_atomic;
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
-    io::{self, BufWriter, Read, Write},
+    io::Read,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-    thread,
-    time::Duration,
 };
 
 const SCHEMA: u32 = 1;
@@ -51,7 +49,16 @@ impl SettingsStore {
     }
 
     pub(crate) fn save(&self, settings: &UserSettings) {
-        let _ = write_settings_atomic(&self.path, settings);
+        let _ = write_atomic(&self.path, |writer| {
+            serde_json::to_writer(
+                writer,
+                &Envelope {
+                    schema: SCHEMA,
+                    data: settings,
+                },
+            )?;
+            Ok(())
+        });
     }
 }
 
@@ -69,48 +76,6 @@ fn read_settings(path: &Path) -> UserSettings {
         return UserSettings::default();
     }
     decode(&bytes).unwrap_or_default()
-}
-
-fn write_settings_atomic(path: &Path, settings: &UserSettings) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension(format!(
-        "{}.{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let file = fs::File::create_new(&tmp)?;
-    let write_res = (|| -> io::Result<()> {
-        let mut writer = BufWriter::new(file);
-        serde_json::to_writer(
-            &mut writer,
-            &Envelope {
-                schema: SCHEMA,
-                data: settings,
-            },
-        )?;
-        writer.flush()
-    })();
-    let result = write_res.and_then(|()| rename_with_retry(&tmp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result
-}
-
-fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
-    const RETRIES: usize = 3;
-    for attempt in 0..RETRIES {
-        match fs::rename(src, dst) {
-            Err(err) if err.kind() == io::ErrorKind::PermissionDenied && attempt + 1 < RETRIES => {
-                thread::sleep(Duration::from_millis(25));
-            }
-            other => return other,
-        }
-    }
-    unreachable!()
 }
 
 #[cfg(test)]

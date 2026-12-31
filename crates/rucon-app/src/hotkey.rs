@@ -4,17 +4,12 @@
 //! Dynamically registers the shortcut only when VALORANT is in Windowed Fullscreen
 //! and unregisters it whenever VALORANT switches to Fullscreen or Windowed.
 
+use crate::signal::EventQueue;
 use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
     hotkey::{Code, HotKey, Modifiers},
 };
-use std::{
-    collections::VecDeque,
-    future::Future,
-    pin::Pin,
-    sync::{Mutex, OnceLock, PoisonError},
-    task::{Context, Poll, Waker},
-};
+use std::sync::OnceLock;
 
 const CANDIDATES: &[(Modifiers, Code, &str)] = &[
     (Modifiers::ALT, Code::KeyR, "Alt+R"),
@@ -27,15 +22,9 @@ const CANDIDATES: &[(Modifiers, Code, &str)] = &[
     (Modifiers::empty(), Code::F9, "F9"),
 ];
 
-#[derive(Default)]
-struct HotkeySignal {
-    queue: VecDeque<u32>,
-    waker: Option<Waker>,
-}
-
-fn signal() -> &'static Mutex<HotkeySignal> {
-    static SIGNAL: OnceLock<Mutex<HotkeySignal>> = OnceLock::new();
-    SIGNAL.get_or_init(|| Mutex::new(HotkeySignal::default()))
+fn signal() -> &'static EventQueue<u32> {
+    static SIGNAL: OnceLock<EventQueue<u32>> = OnceLock::new();
+    SIGNAL.get_or_init(EventQueue::new)
 }
 
 fn install_handler() {
@@ -43,11 +32,7 @@ fn install_handler() {
     INSTALLED.get_or_init(|| {
         GlobalHotKeyEvent::set_event_handler(Some(|event: GlobalHotKeyEvent| {
             if event.state() == HotKeyState::Pressed {
-                let mut state = signal().lock().unwrap_or_else(PoisonError::into_inner);
-                state.queue.push_back(event.id());
-                if let Some(waker) = state.waker.take() {
-                    waker.wake();
-                }
+                signal().push(event.id());
             }
         }));
     });
@@ -103,23 +88,7 @@ impl GlobalHotkey {
     }
 }
 
-struct NextPress;
-
-impl Future for NextPress {
-    type Output = u32;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = signal().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(id) = state.queue.pop_front() {
-            Poll::Ready(id)
-        } else {
-            state.waker = Some(cx.waker().clone());
-            Poll::Pending
-        }
-    }
-}
-
 /// Asynchronously awaits the next global hotkey press without pinning a worker thread.
 pub(crate) async fn next_press() -> u32 {
-    NextPress.await
+    signal().next().await
 }

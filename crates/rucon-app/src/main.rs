@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
+mod fs_atomic;
 mod hotkey;
 mod instance;
 mod settings;
+mod signal;
 mod tray;
 mod ui;
 

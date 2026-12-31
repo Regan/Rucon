@@ -3,27 +3,24 @@ use crate::{
     ui::{
         TrackerWindow,
         components::{bold, button, label, row, tooltip_view},
+        status_label,
         store::AppStore,
         theme::{colors, layout},
     },
 };
 use gpui::{prelude::*, *};
-use rucon_core::{Action, Connection, HistoryState, Phase, Tab};
+use rucon_core::{Action, Connection, HistoryState, Tab};
 
 pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Div {
     let tracker = store.tracker();
     let overlay = store.overlay();
     let phase = tracker.game().phase;
     let tab = tracker.tab();
-    let (status, dot_color) = match tracker.connection() {
-        Connection::ClientClosed => ("Riot Client closed", colors::TEXT_MUTED),
-        Connection::GameClosed => ("VALORANT closed", colors::TEXT_MUTED),
-        Connection::Error(_) => ("Connection issue", colors::ACCENT_RED),
-        Connection::Connected => match phase {
-            Phase::Waiting => ("In menus", colors::ACCENT_MINT),
-            Phase::Select => ("Agent select", colors::ACCENT_MINT),
-            Phase::Live => ("In match", colors::ACCENT_MINT),
-        },
+    let status = status_label(tracker.connection(), phase);
+    let dot_color = match tracker.connection() {
+        Connection::ClientClosed | Connection::GameClosed => colors::TEXT_MUTED,
+        Connection::Error(_) => colors::ACCENT_RED,
+        Connection::Connected => colors::ACCENT_MINT,
     };
 
     let live_tab = button("tab-live", "Live", tab == Tab::Live)

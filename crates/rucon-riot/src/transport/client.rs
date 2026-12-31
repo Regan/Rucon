@@ -28,6 +28,14 @@ struct Tokens {
     fetched: Option<Instant>,
 }
 
+impl Tokens {
+    fn expire_if_matching(&mut self, stale_access: &str) {
+        if self.access == stale_access {
+            self.fetched = None;
+        }
+    }
+}
+
 /// Returns `true` when `id` is safe to interpolate into a single URL path segment.
 pub(super) fn is_safe_path_segment(id: &str) -> bool {
     !id.is_empty()
@@ -191,8 +199,8 @@ impl RiotClient {
         Ok((t.access.clone(), t.entitlement.clone()))
     }
 
-    fn expire_tokens(&self) {
-        self.tokens.lock().unwrap().fetched = None;
+    fn expire_tokens_if_matching(&self, stale_access: &str) {
+        self.tokens.lock().unwrap().expire_if_matching(stale_access);
     }
 
     fn remote<T: DeserializeOwned>(
@@ -215,9 +223,10 @@ impl RiotClient {
                 Some(body) => headers!(self.remote.put(url)).send_json(body)?,
                 None => headers!(self.remote.get(url)).call()?,
             };
-            // Expired tokens return 400 BAD_CLAIMS or 401; refresh once transparently.
+            // Expired tokens return 400 BAD_CLAIMS or 401; refresh once transparently
+            // without wiping a newer token already refreshed by a sibling worker.
             if attempt == 0 && matches!(res.status().as_u16(), 400 | 401) {
-                self.expire_tokens();
+                self.expire_tokens_if_matching(&access);
                 continue;
             }
             return decode_response(res, url);
@@ -329,15 +338,16 @@ mod tests {
     }
 
     #[test]
-    fn expire_tokens_never_underflows_instant() {
-        let tokens = Tokens {
-            access: "a".into(),
+    fn expire_tokens_only_invalidates_matching_stale_token() {
+        let mut tokens = Tokens {
+            access: "fresh".into(),
             entitlement: "b".into(),
             fetched: Some(Instant::now()),
         };
-        let mut expired = tokens;
-        expired.fetched = None;
-        assert!(expired.fetched.is_none());
+        tokens.expire_if_matching("stale");
+        assert!(tokens.fetched.is_some());
+        tokens.expire_if_matching("fresh");
+        assert!(tokens.fetched.is_none());
     }
 
     #[test]

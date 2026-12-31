@@ -1,12 +1,7 @@
 //! Windows system tray icon and context menu for background close-to-tray operation.
 
-use std::{
-    collections::VecDeque,
-    future::Future,
-    pin::Pin,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
-    task::{Context, Poll, Waker},
-};
+use crate::signal::EventQueue;
+use std::sync::{Arc, OnceLock};
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
@@ -29,28 +24,14 @@ pub(crate) enum TrayAction {
     Quit,
 }
 
-#[derive(Default)]
-struct TraySignal {
-    queue: VecDeque<TrayAction>,
-    waker: Option<Waker>,
-}
-
-fn signal() -> &'static Mutex<TraySignal> {
-    static SIGNAL: OnceLock<Mutex<TraySignal>> = OnceLock::new();
-    SIGNAL.get_or_init(|| Mutex::new(TraySignal::default()))
-}
-
-fn push_action(action: TrayAction) {
-    let mut state = signal().lock().unwrap_or_else(PoisonError::into_inner);
-    state.queue.push_back(action);
-    if let Some(waker) = state.waker.take() {
-        waker.wake();
-    }
+fn signal() -> &'static EventQueue<TrayAction> {
+    static SIGNAL: OnceLock<EventQueue<TrayAction>> = OnceLock::new();
+    SIGNAL.get_or_init(EventQueue::new)
 }
 
 /// Signals the running instance to open or focus its main window (e.g. on relaunch).
 pub(crate) fn request_open() {
-    push_action(TrayAction::OpenOrFocus);
+    signal().push(TrayAction::OpenOrFocus);
 }
 
 fn install_handlers() {
@@ -68,12 +49,12 @@ fn install_handlers() {
                     ..
                 }
             ) {
-                push_action(TrayAction::OpenOrFocus);
+                signal().push(TrayAction::OpenOrFocus);
             }
         }));
         MenuEvent::set_event_handler(Some(Arc::new(|event: MenuEvent| {
             if let Some(action) = action_for_menu_id(event.id()) {
-                push_action(action);
+                signal().push(action);
             }
         })));
     });
@@ -206,25 +187,9 @@ impl TrayController {
     }
 }
 
-struct NextAction;
-
-impl Future for NextAction {
-    type Output = TrayAction;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = signal().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(action) = state.queue.pop_front() {
-            Poll::Ready(action)
-        } else {
-            state.waker = Some(cx.waker().clone());
-            Poll::Pending
-        }
-    }
-}
-
 /// Asynchronously awaits the next tray icon click or context-menu action without pinning a thread.
 pub(crate) async fn next_action() -> TrayAction {
-    NextAction.await
+    signal().next().await
 }
 
 #[cfg(test)]
