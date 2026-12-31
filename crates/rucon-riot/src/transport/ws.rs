@@ -114,8 +114,10 @@ fn run_loop(
         epoch,
         tracked,
     } = state;
+    let mut reported_connect_failure = false;
     while !stop.load(Ordering::Acquire) {
         if let Some(mut socket) = connect(port, basic_auth, cfg.ws_timeout) {
+            reported_connect_failure = false;
             epoch.fetch_add(1, Ordering::AcqRel);
             connected.store(true, Ordering::Release);
             loop {
@@ -136,17 +138,30 @@ fn run_loop(
                     Ok(Message::Ping(payload)) => {
                         let _ = socket.send(Message::Pong(payload));
                     }
-                    Ok(Message::Close(_)) => break,
+                    Ok(Message::Close(_)) => {
+                        if !stop.load(Ordering::Acquire) {
+                            crate::diagnostics::record("ws_disconnected");
+                        }
+                        break;
+                    }
                     Ok(_) => {}
                     Err(WsError::Io(ref err))
                         if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
                     {
                         continue;
                     }
-                    Err(_) => break,
+                    Err(_) => {
+                        if !stop.load(Ordering::Acquire) {
+                            crate::diagnostics::record("ws_disconnected");
+                        }
+                        break;
+                    }
                 }
             }
             connected.store(false, Ordering::Release);
+        } else if !reported_connect_failure {
+            reported_connect_failure = true;
+            crate::diagnostics::record("ws_connect_failed");
         }
 
         // Wait gently before retrying so a closed Riot Client doesn't busy-spin.
@@ -190,6 +205,9 @@ fn connect(
 
 /// Checks whether a WAMP message is a relevant Riot presence or session event.
 fn is_relevant_wamp_event(raw: &str, tracked: &[String]) -> bool {
+    if !raw.starts_with("[8,") || (!raw.contains(PRESENCE_EVENT) && !raw.contains(SESSION_EVENT)) {
+        return false;
+    }
     let Ok(Value::Array(parts)) = serde_json::from_str::<Value>(raw) else {
         return false;
     };

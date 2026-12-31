@@ -20,9 +20,10 @@ impl MatchIndex {
         self.matches.get(id).map(AsRef::as_ref)
     }
 
-    pub(super) fn snapshot(&self) -> HashMap<String, Arc<CachedMatch>> {
+    pub(super) fn snapshot(&self) -> Vec<(String, Arc<CachedMatch>)> {
         self.matches
-            .iter()
+            .iter_oldest_first()
+            .into_iter()
             .map(|(id, m)| (id.clone(), m.clone()))
             .collect()
     }

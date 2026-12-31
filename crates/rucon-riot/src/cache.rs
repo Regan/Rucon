@@ -62,8 +62,14 @@ impl<K: Eq + Hash + Clone, V> Lru<K, V> {
         evicted
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
-        self.entries.iter().map(|(k, (_, v))| (k, v))
+    pub(crate) fn iter_oldest_first(&self) -> Vec<(&K, &V)> {
+        let mut items: Vec<_> = self
+            .entries
+            .iter()
+            .map(|(k, (stamp, v))| (*stamp, k, v))
+            .collect();
+        items.sort_by_key(|(stamp, _, _)| *stamp);
+        items.into_iter().map(|(_, k, v)| (k, v)).collect()
     }
 }
 
@@ -80,6 +86,6 @@ mod tests {
         assert_eq!(cache.insert(3, 42), Some((3, 3)));
         assert_eq!(cache.get(&3), Some(&42));
         assert_eq!(cache.get(&0), Some(&0));
-        assert_eq!(cache.iter().count(), 500);
+        assert_eq!(cache.iter_oldest_first().len(), 500);
     }
 }

@@ -39,7 +39,7 @@ pub struct Tracker {
 
 impl Tracker {
     #[must_use]
-    pub const fn game(&self) -> &Match {
+    pub fn game(&self) -> &Match {
         &self.current.game
     }
 
@@ -104,7 +104,8 @@ impl Tracker {
 
     /// Applies an update from the match source. Returns `true` when the UI should redraw.
     pub fn receive(&mut self, next: Update) -> bool {
-        let game_changed = self.current.game != next.game;
+        let game_changed = !std::sync::Arc::ptr_eq(&self.current.game, &next.game)
+            && self.current.game != next.game;
         let history_changed = !std::sync::Arc::ptr_eq(&self.current.history, &next.history)
             && self.current.history != next.history;
         let mode_changed = self.current.display_mode != next.display_mode;

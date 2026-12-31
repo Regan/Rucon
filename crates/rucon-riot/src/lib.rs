@@ -162,7 +162,7 @@ impl SnapshotSink<'_> {
         self.tx.send(update)
     }
 
-    fn last_game(&self) -> Match {
+    fn last_game(&self) -> Arc<Match> {
         self.last
             .as_ref()
             .map(|u| u.game.clone())
@@ -199,7 +199,7 @@ fn supervise(
             Err(err) => {
                 diagnostics::record("connection_unavailable");
                 let update = Update {
-                    game: Match::default(),
+                    game: Arc::default(),
                     connection: err.to_connection(),
                     history: Arc::default(),
                     display_mode: offline_display.poll(),
@@ -238,8 +238,9 @@ fn supervise(
                         game
                     }
                     Err(err @ (RiotError::ClientClosed | RiotError::GameClosed)) => {
+                        offline_display = DisplayModeWatcher::new(&paths.valorant_config, None);
                         sink.send(Update {
-                            game: Match::default(),
+                            game: Arc::default(),
                             connection: err.to_connection(),
                             history: Arc::default(),
                             display_mode: offline_display.poll(),
@@ -284,7 +285,7 @@ fn supervise(
                 })
             {
                 let update = Update {
-                    game: game.unwrap_or_else(|| sink.last_game()),
+                    game: game.map(Arc::new).unwrap_or_else(|| sink.last_game()),
                     connection: Connection::Connected,
                     history,
                     display_mode,
@@ -293,11 +294,14 @@ fn supervise(
                     return;
                 }
             }
-            let wait = session.time_until_fetch().min(cfg.display_mode_poll);
+            let wait = session
+                .time_until_fetch()
+                .min(session.display_mode_poll_interval());
             need_tick = wait_or_wake(&wake_rx, wait, cfg.wake_delay);
         }
         *wake_slot.lock().unwrap() = None;
         drop(session);
+        offline_display = DisplayModeWatcher::new(&paths.valorant_config, None);
         tx.wait(cfg.reconnect_delay);
     }
 }

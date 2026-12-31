@@ -7,7 +7,8 @@ fn update(phase: Phase) -> Update {
             phase,
             mode: Mode::Swiftplay,
             ..Default::default()
-        },
+        }
+        .into(),
         connection: Connection::Connected,
         ..Default::default()
     }
@@ -26,7 +27,7 @@ fn dismissing_the_display_warning_lasts_until_the_display_mode_changes() {
     assert!(!tracker.display_mode().supports_overlay());
     assert_eq!(tracker.roster_revision(), before);
     tracker.dispatch(Action::SetTab(Tab::History));
-    next.game.phase = Phase::Live;
+    std::sync::Arc::make_mut(&mut next.game).phase = Phase::Live;
     tracker.receive(next.clone());
     assert!(!tracker.show_display_warning());
     next.display_mode = DisplayMode::Windowed;
@@ -53,7 +54,9 @@ fn identical_updates_do_not_redraw() {
 fn leaving_live_clears_the_roster() {
     let mut tracker = Tracker::default();
     let mut next = update(Phase::Live);
-    next.game.players.push(crate::Player::default());
+    std::sync::Arc::make_mut(&mut next.game)
+        .players
+        .push(crate::Player::default());
     tracker.receive(next);
     tracker.receive(update(Phase::Waiting));
     assert!(tracker.game().players.is_empty());
@@ -63,10 +66,12 @@ fn leaving_live_clears_the_roster() {
 fn level_changes_invalidate_the_overlay() {
     let mut tracker = Tracker::default();
     let mut next = update(Phase::Select);
-    next.game.players.push(crate::Player::default());
+    std::sync::Arc::make_mut(&mut next.game)
+        .players
+        .push(crate::Player::default());
     tracker.receive(next.clone());
     let before = tracker.roster_revision();
-    next.game.players[0].account_level = Some(127);
+    std::sync::Arc::make_mut(&mut next.game).players[0].account_level = Some(127);
     assert!(tracker.receive(next));
     assert_ne!(tracker.roster_revision(), before);
 }
@@ -105,7 +110,7 @@ fn shared_history_survives_score_updates() {
     next.history = HistoryState::Ready(vec![crate::HistoryEntry::default().into()]).into();
     let original = next.history.clone();
     tracker.receive(next.clone());
-    next.game.score = Some([2, 0]);
+    std::sync::Arc::make_mut(&mut next.game).score = Some([2, 0]);
     assert!(tracker.receive(next));
     assert!(std::ptr::eq(tracker.history(), original.as_ref()));
 }
@@ -134,11 +139,11 @@ fn hidden_tab_keeps_latest_data_without_redrawing_the_active_view() {
     assert_eq!(tracker.history(), next.history.as_ref());
     let history = tracker.main_revision();
     let overlay = tracker.roster_revision();
-    next.game.score = Some([7, 2]);
+    std::sync::Arc::make_mut(&mut next.game).score = Some([7, 2]);
     tracker.receive(next.clone());
     assert_eq!(tracker.main_revision(), history);
     assert_ne!(tracker.roster_revision(), overlay);
-    next.game.phase = Phase::Waiting;
+    std::sync::Arc::make_mut(&mut next.game).phase = Phase::Waiting;
     tracker.receive(next);
     assert_ne!(tracker.main_revision(), history);
 }

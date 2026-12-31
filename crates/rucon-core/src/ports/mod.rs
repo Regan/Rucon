@@ -19,7 +19,7 @@ pub trait MatchCommands: Send + Sync + 'static {
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Update {
-    pub game: Match,
+    pub game: std::sync::Arc<Match>,
     pub connection: Connection,
     pub history: std::sync::Arc<HistoryState>,
     pub display_mode: DisplayMode,

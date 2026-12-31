@@ -26,8 +26,20 @@ fn decode_cached<K: Ord>(
 
 fn agent_image(name: &str) -> Option<Arc<Image>> {
     static CACHE: OnceLock<Vec<OnceLock<Arc<Image>>>> = OnceLock::new();
-    let key = name.trim().to_ascii_lowercase().replace('/', "");
-    decode_cached(AGENT_ASSETS, &CACHE, &key.as_str())
+    let mut buf = [0u8; 32];
+    let mut len = 0usize;
+    for b in name.trim().bytes() {
+        if b == b'/' {
+            continue;
+        }
+        if len >= buf.len() {
+            return None;
+        }
+        buf[len] = b.to_ascii_lowercase();
+        len += 1;
+    }
+    let key = std::str::from_utf8(&buf[..len]).ok()?;
+    decode_cached(AGENT_ASSETS, &CACHE, &key)
 }
 
 fn rank_image(tier: u8) -> Option<Arc<Image>> {

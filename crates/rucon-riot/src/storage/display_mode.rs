@@ -29,6 +29,7 @@ enum Source {
 pub(crate) struct DisplayModeWatcher {
     candidates: Vec<(Source, PathBuf)>,
     watcher: Option<notify::RecommendedWatcher>,
+    watch_poll: Duration,
     dirty: Arc<AtomicBool>,
     next_check: Instant,
     cached: Option<(PathBuf, SystemTime, u64, DisplayMode)>,
@@ -79,14 +80,29 @@ impl DisplayModeWatcher {
             candidates,
             cached: None,
             watcher: None,
+            watch_poll: Duration::from_secs(3),
             dirty: Arc::new(AtomicBool::new(true)),
             next_check: Instant::now(),
         }
     }
 
+    pub(crate) fn poll_interval(&self, fallback: Duration) -> Duration {
+        if self.watcher.is_some() {
+            self.watch_poll
+        } else {
+            fallback
+        }
+    }
+
     /// The directory watch also sees settings replaced by an atomic rename.
     /// If startup fails, continue using the normal short polling interval.
-    pub(crate) fn subscribe(&mut self, root: &Path, wake: Sender<crate::Wake>) {
+    pub(crate) fn subscribe(
+        &mut self,
+        root: &Path,
+        watch_poll: Duration,
+        wake: Sender<crate::Wake>,
+    ) {
+        self.watch_poll = watch_poll;
         let dirty = self.dirty.clone();
         let Ok(mut watcher) =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -107,10 +123,13 @@ impl DisplayModeWatcher {
                 }
             })
         else {
+            crate::diagnostics::record("display_watch_fallback");
             return;
         };
         if watcher.watch(root, RecursiveMode::Recursive).is_ok() {
             self.watcher = Some(watcher);
+        } else {
+            crate::diagnostics::record("display_watch_fallback");
         }
     }
 
@@ -121,7 +140,7 @@ impl DisplayModeWatcher {
             if !self.dirty.swap(false, Ordering::AcqRel) && Instant::now() < self.next_check {
                 return self.cached.as_ref().map_or(DisplayMode::Unknown, |v| v.3);
             }
-            self.next_check = Instant::now() + Duration::from_secs(3);
+            self.next_check = Instant::now() + self.watch_poll;
         }
         let mut stats: Vec<_> = self
             .candidates
@@ -251,7 +270,7 @@ mod tests {
         save(1);
         let mut w = DisplayModeWatcher::new(&root, None);
         let (tx, rx) = std::sync::mpsc::channel();
-        w.subscribe(&root, tx);
+        w.subscribe(&root, Duration::from_secs(3), tx);
         assert_eq!(w.poll(), DisplayMode::WindowedFullscreen);
         save(2);
         if w.watcher.is_some() {

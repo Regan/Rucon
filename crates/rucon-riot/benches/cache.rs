@@ -28,7 +28,7 @@ fn main() {
     misses.sort_unstable();
     println!("500-entry cache hit  {:?} median", hits[2]);
     println!("Insert with eviction  {:?} median", misses[2]);
-    assert_eq!(store.iter().count(), 500);
+    assert_eq!(store.iter_oldest_first().len(), 500);
     assert!(store.get_mut(&50_000).is_some());
     store.remove(&50_000);
     assert!(store.get(&50_000).is_none());

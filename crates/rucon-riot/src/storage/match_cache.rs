@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
+    sync::Arc,
 };
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
@@ -23,17 +24,12 @@ impl CachedMatch {
             .filter(|t| t.won)
             .map(|t| t.team_id.as_str())
             .collect();
-        let parties: HashMap<String, String> = d
+        let raw_parties = d
             .players
             .iter()
-            .filter(|p| {
-                !p.party_id.is_empty()
-                    && d.players
-                        .iter()
-                        .any(|other| other.subject != p.subject && other.party_id == p.party_id)
-            })
             .map(|p| (p.subject.clone(), p.party_id.clone()))
             .collect();
+        let parties = shared_parties(raw_parties);
         let games: HashMap<String, CompletedGame> = d
             .players
             .iter()
@@ -123,24 +119,30 @@ fn write_games<S: serde::Serializer>(
 }
 
 fn shared_parties(mut parties: HashMap<String, String>) -> HashMap<String, String> {
-    let singletons: Vec<_> = parties
-        .iter()
-        .filter(|(id, group)| {
-            group.is_empty()
-                || !parties
-                    .iter()
-                    .any(|(peer, other)| *id != peer && *group == other)
-        })
-        .map(|(id, _)| id.clone())
-        .collect();
-    for id in singletons {
-        parties.remove(&id);
-    }
+    let shared: HashSet<String> = {
+        let mut seen = HashSet::new();
+        let mut shared = HashSet::new();
+        for group in parties.values() {
+            if !group.is_empty() && !seen.insert(group.as_str()) {
+                shared.insert(group.clone());
+            }
+        }
+        shared
+    };
+    parties.retain(|_, group| shared.contains(group));
     parties.shrink_to_fit();
     parties
 }
 
-/// Persists `CachedMatch` entries to a JSON file with a configurable capacity cap.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredMatches {
+    Ordered(Vec<(String, DiskMatch)>),
+    LegacyMap(HashMap<String, DiskMatch>),
+}
+
+/// Persists `CachedMatch` entries to a JSON file with a configurable capacity cap,
+/// preserving LRU order (oldest-first) across restarts while reading legacy maps.
 #[derive(Clone)]
 pub(crate) struct MatchCacheStorage {
     path: PathBuf,
@@ -152,10 +154,17 @@ impl MatchCacheStorage {
         Self { path, max_entries }
     }
 
-    pub(crate) fn load(&self) -> HashMap<String, CachedMatch> {
-        let disk: HashMap<String, DiskMatch> = super::read_cache(&self.path).unwrap_or_default();
-        disk.into_iter()
-            .take(self.max_entries)
+    pub(crate) fn load(&self) -> Vec<(String, CachedMatch)> {
+        let entries: Vec<(String, DiskMatch)> = match super::read_cache::<StoredMatches>(&self.path)
+        {
+            Some(StoredMatches::Ordered(list)) => list,
+            Some(StoredMatches::LegacyMap(map)) => map.into_iter().collect(),
+            None => return Vec::new(),
+        };
+        let skip = entries.len().saturating_sub(self.max_entries);
+        entries
+            .into_iter()
+            .skip(skip)
             .map(|(id, m)| {
                 let games = m.g.into_iter().map(|(p, g)| (p, g.into())).collect();
                 (
@@ -169,10 +178,11 @@ impl MatchCacheStorage {
             .collect()
     }
 
-    pub(crate) fn save(&self, matches: &HashMap<String, std::sync::Arc<CachedMatch>>) {
-        let disk: HashMap<_, _> = matches
+    pub(crate) fn save(&self, matches: &[(String, Arc<CachedMatch>)]) {
+        let skip = matches.len().saturating_sub(self.max_entries);
+        let disk: Vec<(&str, MatchRef<'_>)> = matches
             .iter()
-            .take(self.max_entries)
+            .skip(skip)
             .map(|(id, m)| {
                 (
                     id.as_str(),
@@ -241,11 +251,16 @@ mod tests {
             std::process::id()
         ));
         let storage = MatchCacheStorage::new(path.clone(), 10);
-        let mut map = HashMap::new();
-        map.insert("m-1".to_owned(), parsed.clone().into());
-        storage.save(&map);
+        let list = vec![
+            ("m-old".to_owned(), Arc::new(CachedMatch::default())),
+            ("m-1".to_owned(), Arc::new(parsed.clone())),
+        ];
+        storage.save(&list);
         let reloaded = storage.load();
         let _ = std::fs::remove_file(&path);
-        assert_eq!(reloaded.get("m-1"), Some(&parsed));
+        assert_eq!(reloaded.len(), 2);
+        assert_eq!(reloaded[0].0, "m-old");
+        assert_eq!(reloaded[1].0, "m-1");
+        assert_eq!(&reloaded[1].1, &parsed);
     }
 }

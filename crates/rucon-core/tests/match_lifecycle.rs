@@ -15,7 +15,8 @@ fn connected(phase: Phase, mode: Mode, count: usize) -> Update {
             mode,
             players,
             ..Default::default()
-        },
+        }
+        .into(),
         connection: Connection::Connected,
         ..Default::default()
     }

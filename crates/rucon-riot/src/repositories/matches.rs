@@ -87,7 +87,7 @@ impl MatchRepository {
     pub(crate) fn new(provider: Arc<dyn MatchProvider>, cfg: RiotConfig) -> Self {
         Self {
             provider,
-            recent: Mutex::new(Lru::new(HISTORY_LIMIT)),
+            recent: Mutex::new(Lru::new(cfg.history_list_limit.max(HISTORY_LIMIT))),
             gate: Mutex::default(),
             ready: Condvar::new(),
             cfg,

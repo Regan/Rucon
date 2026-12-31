@@ -85,7 +85,7 @@ pub(crate) struct LiveSession {
     history: MatchHistoryService,
     display_mode: DisplayModeWatcher,
     ws: LocalWsWatcher,
-    catalog: Arc<RwLock<Catalog>>,
+    catalog: Arc<RwLock<Arc<Catalog>>>,
     catalog_at: Instant,
     catalog_refreshing: Arc<AtomicBool>,
     ws_epoch: u64,
@@ -137,7 +137,7 @@ impl LiveSession {
             fetch_catalog(&client, &paths.catalog_cache).unwrap_or_default()
         };
         client.set_version(initial.version());
-        let catalog = Arc::new(RwLock::new(initial));
+        let catalog = Arc::new(RwLock::new(Arc::new(initial)));
         let catalog_refreshing = Arc::new(AtomicBool::new(false));
         {
             let (client, ranks, wake) = (client.clone(), ranks.clone(), wake.clone());
@@ -172,7 +172,7 @@ impl LiveSession {
             &paths.valorant_config,
             Some((&client.puuid, &client.region)),
         );
-        display_mode.subscribe(&paths.valorant_config, wake.clone());
+        display_mode.subscribe(&paths.valorant_config, cfg.display_watch_poll, wake.clone());
 
         let session = Self {
             client,
@@ -228,7 +228,7 @@ impl LiveSession {
             let _reset = reset;
             if let Some(fresh) = fetch_catalog(&client, &path) {
                 client.set_version(fresh.version());
-                *catalog.write().unwrap() = fresh;
+                *catalog.write().unwrap() = Arc::new(fresh);
                 let _ = wake.send(crate::Wake::Roster);
             }
         });
@@ -248,6 +248,10 @@ impl LiveSession {
 
     pub(crate) fn display_mode(&mut self) -> DisplayMode {
         self.display_mode.poll()
+    }
+
+    pub(crate) fn display_mode_poll_interval(&self) -> Duration {
+        self.display_mode.poll_interval(self.cfg.display_mode_poll)
     }
 
     pub(crate) fn fetch_due(&self) -> bool {

@@ -371,7 +371,8 @@ mod tests {
                             phase,
                             score,
                             ..Default::default()
-                        },
+                        }
+                        .into(),
                         ..Default::default()
                     },
                     cx,

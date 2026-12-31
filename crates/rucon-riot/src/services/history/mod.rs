@@ -33,7 +33,7 @@ pub(crate) struct HistoryDependencies {
     pub(crate) client: Arc<RiotClient>,
     pub(crate) names: Arc<NameDirectory>,
     pub(crate) ranks: Arc<RankDirectory>,
-    pub(crate) catalog: Arc<RwLock<Catalog>>,
+    pub(crate) catalog: Arc<RwLock<Arc<Catalog>>>,
     pub(crate) matches: Arc<MatchRepository>,
 }
 
@@ -55,7 +55,7 @@ struct Shared {
     state: Mutex<Arc<HistoryState>>,
     cache: Mutex<HashMap<String, Arc<HistoryEntry>>>,
     storage: HistoryCacheStorage,
-    catalog: Arc<RwLock<Catalog>>,
+    catalog: Arc<RwLock<Arc<Catalog>>>,
     commands: Mutex<Commands>,
     ready: Condvar,
 }
@@ -237,10 +237,11 @@ fn fetch_all(
         }
     };
 
-    let catalog = shared.catalog.read().unwrap().clone();
+    let catalog = Arc::clone(&*shared.catalog.read().unwrap());
     let mut entries = Vec::with_capacity(ids.len());
     let mut cache_dirty = false;
     let mut interrupted = false;
+    let mut unpushed_cache_hits = false;
 
     for id in ids {
         if shared.commands.lock().unwrap().closed {
@@ -254,8 +255,11 @@ fn fetch_all(
         });
         if let Some(cached) = cached {
             entries.push(cached);
-            publish_state(shared, HistoryState::Loading(entries.clone()), wake);
+            unpushed_cache_hits = true;
             continue;
+        }
+        if std::mem::take(&mut unpushed_cache_hits) {
+            publish_state(shared, HistoryState::Loading(entries.clone()), wake);
         }
 
         match shared.matches.get(&id, cfg.retry_attempts) {
