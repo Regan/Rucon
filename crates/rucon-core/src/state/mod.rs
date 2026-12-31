@@ -104,7 +104,7 @@ impl Tracker {
             }
             Action::CloseMatch => self.selected_match.take().is_some(),
             Action::DismissDisplayWarning => {
-                let changed = !self.display_warning_dismissed;
+                let changed = self.show_display_warning();
                 self.display_warning_dismissed = true;
                 changed
             }

@@ -1,5 +1,6 @@
 //! Wire DTOs for `glz` live session endpoints (`pregame`, `core-game`, `parties`).
 
+use super::match_data::deserialize_null_default;
 use serde::Deserialize;
 
 #[derive(Clone, Deserialize, Default, PartialEq, Eq)]
@@ -27,18 +28,26 @@ pub(crate) struct MatchRef {
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct PregameMatch {
     pub(crate) ally_team: Option<PregameTeam>,
-    #[serde(default, rename = "MapID")]
+    #[serde(
+        default,
+        rename = "MapID",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub(crate) map_id: String,
-    #[serde(default, rename = "QueueID")]
+    #[serde(
+        default,
+        rename = "QueueID",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub(crate) queue_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) provisioning_flow: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct PregameTeam {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) players: Vec<PregamePlayer>,
 }
 
@@ -46,11 +55,15 @@ pub(crate) struct PregameTeam {
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct PregamePlayer {
     pub(crate) subject: String,
-    #[serde(default, rename = "CharacterID")]
+    #[serde(
+        default,
+        rename = "CharacterID",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub(crate) character_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) character_selection_state: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) competitive_tier: u32,
     pub(crate) player_identity: Option<PlayerIdentity>,
 }
@@ -58,11 +71,15 @@ pub(crate) struct PregamePlayer {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct CoreGameMatch {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) players: Vec<CoreGamePlayer>,
-    #[serde(default, rename = "MapID")]
+    #[serde(
+        default,
+        rename = "MapID",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub(crate) map_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) provisioning_flow: String,
     pub(crate) matchmaking_data: Option<MatchmakingData>,
 }
@@ -70,7 +87,11 @@ pub(crate) struct CoreGameMatch {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct MatchmakingData {
-    #[serde(default, rename = "QueueID")]
+    #[serde(
+        default,
+        rename = "QueueID",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub(crate) queue_id: String,
 }
 
@@ -78,12 +99,20 @@ pub(crate) struct MatchmakingData {
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct CoreGamePlayer {
     pub(crate) subject: String,
-    #[serde(default, rename = "TeamID")]
+    #[serde(
+        default,
+        rename = "TeamID",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub(crate) team_id: String,
-    #[serde(default, rename = "CharacterID")]
+    #[serde(
+        default,
+        rename = "CharacterID",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub(crate) character_id: String,
     pub(crate) player_identity: Option<PlayerIdentity>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) is_coach: bool,
 }
 
@@ -92,7 +121,7 @@ pub(crate) struct CoreGamePlayer {
 pub(crate) struct Party {
     #[serde(rename = "ID")]
     pub(crate) id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) members: Vec<PartyMember>,
 }
 
@@ -121,10 +150,11 @@ mod tests {
             r#"{"Players":[
             {"Subject":"opponent","PlayerIdentity":{"AccountLevel":92}},
             {"Subject":"hidden","PlayerIdentity":{"AccountLevel":31,"HideAccountLevel":true}},
-            {"Subject":"unknown"}
+            {"Subject":"observer","TeamID":"Neutral","CharacterID":null}
         ]}"#,
         )
         .unwrap();
+        assert_eq!(live.players[2].character_id, "");
         let levels: Vec<_> = live
             .players
             .into_iter()

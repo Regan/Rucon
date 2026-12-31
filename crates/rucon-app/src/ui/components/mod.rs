@@ -100,9 +100,7 @@ pub(crate) fn resize_height_if_needed(
         let bottom = f32::from(visible.bottom());
         let top = f32::from(window.bounds().origin.y);
         let available = bottom - top - 12.;
-        if available > 0. {
-            clamped = clamped.min(available.max(min_height));
-        }
+        clamped = clamped.min(available.max(min_height));
     }
     let key = clamped as u32;
     if key != *sized_height {
@@ -132,7 +130,7 @@ pub(crate) fn table_header_bar(
         .bg(rgb(colors::BG_SURFACE));
 
     for (idx, &(title, width)) in fixed_cols.iter().enumerate() {
-        bar = bar.child(row().w(px(width)).child(glossary_label(
+        bar = bar.child(row().flex_shrink_0().w(px(width)).child(glossary_label(
             (fixed_prefix, id_offset + idx),
             title,
             11.,
@@ -270,7 +268,7 @@ pub(crate) fn player_link(
     color: u32,
     url: Option<String>,
 ) -> Div {
-    let container = row().w(px(width)).pr(px(8.));
+    let container = row().flex_shrink_0().w(px(width)).pr(px(8.));
     let has_tag = !tag.is_empty();
     let Some(url) = url else {
         let mut inner = row()

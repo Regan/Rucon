@@ -32,6 +32,7 @@ fn test_store(
         want_main,
         overlay_window: None,
         overlay_size_key: (0, 0),
+        valorant_display_id: None,
         hotkey: None,
         hotkey_probe_failed: false,
         tray: None,
@@ -581,10 +582,12 @@ fn revisiting_history_tab_after_partial_load_retries_and_tray_toggle_cancels_mid
     assert_eq!(store.read_with(cx, |s, _| s.tracker().tab()), Tab::History);
     assert_eq!(requests.load(Ordering::SeqCst), 1);
 
-    // Pressing Escape closes an open post-game scoreboard.
+    // Pressing Escape closes an open post-game scoreboard even when no child holds focus
+    // (for example, right after clicking a history card that unmounted on open).
     store.update(cx, |s, cx| {
         s.dispatch(Action::OpenMatch("m1".into()), cx);
     });
+    view.update(gpui::Window::blur);
     view.run_until_parked();
     assert_eq!(
         store.read_with(cx, |s, _| s.tracker().selected_match().map(str::to_owned)),
@@ -607,5 +610,40 @@ fn revisiting_history_tab_after_partial_load_retries_and_tray_toggle_cancels_mid
         assert!(!s.want_main);
         assert!(!s.opening_main);
         assert!(s.main_window.is_none());
+    });
+}
+
+#[gpui::test]
+fn escape_dismisses_unfocused_overlay_and_unfocused_toggle_arms_for_focus(cx: &mut TestAppContext) {
+    let (store, main) = open_tracker(cx);
+    // Connect without focusing VALORANT, click Overlay to arm it, then focus VALORANT.
+    store.update(cx, |s, cx| {
+        s.receive_update(
+            Update {
+                connection: Connection::Connected,
+                display_mode: DisplayMode::WindowedFullscreen,
+                ..Default::default()
+            },
+            cx,
+        );
+        s.toggle_overlay(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows(), vec![main.into()]);
+    assert!(store.read_with(cx, |s, _| s.overlay.armed() && !s.overlay.visible()));
+
+    store.update(cx, |s, cx| s.on_game_focus(true, cx));
+    cx.run_until_parked();
+    let handle = store.read_with(cx, |s, _| s.overlay_window.unwrap());
+    assert_eq!(cx.windows().len(), 2);
+
+    // Pressing Escape on the overlay without focusing any child closes only the popup.
+    let mut popup = VisualTestContext::from_window(handle.into(), cx);
+    popup.simulate_keystrokes("escape");
+    assert_eq!(cx.windows(), vec![main.into()]);
+    store.read_with(cx, |s, _| {
+        assert!(!s.overlay.armed());
+        assert!(!s.overlay.visible());
+        assert!(s.overlay_window.is_none());
     });
 }

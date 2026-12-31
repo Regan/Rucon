@@ -95,6 +95,7 @@ pub(crate) fn identity(columns: Columns, layout: RowLayout, p: Identity<'_>) -> 
         Some(level) => div()
             .flex()
             .flex_col()
+            .flex_shrink_0()
             .w(px(PLAYER_WIDTH))
             .child(name)
             .child(
@@ -118,10 +119,16 @@ pub(crate) fn identity(columns: Columns, layout: RowLayout, p: Identity<'_>) -> 
     .child(player)
     .child(
         label(p.agent_text, 13., p.agent_color)
+            .flex_shrink_0()
             .w(px(columns.agent))
             .truncate(),
     )
-    .child(div().w(px(columns.rank)).child(rank_badge(p.tier, p.rr)))
+    .child(
+        div()
+            .flex_shrink_0()
+            .w(px(columns.rank))
+            .child(rank_badge(p.tier, p.rr)),
+    )
 }
 
 #[cfg(test)]

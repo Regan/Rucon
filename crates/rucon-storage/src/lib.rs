@@ -11,20 +11,20 @@ use std::{
     time::Duration,
 };
 
-fn temp_path(path: &Path, seq: u64) -> PathBuf {
+fn temp_path(path: &Path, seq: u64) -> io::Result<PathBuf> {
     let mut name = path
         .file_name()
         .map(OsString::from)
-        .unwrap_or_else(|| OsString::from("rucon"));
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
     name.push(format!(".{}.{seq}.tmp", std::process::id()));
-    path.with_file_name(name)
+    Ok(path.with_file_name(name))
 }
 
 fn create_temp_file(path: &Path) -> io::Result<(PathBuf, fs::File)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     const MAX_ATTEMPTS: usize = 8;
     for attempt in 0..MAX_ATTEMPTS {
-        let tmp = temp_path(path, NEXT.fetch_add(1, Ordering::Relaxed));
+        let tmp = temp_path(path, NEXT.fetch_add(1, Ordering::Relaxed))?;
         match fs::File::create_new(&tmp) {
             Ok(file) => return Ok((tmp, file)),
             Err(err)
@@ -35,28 +35,43 @@ fn create_temp_file(path: &Path) -> io::Result<(PathBuf, fs::File)> {
     unreachable!()
 }
 
+struct TempCleanup(Option<PathBuf>);
+
+impl Drop for TempCleanup {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 /// Flush and sync a complete file and replace the destination only after writing succeeds.
 pub fn write_atomic(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<fs::File>) -> io::Result<()>,
 ) -> io::Result<()> {
+    if path.file_name().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "destination path has no file name",
+        ));
+    }
     if let Some(dir) = path.parent()
         && !dir.as_os_str().is_empty()
     {
         fs::create_dir_all(dir)?;
     }
     let (tmp, file) = create_temp_file(path)?;
-    let write_res = (|| -> io::Result<()> {
+    let mut cleanup = TempCleanup(Some(tmp.clone()));
+    {
         let mut writer = BufWriter::with_capacity(32 * 1024, file);
         write(&mut writer)?;
         writer.flush()?;
-        writer.get_ref().sync_data()
-    })();
-    let result = write_res.and_then(|()| rename_with_retry(&tmp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
+        writer.get_ref().sync_data()?;
     }
-    result
+    rename_with_retry(&tmp, path)?;
+    cleanup.0 = None;
+    Ok(())
 }
 
 fn is_retryable_rename_error(err: &io::Error) -> bool {
@@ -144,8 +159,8 @@ mod tests {
 
     #[test]
     fn temp_path_preserves_original_extension_and_handles_bare_filenames() {
-        let lock = temp_path(Path::new("dir/rucon.lock"), 0);
-        let wake = temp_path(Path::new("dir/rucon.wake"), 0);
+        let lock = temp_path(Path::new("dir/rucon.lock"), 0).unwrap();
+        let wake = temp_path(Path::new("dir/rucon.wake"), 0).unwrap();
         assert_ne!(lock, wake);
         assert!(
             lock.file_name()
@@ -154,7 +169,7 @@ mod tests {
                 .unwrap()
                 .starts_with("rucon.lock.")
         );
-        let bare = temp_path(Path::new("settings.json"), 7);
+        let bare = temp_path(Path::new("settings.json"), 7).unwrap();
         assert_eq!(bare.parent(), Some(Path::new("")));
         assert!(
             bare.file_name()
@@ -163,6 +178,14 @@ mod tests {
                 .unwrap()
                 .ends_with(".7.tmp")
         );
+    }
+
+    #[test]
+    fn rejects_nameless_destination_paths_immediately() {
+        for invalid in [Path::new(""), Path::new("."), Path::new("/")] {
+            let err = write_atomic(invalid, |w| w.write_all(b"x")).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        }
     }
 
     #[test]

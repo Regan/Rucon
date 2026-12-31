@@ -37,7 +37,7 @@ You need a **Windows x64 PC** with VALORANT installed. The download contains a r
 | Agent select | Your team’s agent picks, lock count, available Riot IDs, account levels, ranks and recent stats. |
 | Live match | Both teams, agent portraits and the current score when available. Deathmatch uses one lobby table. |
 
-To see the roster over the game, set VALORANT to **Windowed Fullscreen**. Look at the **Overlay** button for your shortcut. Rucon tries **Alt+R** first. The [screenshots](#screenshots) show **Alt+T** because Alt+R was already in use.
+To see the roster over the game, set VALORANT to **Windowed Fullscreen**. Look at the **Overlay** button for your shortcut. Rucon tries **Alt+T** first, then **Alt+R**, **Alt+Shift+T**, and **F9**.
 
 **To update**, close Rucon and replace the old `rucon.exe` with the [latest copy](https://github.com/Regan/Rucon/releases/latest/download/rucon.exe). Your [local match history](docs/architecture.md#local-storage) lives in a separate folder.
 
@@ -99,11 +99,11 @@ In VALORANT, open **Settings → Video → General** and set **Display Mode** to
 
 | Control | What it does |
 |---|---|
-| **Overlay** or **Alt+R** | Shows or hides the roster. If the shortcut is taken, Rucon tries **Alt+T**, **Alt+Shift+R**, then **F9**. Check the header for the active shortcut. |
+| **Overlay** or **Alt+T** | Shows or hides the roster. If the shortcut is taken, Rucon tries **Alt+R**, **Alt+Shift+T**, then **F9**. Check the header for the active shortcut. |
 | **Auto-show overlay** | The switch starts on. Rucon opens the overlay during agent select and match loading. Turn it off to open the overlay manually with the button or shortcut. |
 | **×** | Closes the overlay while the desktop app stays open. |
 
-Rucon draws the overlay in a separate, always-on-top Windows window that stays active only while VALORANT is connected, focused, and set to **Windowed Fullscreen**. Tabbing out of VALORANT, closing the game, or detecting **Fullscreen** or **Windowed** hides the overlay and releases the global shortcut (`Alt+R`) so other apps are unaffected. Returning to VALORANT restores both controls automatically.
+Rucon draws the overlay in a separate, always-on-top Windows window that displays only while VALORANT is connected, focused, and set to **Windowed Fullscreen**. Tabbing out of VALORANT, closing the game, or detecting **Fullscreen** or **Windowed** hides the overlay and releases the global shortcut (`Alt+T`) so other apps are unaffected. Returning to VALORANT restores both controls automatically; clicking **Overlay** in the desktop header or tray while tabbed out arms or disarms it for when you switch back.
 
 Closing the main window minimizes Rucon to the **Windows system tray** so the overlay and hotkey stay ready in the background. Click the tray icon to reopen the window, or right-click it to toggle the overlay, switch **Auto-show Overlay**, or choose **Quit Rucon**.
 

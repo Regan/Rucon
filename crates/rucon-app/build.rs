@@ -92,7 +92,7 @@ fn up_to_date(src: &Path, dst: &Path, script_mtime: Option<SystemTime>) -> bool 
     let Ok(src_time) = fs::metadata(src).and_then(|m| m.modified()) else {
         return false;
     };
-    dst_time >= src_time && script_mtime.is_none_or(|t| dst_time >= t)
+    dst_time >= src_time && script_mtime.is_some_and(|t| dst_time >= t)
 }
 
 fn resize_icon(src: &Path, size: u32, preserve_aspect: bool) -> image::DynamicImage {
@@ -128,7 +128,10 @@ fn run_resize_jobs(jobs: &[ResizeJob], script_mtime: Option<SystemTime>) {
                         continue;
                     }
                     let icon = resize_icon(&job.src, job.size, job.preserve_aspect);
-                    icon.save(&job.dst).unwrap();
+                    let tmp = job.dst.with_extension("png.tmp");
+                    icon.save_with_format(&tmp, image::ImageFormat::Png)
+                        .unwrap();
+                    fs::rename(&tmp, &job.dst).unwrap();
                 }
             });
         }
@@ -157,10 +160,24 @@ fn embed_windows_icon(icon_png: &Path, out: &Path) {
     fs::write(out.join("icon.rc"), render_windows_rc()).unwrap();
 
     if target_env == "gnu" {
-        let status = Command::new("windres")
-            .current_dir(out)
-            .args(["icon.rc", "-O", "coff", "-o", "icon.o"])
-            .status();
+        let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+        let prefixed = match target_arch.as_str() {
+            "x86_64" => Some("x86_64-w64-mingw32-windres"),
+            "aarch64" => Some("aarch64-w64-mingw32-windres"),
+            "x86" => Some("i686-w64-mingw32-windres"),
+            _ => None,
+        };
+        let run_windres = |bin: &str| {
+            Command::new(bin)
+                .current_dir(out)
+                .args(["icon.rc", "-O", "coff", "-o", "icon.o"])
+                .status()
+        };
+        let status = match prefixed.map(run_windres) {
+            Some(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => run_windres("windres"),
+            Some(res) => res,
+            None => run_windres("windres"),
+        };
         if status.as_ref().is_ok_and(std::process::ExitStatus::success) {
             println!(
                 "cargo:rustc-link-arg-bin=rucon={}",
@@ -285,13 +302,21 @@ fn find_msvc_rc() -> Option<PathBuf> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
     let bin_root = pf86.join(r"Windows Kits\10\bin");
+    let arch_dirs: &[&str] = match env::consts::ARCH {
+        "aarch64" => &["arm64", "x64", "x86"],
+        "x86" => &["x86", "x64"],
+        _ => &["x64", "x86"],
+    };
     let mut candidates: Vec<(Vec<u32>, PathBuf)> = fs::read_dir(bin_root)
         .ok()?
         .filter_map(|entry| {
             let entry = entry.ok()?;
             let name = entry.file_name().into_string().ok()?;
-            let rc = entry.path().join(r"x64\rc.exe");
-            rc.is_file().then_some((parse_sdk_version(&name), rc))
+            let rc = arch_dirs
+                .iter()
+                .map(|arch| entry.path().join(arch).join("rc.exe"))
+                .find(|p| p.is_file())?;
+            Some((parse_sdk_version(&name), rc))
         })
         .collect();
     candidates.sort_by(|a, b| a.0.cmp(&b.0));

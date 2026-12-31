@@ -443,6 +443,11 @@ fn live_session_transitions_pregame_incognito_core_cache_menus_and_game_closed()
     assert_eq!(live0.score, Some([0, 0]));
     let fetches_after_enter = api.core_fetches.load(Ordering::SeqCst);
     let ids = api.id_fetches.load(Ordering::SeqCst);
+    // Wait for the startup background catalog refresh to finish before injecting a synthetic update.
+    let catalog_deadline = Instant::now() + Duration::from_secs(2);
+    while session.catalog_refreshing.load(Ordering::Acquire) && Instant::now() < catalog_deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let fresh = Catalog::persist(
         &dir.join("changed.json"),
         HashMap::from([("jett-id".into(), "Fresh".into())]),
@@ -806,20 +811,79 @@ fn non_competitive_pregame_leaves_zero_tier_unhydrated_and_custom_filters_observ
     assert_eq!(select.players[0].rank, None);
 
     // Custom game ProvisioningFlow must classify as Mode::Custom even when presence queue is stale,
-    // and must filter out Neutral/Observer spectators.
+    // preserve live score, reuse CoreCache on subsequent ticks, and filter out Neutral/Observer spectators.
     api.state.lock().unwrap().presences_json = presence_json(
         "INGAME",
         "/Game/Maps/Ascent/Ascent",
         "competitive",
         "",
-        [0, 0],
+        [3, 2],
     );
     session.next_fetch = Instant::now();
     let live = session.tick(true).unwrap().unwrap();
     assert_eq!(live.mode, Mode::Custom);
+    assert_eq!(live.score, Some([3, 2]));
     assert_eq!(live.players.len(), 2);
     assert!(!live.players.iter().any(|p| p.puuid == "obs-1"));
+    assert_eq!(api.id_fetches.load(Ordering::SeqCst), 1);
 
+    // Subsequent score tick with stale presence queue reuses CoreCache without polling core_match_id.
+    api.state.lock().unwrap().presences_json = presence_json(
+        "INGAME",
+        "/Game/Maps/Ascent/Ascent",
+        "competitive",
+        "",
+        [4, 2],
+    );
+    session.next_fetch = Instant::now();
+    let updated = session.tick(false).unwrap().unwrap();
+    assert_eq!(updated.score, Some([4, 2]));
+    assert_eq!(api.id_fetches.load(Ordering::SeqCst), 1);
+
+    drop(session);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn custom_game_observer_splits_blue_and_red_instead_of_merging_all_into_opponents() {
+    let (dir, paths) = temp_paths("custom-observer");
+    let cfg = RiotConfig {
+        detail_pace: Duration::ZERO,
+        ..RiotConfig::default()
+    };
+    let custom_core = serde_json::json!({
+        "MapID": "/Game/Maps/Ascent/Ascent",
+        "ProvisioningFlow": "CustomGame",
+        "Players": [
+            { "Subject": "me", "TeamID": "Neutral", "CharacterID": null, "IsCoach": false },
+            { "Subject": "blue-1", "TeamID": "Blue", "CharacterID": "jett-id", "IsCoach": false },
+            { "Subject": "red-1", "TeamID": "Red", "CharacterID": "jett-id", "IsCoach": false }
+        ]
+    })
+    .to_string();
+    let api = FakeRiotApi::new(FakeState {
+        game_running: true,
+        presences_json: presence_json(
+            "INGAME",
+            "/Game/Maps/Ascent/Ascent",
+            "competitive",
+            "",
+            [1, 0],
+        ),
+        pregame_id: None,
+        pregame_json: None,
+        core_id: Some("obs-match".into()),
+        core_json: Some(custom_core),
+        party_json: None,
+        names: vec![],
+    });
+    let (wake_tx, _) = channel();
+    let mut session = LiveSession::new(api, paths, cfg, wake_tx);
+    let live = session.tick(true).unwrap().unwrap();
+    assert_eq!(live.mode, Mode::Custom);
+    assert_eq!(live.players.len(), 2);
+    assert_eq!(live.players.iter().filter(|p| p.teammate).count(), 1);
+    assert_eq!(live.players.iter().filter(|p| !p.teammate).count(), 1);
     drop(session);
     let _ = std::fs::remove_dir_all(dir);
 }

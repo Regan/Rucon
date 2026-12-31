@@ -31,6 +31,7 @@ pub(crate) struct AppStore {
     want_main: bool,
     overlay_window: Option<WindowHandle<OverlayWindow>>,
     overlay_size_key: (u32, u32),
+    valorant_display_id: Option<u64>,
     hotkey: Option<GlobalHotkey>,
     hotkey_probe_failed: bool,
     tray: Option<TrayController>,
@@ -133,6 +134,7 @@ impl AppStore {
             want_main: false,
             overlay_window: None,
             overlay_size_key: (0, 0),
+            valorant_display_id: None,
             hotkey,
             hotkey_probe_failed: false,
             tray,
@@ -153,10 +155,14 @@ impl AppStore {
         let was_connected = *self.tracker.connection() == Connection::Connected;
         let prev_supported = self.overlay.supported();
         let prev_can_display = self.overlay.can_display();
+        let prev_armed = self.overlay.armed();
         let previous = self.tracker.main_revision();
         let roster = self.tracker.roster_revision();
         self.tracker.receive(update);
         let is_connected = *self.tracker.connection() == Connection::Connected;
+        if !is_connected {
+            self.valorant_display_id = None;
+        }
         if !was_connected && is_connected {
             self.focus_wake.push(());
             if self.tracker.tab() == Tab::History
@@ -188,6 +194,7 @@ impl AppStore {
             || (self.overlay.visible() && roster != self.tracker.roster_revision())
             || prev_supported != self.overlay.supported()
             || prev_can_display != self.overlay.can_display()
+            || prev_armed != self.overlay.armed()
             || hotkey_changed
             || conn_effect != OverlayEffect::None
             || mode_effect != OverlayEffect::None
@@ -199,7 +206,12 @@ impl AppStore {
 
     fn on_foreground_change(&mut self, target: ForegroundTarget, cx: &mut Context<Self>) {
         let focused = match target {
-            ForegroundTarget::Valorant => true,
+            ForegroundTarget::Valorant(display_id) => {
+                if display_id.is_some() {
+                    self.valorant_display_id = display_id;
+                }
+                true
+            }
             ForegroundTarget::RuconOverlay => self.overlay.visible() || self.opening_overlay,
             ForegroundTarget::Other => false,
         };
@@ -208,12 +220,14 @@ impl AppStore {
 
     pub(crate) fn on_game_focus(&mut self, focused: bool, cx: &mut Context<Self>) {
         let prev_can_display = self.overlay.can_display();
+        let prev_focused = self.overlay.game_focused();
         let effect = self.overlay.on_game_focus(focused);
         self.apply_overlay_effect(effect, cx);
         let hotkey_changed = self.sync_hotkey();
         self.sync_tray();
         if effect != OverlayEffect::None
             || prev_can_display != self.overlay.can_display()
+            || prev_focused != self.overlay.game_focused()
             || hotkey_changed
         {
             cx.notify();
@@ -228,11 +242,13 @@ impl AppStore {
         &self.overlay
     }
 
-    pub(crate) fn main_key(&self) -> (u64, bool, bool, bool, Option<&'static str>) {
+    pub(crate) fn main_key(&self) -> (u64, bool, bool, bool, bool, bool, Option<&'static str>) {
         (
             self.tracker.main_revision(),
-            self.overlay.visible(),
-            self.overlay.can_display(),
+            self.overlay.armed(),
+            self.overlay.supported(),
+            self.overlay.connected(),
+            self.overlay.game_focused(),
             self.overlay.auto_enabled(),
             self.hotkey_label(),
         )
@@ -243,7 +259,7 @@ impl AppStore {
     }
 
     pub(crate) fn hotkey_label(&self) -> Option<&'static str> {
-        self.hotkey.as_ref().and_then(GlobalHotkey::label)
+        self.hotkey.as_ref().map(GlobalHotkey::label)
     }
 
     fn sync_hotkey(&mut self) -> bool {
@@ -258,9 +274,9 @@ impl AppStore {
         let Some(hk) = self.hotkey.as_mut() else {
             return false;
         };
-        let had_label = hk.label().is_some();
+        let was_registered = hk.is_registered();
         let changed = hk.set_enabled(true);
-        if !had_label && !changed {
+        if !was_registered && !changed {
             self.hotkey_probe_failed = true;
         }
         changed
@@ -302,9 +318,10 @@ impl AppStore {
         let status = status_label(self.tracker.connection(), self.tracker.game().phase);
         tray.sync(TraySnapshot {
             main_open: self.main_window.is_some() || self.want_main,
-            overlay_visible: self.overlay.visible(),
+            overlay_armed: self.overlay.armed(),
             overlay_supported: self.overlay.supported(),
-            overlay_active: self.overlay.can_display(),
+            overlay_connected: self.overlay.connected(),
+            overlay_focused: self.overlay.game_focused(),
             auto_enabled: self.overlay.auto_enabled(),
             hotkey,
             status,

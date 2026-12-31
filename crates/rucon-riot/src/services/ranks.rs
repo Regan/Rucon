@@ -154,8 +154,14 @@ impl RankDirectory {
     }
 
     /// Reuses a fresh summary and coalesces stale lookups with live requests.
-    pub(crate) fn get_or_fetch(&self, client: &dyn RiotApi, puuid: &str) -> Option<RankSummary> {
-        self.history_rank(client, puuid, false)
+    /// Returns `(summary, fresh)` where `fresh` is `false` when falling back to
+    /// a stale cached entry after an error or backoff.
+    pub(crate) fn get_or_fetch_fresh(
+        &self,
+        client: &dyn RiotApi,
+        puuid: &str,
+    ) -> Option<(RankSummary, bool)> {
+        self.history_rank_checked(client, puuid, false)
     }
 
     pub(super) fn history_rank(
@@ -164,6 +170,16 @@ impl RankDirectory {
         puuid: &str,
         force: bool,
     ) -> Option<RankSummary> {
+        self.history_rank_checked(client, puuid, force)
+            .map(|(summary, _)| summary)
+    }
+
+    fn history_rank_checked(
+        &self,
+        client: &dyn RiotApi,
+        puuid: &str,
+        force: bool,
+    ) -> Option<(RankSummary, bool)> {
         let fresh = if force {
             Duration::ZERO
         } else {
@@ -179,11 +195,14 @@ impl RankDirectory {
                     |state| !self.cancel.is_cancelled() && state.pending.contains(puuid),
                 )
                 .unwrap();
-            return store.entries.get(puuid).map(|entry| entry.summary);
+            let entry = store.entries.get(puuid)?;
+            let is_fresh = entry.updated.elapsed() < self.cfg.career_fresh;
+            return Some((entry.summary, is_fresh));
         }
-        self.fetch_and_store(client, puuid, "")
-            .ok()
-            .or_else(|| self.get(puuid))
+        match self.fetch_and_store(client, puuid, "") {
+            Ok(summary) => Some((summary, true)),
+            Err(_) => self.get(puuid).map(|summary| (summary, false)),
+        }
     }
 
     /// Pre-warms active season metadata (`/content-service/v3/content`) and the

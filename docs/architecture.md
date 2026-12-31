@@ -157,14 +157,14 @@ The desktop and overlay use the [same roster renderer](../crates/rucon-app/src/u
 |---|---|
 | Enter agent select with **Auto-show overlay** enabled | Open the overlay when VALORANT is connected, focused, and in Windowed Fullscreen (or reveal it when focus returns). |
 | Enter a live game with **Auto-show overlay** enabled | Open after agent select, or when the score is missing or 0–0. Starting Rucon during an ongoing game with rounds played avoids an automatic popup. |
-| Tab out of VALORANT or disconnect | Hide the overlay immediately and release the global shortcut (`Alt+R`) so other apps are unaffected. Tabbing back into VALORANT restores an active overlay and re-registers the shortcut. |
-| Press the registered shortcut or click Overlay | Toggle visibility while VALORANT is connected and focused. Closing the popup leaves the main window open. |
+| Tab out of VALORANT or disconnect | Hide the overlay immediately and release the global shortcut (`Alt+T`) so other apps are unaffected. Tabbing back into VALORANT restores an active overlay and re-registers the shortcut. |
+| Press the registered shortcut or click Overlay | Toggle visibility while VALORANT is focused, or arm/disarm the overlay from the desktop header or tray while tabbed out so it appears when focus returns. Closing the popup leaves the main window open. |
 | Turn off **Auto-show overlay** | Suppress automatic opening on phase changes. Keep the current popup state, manual button and shortcut. |
 | Detect Fullscreen or Windowed | Close the popup and unregister the shortcut. |
 | Dismiss the display warning | Hide the banner and reclaim its height. The **Overlay off** indicator and shortcut restrictions remain in effect. The tracker resets dismissal on a display mode change. |
 | Detect Windowed Fullscreen | Enable the controls and allow hotkey registration whenever VALORANT is connected and focused. An unknown display mode also permits the overlay. |
 
-While connected, [DisplayModeWatcher](../crates/rucon-riot/src/storage/display_mode.rs) listens for changes to the settings files and rechecks them every three seconds in case an event was missed. If file notifications are unavailable, it checks every 400 ms. The watcher also discovers account folders every 15 seconds, even with a valid shared file. The [focus detector](../crates/rucon-app/src/focus.rs) checks public foreground window metadata (`GetForegroundWindow`, class `UnrealWindow`, title `VALORANT`) without opening the game process or installing OS hooks, and pauses completely when disconnected. The [hotkey handler](../crates/rucon-app/src/hotkey.rs) tries Alt+R, Alt+T, Alt+Shift+R and F9 in order while VALORANT is connected, focused, and in Windowed Fullscreen. The header shows the registered shortcut when available.
+While connected, [DisplayModeWatcher](../crates/rucon-riot/src/storage/display_mode.rs) listens for changes to the settings files and rechecks them every three seconds in case an event was missed. If file notifications are unavailable, it checks every 400 ms. The watcher also discovers account folders every 15 seconds, even with a valid shared file. The [focus detector](../crates/rucon-app/src/focus.rs) checks public foreground window metadata (`GetForegroundWindow`, class `VALORANTUnrealWindow` / `UnrealWindow`, title `VALORANT`, and `MonitorFromWindow` so multi-monitor setups center over VALORANT's display) without opening the game process or installing OS hooks, and pauses completely when disconnected. The [hotkey handler](../crates/rucon-app/src/hotkey.rs) tries Alt+T, Alt+R, Alt+Shift+T and F9 in order while VALORANT is connected, focused, and in Windowed Fullscreen. The header shows the active or preferred shortcut label at all times.
 
 While connected, the watcher prefers the active account’s regional `GameUserSettings.ini`, then other folders for that account, then shared settings. Modification time breaks ties within a priority group. This prevents a shared file saved during loading from overriding the account’s display mode. Offline, the newest usable settings for the last known account or shared configuration apply. Detection uses saved VALORANT settings and does not inspect the running game’s graphics device.
 
@@ -202,7 +202,7 @@ Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log time
 | [`domain/history.rs`](../crates/rucon-core/src/domain/history.rs) | `Outcome`, `ScoreboardPlayer`, `HistoryEntry` (`tracker_url`), and `HistoryState`. |
 | [`ports/mod.rs`](../crates/rucon-core/src/ports/mod.rs) | `MatchEvents` (asynchronous or blocking snapshot stream) & `MatchCommands` (non-blocking requests), `Connection`, `DisplayMode`, and `Update`. |
 | [`state/mod.rs`](../crates/rucon-core/src/state/mod.rs) | `Tracker` state transitions (`Action::SetTab`, `OpenMatch`, `CloseMatch`, `DismissDisplayWarning`) with snapshot diffing. |
-| [`state/overlay.rs`](../crates/rucon-core/src/state/overlay.rs) | Pure `OverlayState` auto-show, Windowed Fullscreen gating, and manual toggle state machine (`OverlayEffect`). |
+| [`state/overlay.rs`](../crates/rucon-core/src/state/overlay.rs) | Pure `OverlayState` auto-show, Windowed Fullscreen, connection & focus gating, and manual toggle/arming state machine (`OverlayEffect`). |
 
 ### rucon-riot
 
@@ -242,14 +242,14 @@ Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log time
 | Module | Responsibility |
 |---|---|
 | [`main.rs`](../crates/rucon-app/src/main.rs) | Acquires the single-instance lock, loads settings, starts the Riot session, creates the shared store and opens the main GPUI window. |
-| [`focus.rs`](../crates/rucon-app/src/focus.rs) | Safe read-only Windows foreground focus detection (`UnrealWindow` / `VALORANT` and active overlay) with zero process handles or hooks. |
-| [`instance.rs`](../crates/rucon-app/src/instance.rs) | Safe `File::try_lock` single-instance guard (`rucon.lock`) with non-blocking loopback wake-to-focus signaling (`rucon.wake`). |
-| [`signal.rs`](../crates/rucon-app/src/signal.rs) | Generic single-consumer `EventQueue<T>` future bridging OS callbacks onto GPUI's foreground executor for `tray.rs` and `hotkey.rs`. |
+| [`focus.rs`](../crates/rucon-app/src/focus.rs) | Safe read-only Windows foreground focus & monitor detection (`VALORANTUnrealWindow` / `UnrealWindow` / `VALORANT` and active `Zed::Window` overlay) with zero process handles or hooks. |
+| [`instance.rs`](../crates/rucon-app/src/instance.rs) | Safe `File::try_lock` single-instance guard (`rucon.lock`) with blocking zero-poll loopback wake-to-focus signaling (`rucon.wake`). |
+| [`signal.rs`](../crates/rucon-app/src/signal.rs) | Generic single-consumer `EventQueue<T>` future bridging OS callbacks and focus wakes onto GPUI's foreground executor for `tray.rs`, `hotkey.rs`, and `ui/store/mod.rs`. |
 | [`settings.rs`](../crates/rucon-app/src/settings.rs) | Atomic schema-1 persistence for `UserSettings` (`settings.json`). |
 | [`build.rs`](../crates/rucon-app/build.rs) | Build script for 30 agent portraits (`96×96`), 26 rank emblems (`64×64`), the `32×32` tray icon RGBA asset, and the multi-size Windows icon (`16`/`32`/`48`/`256`) plus `VS_VERSION_INFO` metadata. |
 | [`tray.rs`](../crates/rucon-app/src/tray.rs) | `TrayController` owning the Windows system tray icon, context menu (`Open`/`Hide to Tray`, `Overlay`, `Auto-show Overlay`, `Quit Rucon`), and non-blocking async event queue. |
 | [`assets/`](../crates/rucon-app/src/assets/) | `OnceLock<Arc<Image>>` binary-searched asset decoders and GPUI vector canvases (`brand_mark`, `radar`, `party_rail`, `external_link`, `close_icon`, `arrow_left`). |
-| [`hotkey.rs`](../crates/rucon-app/src/hotkey.rs) | `GlobalHotkey` wrapping Win32 `RegisterHotKey` (`Alt+R` with automatic fallback chain) and non-blocking `set_event_handler` async wakeup. |
+| [`hotkey.rs`](../crates/rucon-app/src/hotkey.rs) | `GlobalHotkey` wrapping Win32 `RegisterHotKey` (`Alt+T` with automatic fallback chain) and non-blocking `set_event_handler` async wakeup. |
 | [`ui/theme.rs`](../crates/rucon-app/src/ui/theme.rs) | Semantic color tokens, non-clashing rank & party palettes, and auto-fit window/overlay layout formulas. |
 | [`ui/components/`](../crates/rucon-app/src/ui/components/) | Shared primitives & `table_header_bar` / `player_link` (`mod.rs`), styled tooltips & stat acronym glossary (`tooltip.rs`), multi-lane party brackets (`party_rail.rs`), and reusable vertical scrollbar (`scrollbar.rs`). |
 | [`ui/store/`](../crates/rucon-app/src/ui/store/mod.rs) | Shared GPUI `AppStore` entity (`mod.rs`), main/overlay window lifecycles (`windows.rs`), and UI integration tests (`tests.rs`). |

@@ -58,7 +58,10 @@ impl Mailbox {
         self.state.lock().unwrap().closed
     }
     pub(super) fn close(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.closed = true;
         let waker = state.waker.take();
         drop(state);

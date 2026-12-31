@@ -69,7 +69,7 @@ pub(crate) struct RiotClient {
     pub(crate) puuid: String,
     pub(crate) region: String,
     pub(crate) shard: String,
-    version: Mutex<String>,
+    version: Mutex<(String, bool)>,
     tokens: Mutex<Tokens>,
     account_changed: AtomicBool,
 }
@@ -87,7 +87,7 @@ impl RiotClient {
             puuid: String::new(),
             region: String::new(),
             shard: String::new(),
-            version: Mutex::new(String::new()),
+            version: Mutex::new((String::new(), false)),
             account_changed: AtomicBool::new(false),
             tokens: Mutex::new(Tokens {
                 access: String::new(),
@@ -99,11 +99,15 @@ impl RiotClient {
         let sessions: Value = client
             .local("/product-session/v1/external-sessions")
             .map_err(map_local_session_err)?;
-        let (region, _) = extract_session_info(&sessions).ok_or(RiotError::GameClosed)?;
+        let (region, expected_subject) =
+            extract_session_info(&sessions).ok_or(RiotError::GameClosed)?;
         client.shard = region_to_shard(&region).to_owned();
         client.region = if region == "pbe" { "na".into() } else { region };
 
         let (tokens, subject) = client.fetch_tokens()?;
+        if expected_subject.as_deref().is_some_and(|s| s != subject) {
+            return Err(RiotError::GameClosed);
+        }
         client.puuid = subject;
         *client.tokens.lock().unwrap() = tokens;
         Ok(client)
@@ -119,16 +123,17 @@ impl RiotClient {
 
     pub(crate) fn set_version(&self, version: &str) {
         if !version.is_empty() {
-            *self.version.lock().unwrap() = version.to_owned();
+            *self.version.lock().unwrap() = (version.to_owned(), true);
         }
     }
 
-    /// Sets the client version only when no authoritative version (from local presence) is known.
+    /// Sets a fallback client version (from catalog cache or VALORANT-API) only
+    /// until an authoritative version arrives from local Riot Client presence.
     pub(crate) fn set_fallback_version(&self, version: &str) {
         if !version.is_empty() {
             let mut current = self.version.lock().unwrap();
-            if current.is_empty() {
-                *current = version.to_owned();
+            if !current.1 {
+                current.0 = version.to_owned();
             }
         }
     }
@@ -148,12 +153,16 @@ impl RiotClient {
                 }
                 // Confirm the active Riot Client token still belongs to this account
                 // even when `-subject=` is omitted from launch arguments.
-                if subject.is_none()
-                    && let Ok((_, token_subject)) = self.fetch_tokens()
-                    && token_subject != self.puuid
-                {
-                    self.account_changed.store(true, Ordering::Release);
-                    return Ok(false);
+                if subject.is_none() {
+                    match self.fetch_tokens() {
+                        Ok((_, token_subject)) if token_subject != self.puuid => {
+                            self.account_changed.store(true, Ordering::Release);
+                            return Ok(false);
+                        }
+                        Err(RiotError::GameClosed) => return Ok(false),
+                        Err(err @ RiotError::ClientClosed) => return Err(err),
+                        Ok(_) | Err(_) => {}
+                    }
                 }
                 Ok(true)
             }
@@ -265,7 +274,7 @@ impl RiotClient {
     ) -> Result<T> {
         for attempt in 0..2 {
             let (access, entitlement) = self.auth()?;
-            let version = self.version.lock().unwrap().clone();
+            let version = self.version.lock().unwrap().0.clone();
             macro_rules! headers {
                 ($req:expr) => {
                     $req.header("Authorization", &format!("Bearer {access}"))

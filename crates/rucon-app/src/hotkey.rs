@@ -12,12 +12,12 @@ use global_hotkey::{
 use std::sync::OnceLock;
 
 const CANDIDATES: &[(Modifiers, Code, &str)] = &[
-    (Modifiers::ALT, Code::KeyR, "Alt+R"),
     (Modifiers::ALT, Code::KeyT, "Alt+T"),
+    (Modifiers::ALT, Code::KeyR, "Alt+R"),
     (
         Modifiers::ALT.union(Modifiers::SHIFT),
-        Code::KeyR,
-        "Alt+Shift+R",
+        Code::KeyT,
+        "Alt+Shift+T",
     ),
     (Modifiers::empty(), Code::F9, "F9"),
 ];
@@ -39,10 +39,11 @@ fn install_handler() {
 }
 
 /// Owns the OS hotkey manager on the GPUI main thread and dynamically registers
-/// or unregisters the shortcut as VALORANT's display mode changes.
+/// or unregisters the shortcut as VALORANT's connection, focus, and display mode change.
 pub(crate) struct GlobalHotkey {
     manager: GlobalHotKeyManager,
     active: Option<(HotKey, &'static str)>,
+    last_label: &'static str,
 }
 
 impl GlobalHotkey {
@@ -53,6 +54,7 @@ impl GlobalHotkey {
         Some(Self {
             manager,
             active: None,
+            last_label: CANDIDATES[0].2,
         })
     }
 
@@ -67,6 +69,7 @@ impl GlobalHotkey {
                 let hotkey = HotKey::new(modifiers, code);
                 if self.manager.register(hotkey).is_ok() {
                     self.active = Some((hotkey, label));
+                    self.last_label = label;
                     return true;
                 }
             }
@@ -83,8 +86,14 @@ impl GlobalHotkey {
         self.active.map(|(hk, _)| hk.id())
     }
 
-    pub(crate) fn label(&self) -> Option<&'static str> {
-        self.active.map(|(_, label)| label)
+    /// Returns the currently registered shortcut, or the last known/preferred shortcut
+    /// label so the header button keeps showing e.g. `Overlay (Alt+T)` while tabbed out.
+    pub(crate) fn label(&self) -> &'static str {
+        self.active.map_or(self.last_label, |(_, label)| label)
+    }
+
+    pub(crate) fn is_registered(&self) -> bool {
+        self.active.is_some()
     }
 }
 

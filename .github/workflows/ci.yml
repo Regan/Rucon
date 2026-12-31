@@ -21,7 +21,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Prepare Rust
+        shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           rustup update stable --no-self-update
           rustup default stable
           rustup component add rustfmt clippy
@@ -39,24 +41,63 @@ jobs:
       - name: Check documentation links and images
         shell: pwsh
         run: |
-          $files = @('README.md') + (Get-ChildItem docs -Filter '*.md' -File | ForEach-Object { $_.FullName })
+          function Get-MarkdownAnchors([string]$Path) {
+            $slugs = [System.Collections.Generic.HashSet[string]]::new()
+            $counts = @{}
+            foreach ($line in @(Get-Content $Path)) {
+              if ($line -match '^\s*#{1,6}\s+(.+?)\s*#*\s*$') {
+                $heading = $Matches[1] -replace '`', ''
+                $heading = $heading -replace '\[([^\]]+)\]\([^)]+\)', '$1'
+                $slug = ($heading.ToLowerInvariant() -replace '[^\p{L}\p{N}\s-]', '') -replace '\s+', '-'
+                $slug = $slug.Trim('-')
+                if ($counts.ContainsKey($slug)) {
+                  $counts[$slug]++
+                  [void]$slugs.Add("$slug-$($counts[$slug])")
+                } else {
+                  $counts[$slug] = 0
+                  [void]$slugs.Add($slug)
+                }
+              }
+            }
+            return $slugs
+          }
+          $files = @('README.md') + @(Get-ChildItem docs -Filter '*.md' -File | ForEach-Object { $_.FullName })
+          $anchorCache = @{}
           $broken = 0
           foreach ($md in $files) {
-            $dir = Split-Path (Resolve-Path $md)
-            $lines = Get-Content $md
+            $fullMd = (Resolve-Path $md).Path
+            $dir = Split-Path $fullMd
+            $lines = @(Get-Content $fullMd)
             for ($i = 0; $i -lt $lines.Count; $i++) {
-              $targets = @()
-              foreach ($m in [regex]::Matches($lines[$i], '\]\(([^)#\s]+)(?:#[^)]*)?\)')) {
-                $targets += $m.Groups[1].Value
+              foreach ($m in [regex]::Matches($lines[$i], '\]\(([^)\s]+)\)')) {
+                $raw = $m.Groups[1].Value
+                if ($raw -match '^(https?:|mailto:)') { continue }
+                $parts = $raw -split '#', 2
+                $target = $parts[0]
+                $anchor = if ($parts.Count -eq 2) { $parts[1] } else { '' }
+                $resolved = if ([string]::IsNullOrEmpty($target)) { $fullMd } else { Join-Path $dir $target }
+                if (-not (Test-Path $resolved)) {
+                  Write-Host "::error file=$md,line=$($i + 1)::Broken link -> $raw"
+                  $broken++
+                  continue
+                }
+                if (-not [string]::IsNullOrEmpty($anchor) -and (Test-Path $resolved -PathType Leaf) -and $resolved -like '*.md') {
+                  $canon = (Resolve-Path $resolved).Path
+                  if (-not $anchorCache.ContainsKey($canon)) {
+                    $anchorCache[$canon] = Get-MarkdownAnchors $canon
+                  }
+                  if (-not $anchorCache[$canon].Contains($anchor.ToLowerInvariant())) {
+                    Write-Host "::error file=$md,line=$($i + 1)::Broken anchor -> $raw"
+                    $broken++
+                  }
+                }
               }
               foreach ($m in [regex]::Matches($lines[$i], '<img[^>]+src="([^"]+)"')) {
-                $targets += $m.Groups[1].Value
-              }
-              foreach ($target in $targets) {
+                $target = $m.Groups[1].Value
                 if ($target -notmatch '^(https?:|mailto:)') {
                   $resolved = Join-Path $dir $target
                   if (-not (Test-Path $resolved)) {
-                    Write-Error "Broken link in ${md}:$($i + 1) -> $target"
+                    Write-Host "::error file=$md,line=$($i + 1)::Broken image -> $target"
                     $broken++
                   }
                 }
@@ -105,11 +146,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Detect runner OS release
+        id: os-release
+        shell: bash
+        run: |
+          . /etc/os-release
+          echo "id=${ID}-${VERSION_ID}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: audit-cache
         with:
           path: ~/.cargo/bin/cargo-audit
-          key: cargo-audit-${{ runner.os }}-${{ env.CARGO_AUDIT_VERSION }}
+          key: cargo-audit-${{ steps.os-release.outputs.id }}-${{ runner.arch }}-${{ env.CARGO_AUDIT_VERSION }}
       - name: Install pinned cargo-audit
         if: steps.audit-cache.outputs.cache-hit != 'true'
         run: |

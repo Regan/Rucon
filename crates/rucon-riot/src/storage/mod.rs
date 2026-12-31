@@ -28,9 +28,9 @@ struct Envelope<T> {
 }
 
 #[derive(Deserialize)]
+#[allow(dead_code)]
 struct EnvelopeHeader {
     schema: u32,
-    #[allow(dead_code)]
     data: serde::de::IgnoredAny,
 }
 
@@ -42,13 +42,13 @@ fn decode<T: DeserializeOwned>(raw: &[u8]) -> Option<T> {
         .copied()
         .find(|b| !b.is_ascii_whitespace())
         .is_some_and(|b| b == b'{');
-    if is_object && let Ok(header) = serde_json::from_slice::<EnvelopeHeader>(raw) {
-        if header.schema != SCHEMA {
+    if is_object {
+        if let Ok(envelope) = serde_json::from_slice::<Envelope<T>>(raw) {
+            return (envelope.schema == SCHEMA).then_some(envelope.data);
+        }
+        if serde_json::from_slice::<EnvelopeHeader>(raw).is_ok() {
             return None;
         }
-        return serde_json::from_slice::<Envelope<T>>(raw)
-            .ok()
-            .map(|cache| cache.data);
     }
     serde_json::from_slice(raw).ok()
 }

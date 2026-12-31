@@ -196,7 +196,7 @@ impl SharedQueue {
 
     pub(super) fn detail_queue_empty(&self) -> bool {
         let q = self.state.lock().unwrap();
-        q.history.is_empty() && q.details.iter().all(VecDeque::is_empty)
+        !q.detail_busy && q.history.is_empty() && q.details.iter().all(VecDeque::is_empty)
     }
 
     pub(super) fn finish_detail(&self) {

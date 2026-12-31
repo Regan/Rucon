@@ -163,7 +163,9 @@ impl LiveSession {
 
         let is_custom = game.provisioning_flow.eq_ignore_ascii_case("CustomGame");
         let (mode, effective_queue) = if is_custom {
-            (Mode::Custom, "custom".to_owned())
+            // Custom games carry whatever stale `queueId` the party last used in presence;
+            // leave `queue_id` empty so `CoreCache::matches_map_and_queue` compares only the map.
+            (Mode::Custom, String::new())
         } else {
             let queue_id = game
                 .matchmaking_data
@@ -182,7 +184,7 @@ impl LiveSession {
         let my_team = game
             .players
             .iter()
-            .find(|p| p.subject == me)
+            .find(|p| p.subject == me && !p.is_coach && !is_observer_team(&p.team_id))
             .map(|p| p.team_id.clone())
             .unwrap_or_else(|| "Blue".into());
         let players = game

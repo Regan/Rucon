@@ -38,7 +38,8 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
     );
 
     let overlay_controls: AnyElement = if overlay.supported() {
-        let overlay_label: SharedString = match store.hotkey_label() {
+        let shortcut = store.hotkey_label();
+        let overlay_label: SharedString = match shortcut {
             Some(hk) => format!("Overlay ({hk})").into(),
             None => "Overlay".into(),
         };
@@ -46,10 +47,24 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
             "Start VALORANT in Windowed Fullscreen to use the in-game overlay and shortcut."
                 .to_owned()
         } else if !overlay.game_focused() {
-            "Overlay and shortcut (Alt+R) activate automatically while VALORANT is focused and hide when you tab out."
-                .to_owned()
+            match (overlay.armed(), shortcut) {
+                (true, Some(hk)) => format!(
+                    "Overlay ready ({hk}) — will appear when you switch back to VALORANT. Click to hide."
+                ),
+                (false, Some(hk)) => format!(
+                    "Click or press {hk} in VALORANT to show the overlay. Hides automatically when you tab out."
+                ),
+                (true, None) => {
+                    "Overlay ready — will appear when you switch back to VALORANT. Click to hide."
+                        .into()
+                }
+                (false, None) => {
+                    "Click to show the overlay when you switch back to VALORANT. Hides automatically when you tab out."
+                        .into()
+                }
+            }
         } else {
-            match store.hotkey_label() {
+            match shortcut {
                 Some(hk) => format!(
                     "Toggle always-on-top roster overlay ({hk}). Hides automatically when you tab out of VALORANT."
                 ),
@@ -59,7 +74,7 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
                 }
             }
         };
-        let overlay_btn = button("toggle-overlay", overlay_label, overlay.visible())
+        let overlay_btn = button("toggle-overlay", overlay_label, overlay.armed())
             .tooltip(move |_, cx| tooltip_view("In-Game Overlay", overlay_tip.clone(), cx))
             .on_click(cx.listener(|window, _, _, cx| window.toggle_overlay(cx)));
 

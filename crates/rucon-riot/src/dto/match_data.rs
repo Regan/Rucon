@@ -252,26 +252,40 @@ impl MatchDetailsResponse {
     }
 }
 
+/// Deserializes an explicit JSON `null` as `T::default()` (unlike `#[serde(default)]`,
+/// which only handles missing fields).
+pub(crate) fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + serde::Deserialize<'de>,
+{
+    Ok(<Option<T> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct NameEntry {
     pub(crate) subject: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) game_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) tag_line: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct MatchHistoryResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) history: Vec<MatchHistoryItem>,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct MatchHistoryItem {
-    #[serde(default, rename = "QueueID")]
+    #[serde(
+        default,
+        rename = "QueueID",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub(crate) queue_id: String,
     #[serde(rename = "MatchID")]
     pub(crate) match_id: String,
@@ -282,7 +296,7 @@ pub(crate) struct MatchHistoryItem {
 pub(crate) struct MatchDetailsResponse {
     #[serde(default)]
     pub(crate) match_info: MatchInfo,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) players: Vec<MatchDetailPlayer>,
     pub(crate) teams: Option<Vec<MatchDetailTeam>>,
     round_results: Option<RoundTotals>,
@@ -291,10 +305,17 @@ pub(crate) struct MatchDetailsResponse {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct MatchInfo {
+    #[serde(deserialize_with = "deserialize_null_default")]
     pub(crate) match_id: String,
+    #[serde(deserialize_with = "deserialize_null_default")]
     pub(crate) map_id: String,
+    #[serde(deserialize_with = "deserialize_null_default")]
     pub(crate) game_start_millis: u64,
-    #[serde(alias = "queueID", alias = "queueId")]
+    #[serde(
+        alias = "queueID",
+        alias = "queueId",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub(crate) queue_id: String,
 }
 
@@ -303,19 +324,19 @@ pub(crate) struct MatchInfo {
 pub(crate) struct MatchDetailPlayer {
     pub(crate) subject: String,
     pub(crate) account_level: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) hide_account_level: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) game_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) tag_line: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) team_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) party_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) character_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) competitive_tier: u32,
     pub(crate) stats: Option<MatchDetailStats>,
 }
@@ -334,12 +355,12 @@ pub(crate) struct MatchDetailStats {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MatchDetailTeam {
     pub(crate) team_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) won: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) rounds_won: u32,
     #[serde(default)]
-    pub(crate) num_points: u32,
+    pub(crate) num_points: Option<u32>,
 }
 
 #[derive(Deserialize, Default)]

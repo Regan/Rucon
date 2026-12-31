@@ -244,17 +244,16 @@ fn fetch_all(
             return;
         }
     };
-    let new_competitive = list
-        .history
-        .iter()
-        .find(|item| item.queue_id.eq_ignore_ascii_case("competitive"))
-        .is_some_and(|item| !existing.iter().any(|e| e.match_id == item.match_id));
-    let ids: Vec<_> = list
+    let recent: Vec<_> = list
         .history
         .into_iter()
         .take(cfg.history_list_limit)
-        .map(|item| item.match_id)
         .collect();
+    let new_competitive = recent
+        .iter()
+        .find(|item| item.queue_id.eq_ignore_ascii_case("competitive"))
+        .is_some_and(|item| !existing.iter().any(|e| e.match_id == item.match_id));
+    let ids: Vec<_> = recent.into_iter().map(|item| item.match_id).collect();
     if ids.is_empty() {
         publish_state(shared, HistoryState::Ready(Vec::new()), wake);
         return;
@@ -330,15 +329,26 @@ fn fetch_all(
         cache_dirty |= apply_cached_ranks(&shared.ranks, entry, local_summary);
     }
     if cache_dirty {
-        let mut cache = shared.cache.lock().unwrap();
-        for entry in &entries {
-            cache.insert(entry.match_id.clone(), entry.clone());
+        let mut evicted = Vec::new();
+        {
+            let mut cache = shared.cache.lock().unwrap();
+            for entry in &entries {
+                cache.insert(entry.match_id.clone(), entry.clone());
+            }
+            while cache.len() > cfg.max_cached_history {
+                let Some(oldest) = cache.values().min_by_key(|e| e.started_ms).cloned() else {
+                    break;
+                };
+                cache.remove(&oldest.match_id);
+                evicted.push(oldest.match_id.clone());
+            }
         }
-        while cache.len() > cfg.max_cached_history {
-            let Some(oldest) = cache.values().min_by_key(|e| e.started_ms).cloned() else {
-                break;
-            };
-            cache.remove(&oldest.match_id);
+        if !evicted.is_empty() {
+            shared
+                .hydrated_ranks
+                .lock()
+                .unwrap()
+                .retain(|(mid, _)| !evicted.contains(mid));
         }
     }
     let next = match interrupted {
@@ -443,22 +453,24 @@ fn hydrate_match_ranks(
     for puuid in missing_puuids {
         let (client, ranks, tx) = (client.clone(), shared.ranks.clone(), tx.clone());
         shared.pool.submit(move || {
-            if let Some(summary) = ranks.get_or_fetch(client.as_ref(), &puuid) {
-                let _ = tx.send((puuid, summary));
+            if let Some((summary, fresh)) = ranks.get_or_fetch_fresh(client.as_ref(), &puuid) {
+                let _ = tx.send((puuid, summary, fresh));
             }
         });
     }
     drop(tx);
     let mut updated = false;
-    for (puuid, summary) in rx {
+    for (puuid, summary, fresh) in rx {
         if shared.commands.lock().unwrap().closed {
             return;
         }
-        shared
-            .hydrated_ranks
-            .lock()
-            .unwrap()
-            .insert((match_id.to_owned(), puuid.clone()));
+        if fresh {
+            shared
+                .hydrated_ranks
+                .lock()
+                .unwrap()
+                .insert((match_id.to_owned(), puuid.clone()));
+        }
         let entry = {
             let mut cache = shared.cache.lock().unwrap();
             let Some(cached) = cache.get_mut(match_id) else {

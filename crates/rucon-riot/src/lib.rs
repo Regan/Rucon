@@ -246,16 +246,25 @@ fn supervise(
         let mut session = LiveSession::new(client, paths.clone(), cfg, wake_tx);
         let mut consecutive_failures = 0u32;
         let mut need_tick = true;
+        let mut seeded = false;
 
-        loop {
-            if tx.closed() {
-                return;
-            }
+        let drain_commands = |session: &LiveSession| {
             while let Some(cmd) = commands.lock().unwrap().pop_front() {
                 match cmd {
                     SourceCmd::RefreshHistory => session.request_history(),
                     SourceCmd::HydrateMatchRanks(id) => session.request_match_ranks(id),
                 }
+            }
+        };
+
+        loop {
+            if tx.closed() {
+                return;
+            }
+            // Wait until the first tick has read local presence and seeded
+            // `X-Riot-ClientVersion` before dispatching remote history commands.
+            if seeded {
+                drain_commands(&session);
             }
 
             let display_mode = session.display_mode();
@@ -264,6 +273,10 @@ fn supervise(
                 match session.tick(changed) {
                     Ok(game) => {
                         consecutive_failures = 0;
+                        if !seeded {
+                            seeded = true;
+                            drain_commands(&session);
+                        }
                         game
                     }
                     Err(err @ (RiotError::ClientClosed | RiotError::GameClosed)) => {

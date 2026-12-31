@@ -33,17 +33,16 @@ use std::{
 };
 
 /// Fetches agents, maps, and client version in parallel using scoped threads.
-fn fetch_catalog(
-    client: &dyn RiotApi,
-    path: &std::path::Path,
-    version: Option<String>,
-) -> Option<Catalog> {
+fn fetch_catalog(client: &dyn RiotApi, path: &std::path::Path) -> Option<Catalog> {
     let (agents, maps, version) = std::thread::scope(|s| {
         let a = s.spawn(|| client.catalog_agents());
         let m = s.spawn(|| client.catalog_maps());
-        let version = version.unwrap_or_else(|| client.catalog_version());
+        let version = client.catalog_version();
         (a.join().ok().flatten(), m.join().ok().flatten(), version)
     });
+    if !version.is_empty() {
+        client.set_fallback_version(&version);
+    }
     Catalog::persist(path, agents?, maps?, version)
 }
 
@@ -60,6 +59,7 @@ pub(crate) struct LiveSession {
     catalog: Arc<RwLock<Arc<Catalog>>>,
     catalog_at: Instant,
     catalog_refreshing: Arc<AtomicBool>,
+    warmed_local_rank: bool,
     ws_epoch: u64,
     wake: Sender<crate::Wake>,
     party: PartyMembership,
@@ -124,15 +124,11 @@ impl LiveSession {
         );
         let pool = careers.background();
         let cached = Catalog::load_cached(&paths.catalog_cache);
-        let warm_version = !cached.version().is_empty();
-        if warm_version {
+        if !cached.version().is_empty() {
             client.set_fallback_version(cached.version());
         }
         let catalog = Arc::new(RwLock::new(Arc::new(cached)));
         let catalog_refreshing = Arc::new(AtomicBool::new(false));
-        if warm_version {
-            careers.schedule_rank(client.puuid(), "");
-        }
         let ws = LocalWsWatcher::start(
             client.puuid().to_owned(),
             client.local_port(),
@@ -175,6 +171,7 @@ impl LiveSession {
             catalog,
             catalog_at: Instant::now(),
             catalog_refreshing,
+            warmed_local_rank: false,
             ws_epoch,
             wake,
             party: Default::default(),
@@ -193,11 +190,11 @@ impl LiveSession {
             next_fetch: Instant::now(),
             next_retry_check: Instant::now(),
         };
-        session.spawn_catalog_refresh(None);
+        session.spawn_catalog_refresh();
         session
     }
 
-    fn spawn_catalog_refresh(&self, version: Option<String>) {
+    fn spawn_catalog_refresh(&self) {
         if self
             .catalog_refreshing
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -218,8 +215,7 @@ impl LiveSession {
         let wake = self.wake.clone();
         self.careers.background().submit(move || {
             let _reset = reset;
-            if let Some(fresh) = fetch_catalog(client.as_ref(), &path, version) {
-                client.set_fallback_version(fresh.version());
+            if let Some(fresh) = fetch_catalog(client.as_ref(), &path) {
                 *catalog.write().unwrap() = Arc::new(fresh);
                 let _ = wake.send(crate::Wake::Roster);
             }
@@ -301,7 +297,7 @@ impl LiveSession {
         if self.catalog.read().unwrap().is_empty()
             && self.catalog_at.elapsed() > self.cfg.catalog_retry
         {
-            self.spawn_catalog_refresh(None);
+            self.spawn_catalog_refresh();
             self.catalog_at = Instant::now();
         }
         let entries = self.client.presences()?;
@@ -318,6 +314,13 @@ impl LiveSession {
                 ""
             }
         };
+        if !self.warmed_local_rank
+            && (presence.as_ref().is_some_and(|p| !p.version.is_empty())
+                || !self.catalog.read().unwrap().version().is_empty())
+        {
+            self.warmed_local_rank = true;
+            self.careers.schedule_rank(self.client.puuid(), "");
+        }
         let fallback_queue = presence.as_ref().map(|p| p.queue.as_str()).unwrap_or("");
         let ws_live = self.ws.is_connected();
         let (roster, delay) = match state {
@@ -472,8 +475,10 @@ impl LiveSession {
                         self.names_resolved = false;
                         changed = true;
                     }
-                    // Start expiry at request time so late responses cannot extend visibility.
-                    self.party_valid_until = self.party_refresh_at + self.cfg.ws_fallback_poll;
+                    // Start expiry at request time (with a small latency margin) so late
+                    // responses cannot extend stale membership while in-flight refreshes don't flicker.
+                    self.party_valid_until =
+                        self.party_refresh_at + self.cfg.ws_fallback_poll + self.cfg.local_timeout;
                 }
             }
         }

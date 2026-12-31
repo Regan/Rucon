@@ -156,6 +156,14 @@ impl AppStore {
     }
 
     fn overlay_display(&self, cx: &mut Context<Self>) -> Option<std::rc::Rc<dyn PlatformDisplay>> {
+        if let Some(target_id) = self.valorant_display_id
+            && let Some(display) = cx
+                .displays()
+                .into_iter()
+                .find(|display| u64::from(display.id()) == target_id)
+        {
+            return Some(display);
+        }
         self.main_window
             .and_then(|handle| {
                 handle
@@ -180,15 +188,29 @@ impl AppStore {
         let display = self.overlay_display(cx);
         let display_id = display.as_ref().map(|d| d.id());
         let (raw_width, raw_height) = layout::overlay_size(&self.tracker);
-        let (width, height) = clamp_size_to_work_area(raw_width, raw_height, 640., 190., display);
-        self.overlay_size_key = (raw_width as u32, raw_height as u32);
+        let (width, height) = clamp_size_to_work_area(
+            raw_width,
+            raw_height,
+            layout::MIN_WINDOW_WIDTH,
+            190.,
+            display,
+        );
+        let opened_key = (raw_width as u32, raw_height as u32);
+        // If the user is actively interacting with the overlay during a recenter,
+        // transfer focus to the replacement popup so Windows does not activate the
+        // main window and immediately hide the overlay on the next focus poll.
+        let keep_focus = replace
+            && matches!(
+                crate::focus::foreground_target(),
+                crate::focus::ForegroundTarget::RuconOverlay
+            );
         let bounds = Bounds::centered(display_id, size(px(width), px(height)), cx);
         let store = cx.entity();
         let open_task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: None,
-                focus: false,
+                focus: keep_focus,
                 show: true,
                 kind: WindowKind::PopUp,
                 is_movable: true,
@@ -205,8 +227,14 @@ impl AppStore {
                 store.opening_overlay = false;
                 if let Ok(handle) = result {
                     if store.overlay.visible() {
+                        store.overlay_size_key = opened_key;
                         if let Some(previous) = store.overlay_window.replace(handle) {
                             let _ = previous.update(cx, |_, window, _| window.remove_window());
+                        }
+                        let (next_w, next_h) = layout::overlay_size(&store.tracker);
+                        let target_key = (next_w as u32, next_h as u32);
+                        if target_key != opened_key {
+                            store.recenter_overlay_window(cx);
                         }
                     } else {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());

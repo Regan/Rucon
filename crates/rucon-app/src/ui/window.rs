@@ -15,9 +15,11 @@ use rucon_core::{Action, DisplayMode, Phase, Tab, Tracker};
 pub(crate) struct TrackerWindow {
     store: Entity<AppStore>,
     sized_height: u32,
-    rendered_key: (u64, bool, bool, bool, Option<&'static str>),
+    rendered_key: (u64, bool, bool, bool, bool, bool, Option<&'static str>),
+    last_main_view: (Tab, Option<String>),
     main_scroll: ScrollHandle,
     history_scroll: ScrollHandle,
+    _keys: Subscription,
 }
 
 impl TrackerWindow {
@@ -47,12 +49,30 @@ impl TrackerWindow {
             close_store.update(cx, AppStore::on_main_window_closed);
             true
         });
+        let my_handle = window.window_handle();
+        let key_store = store.clone();
+        let _keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() == my_handle
+                && event.keystroke.key == "escape"
+                && !event.keystroke.modifiers.modified()
+                && key_store.read(cx).tracker().selected_match().is_some()
+            {
+                key_store.update(cx, |s, cx| s.dispatch(Action::CloseMatch, cx));
+                cx.stop_propagation();
+            }
+        });
+        let initial_view = {
+            let tracker = store.read(cx).tracker();
+            (tracker.tab(), tracker.selected_match().map(str::to_owned))
+        };
         Self {
             store,
             sized_height: initial_height,
             rendered_key,
+            last_main_view: initial_view,
             main_scroll: ScrollHandle::new(),
             history_scroll: ScrollHandle::new(),
+            _keys,
         }
     }
 
@@ -82,13 +102,23 @@ impl Render for TrackerWindow {
         let store = self.store.read(cx);
         self.rendered_key = store.main_key();
         let tracker = store.tracker();
-        resize_height_if_needed(
-            window,
-            cx,
-            &mut self.sized_height,
-            layout::window_height(tracker),
-            layout::MIN_WINDOW_HEIGHT,
-        );
+        if self.last_main_view.0 != tracker.tab()
+            || self.last_main_view.1.as_deref() != tracker.selected_match()
+        {
+            self.last_main_view = (tracker.tab(), tracker.selected_match().map(str::to_owned));
+            self.main_scroll.set_offset(point(px(0.), px(0.)));
+        }
+        // Avoid calling Win32 `SetWindowPos` on an inactive main window while the
+        // overlay is active, which could otherwise steal focus from the overlay.
+        if !store.overlay().visible() || window.is_window_active() {
+            resize_height_if_needed(
+                window,
+                cx,
+                &mut self.sized_height,
+                layout::window_height(tracker),
+                layout::MIN_WINDOW_HEIGHT,
+            );
+        }
 
         let content = match tracker.tab() {
             Tab::Live => {
@@ -109,11 +139,6 @@ impl Render for TrackerWindow {
             .text_color(rgb(colors::TEXT_SECONDARY))
             .font_family("Segoe UI")
             .text_size(px(14.))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.tracker(cx).selected_match().is_some() {
-                    this.dispatch(Action::CloseMatch, cx);
-                }
-            }))
             .child(views::header::render(store, cx));
 
         if tracker.show_display_warning() {

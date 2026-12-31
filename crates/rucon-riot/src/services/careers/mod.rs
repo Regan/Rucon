@@ -329,6 +329,7 @@ impl CareerService {
         let released = self.queue.retain_roster(active, mode);
         drop(store);
         self.ranks.release_claims(released);
+        schedule_save_inner(&self.store, &self.queue, self.cfg);
     }
 
     /// Send optional roster metadata to the existing pool. Never block the session loop.
@@ -435,6 +436,7 @@ fn worker(deps: &WorkerDeps) {
                     &deps.cancel,
                     &request,
                 );
+                schedule_save(deps);
             }
             Job::Detail(job) => {
                 handle_detail(&deps.repository, &deps.store, deps.cfg, job);
@@ -550,21 +552,25 @@ fn handle_detail(
 }
 
 fn schedule_save(deps: &WorkerDeps) {
-    let mut guard = deps.store.lock().unwrap();
+    schedule_save_inner(&deps.store, &deps.queue, deps.cfg);
+}
+
+fn schedule_save_inner(store: &Arc<Mutex<Store>>, queue: &Arc<SharedQueue>, cfg: RiotConfig) {
+    let mut guard = store.lock().unwrap();
     if guard.saving
         || guard.unsaved_matches == 0
         || Instant::now() < guard.save_after
-        || (guard.unsaved_matches < deps.cfg.save_batch && !deps.queue.detail_queue_empty())
+        || (guard.unsaved_matches < cfg.save_batch && !queue.detail_queue_empty())
     {
         return;
     }
     guard.saving = true;
     drop(guard);
-    let store = deps.store.clone();
-    let queue = deps.queue.clone();
-    let save_batch = deps.cfg.save_batch;
-    let retry = deps.cfg.detail_backoff;
-    deps.queue.push_background(Box::new(move || {
+    let store = store.clone();
+    let worker_queue = queue.clone();
+    let save_batch = cfg.save_batch;
+    let retry = cfg.detail_backoff;
+    queue.push_background(Box::new(move || {
         loop {
             let (storage, snapshot, count) = {
                 let guard = store.lock().unwrap();
@@ -579,7 +585,7 @@ fn schedule_save(deps: &WorkerDeps) {
             if saved {
                 guard.unsaved_matches = guard.unsaved_matches.saturating_sub(count);
                 if guard.unsaved_matches >= save_batch
-                    || (guard.unsaved_matches > 0 && queue.detail_queue_empty())
+                    || (guard.unsaved_matches > 0 && worker_queue.detail_queue_empty())
                 {
                     continue;
                 }

@@ -68,21 +68,24 @@ fn action_for_menu_id(id: &MenuId) -> Option<TrayAction> {
 }
 
 pub(crate) fn overlay_menu_label(
-    overlay_visible: bool,
+    overlay_armed: bool,
     overlay_supported: bool,
-    overlay_active: bool,
+    overlay_connected: bool,
+    overlay_focused: bool,
     hotkey: Option<&str>,
 ) -> String {
     if !overlay_supported {
         return "Overlay Disabled (Windowed Fullscreen Required)".into();
     }
-    if !overlay_active {
-        return "Overlay (Focus VALORANT)".into();
+    if !overlay_connected {
+        return "Overlay (Start VALORANT)".into();
     }
-    let verb = if overlay_visible {
+    let verb = if overlay_armed {
         "Hide Overlay"
-    } else {
+    } else if overlay_focused {
         "Show Overlay"
+    } else {
+        "Show Overlay on Focus"
     };
     match hotkey {
         Some(hk) => format!("{verb} ({hk})"),
@@ -93,9 +96,10 @@ pub(crate) fn overlay_menu_label(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TraySnapshot {
     pub(crate) main_open: bool,
-    pub(crate) overlay_visible: bool,
+    pub(crate) overlay_armed: bool,
     pub(crate) overlay_supported: bool,
-    pub(crate) overlay_active: bool,
+    pub(crate) overlay_connected: bool,
+    pub(crate) overlay_focused: bool,
     pub(crate) auto_enabled: bool,
     pub(crate) hotkey: Option<&'static str>,
     pub(crate) status: &'static str,
@@ -118,7 +122,7 @@ impl TrayController {
             Icon::from_rgba(TRAY_ICON_RGBA.to_vec(), TRAY_ICON_SIDE, TRAY_ICON_SIDE).ok()?;
 
         let window_item = MenuItem::with_id(MENU_WINDOW, "Hide to Tray", true, None);
-        let overlay_item = MenuItem::with_id(MENU_OVERLAY, "Overlay (Focus VALORANT)", false, None);
+        let overlay_item = MenuItem::with_id(MENU_OVERLAY, "Overlay (Start VALORANT)", false, None);
         let auto_item = CheckMenuItem::with_id(
             MENU_AUTO_OVERLAY,
             "Auto-show Overlay",
@@ -165,19 +169,22 @@ impl TrayController {
                 "Open Rucon"
             });
         }
-        if prev.is_none_or(|p| p.overlay_active != next.overlay_active) {
-            self.overlay_item.set_enabled(next.overlay_active);
+        let can_toggle = next.overlay_supported && next.overlay_connected;
+        if prev.is_none_or(|p| (p.overlay_supported && p.overlay_connected) != can_toggle) {
+            self.overlay_item.set_enabled(can_toggle);
         }
         if prev.is_none_or(|p| {
-            p.overlay_visible != next.overlay_visible
+            p.overlay_armed != next.overlay_armed
                 || p.overlay_supported != next.overlay_supported
-                || p.overlay_active != next.overlay_active
+                || p.overlay_connected != next.overlay_connected
+                || p.overlay_focused != next.overlay_focused
                 || p.hotkey != next.hotkey
         }) {
             self.overlay_item.set_text(overlay_menu_label(
-                next.overlay_visible,
+                next.overlay_armed,
                 next.overlay_supported,
-                next.overlay_active,
+                next.overlay_connected,
+                next.overlay_focused,
                 next.hotkey,
             ));
         }
@@ -206,20 +213,27 @@ mod tests {
     #[test]
     fn menu_labels_reflect_overlay_and_hotkey_state() {
         assert_eq!(
-            overlay_menu_label(false, true, true, Some("Alt+R")),
-            "Show Overlay (Alt+R)"
+            overlay_menu_label(false, true, true, true, Some("Alt+T")),
+            "Show Overlay (Alt+T)"
         );
         assert_eq!(
-            overlay_menu_label(true, true, true, Some("Alt+T")),
+            overlay_menu_label(false, true, true, false, Some("Alt+T")),
+            "Show Overlay on Focus (Alt+T)"
+        );
+        assert_eq!(
+            overlay_menu_label(true, true, true, false, Some("Alt+T")),
             "Hide Overlay (Alt+T)"
         );
-        assert_eq!(overlay_menu_label(false, true, true, None), "Show Overlay");
         assert_eq!(
-            overlay_menu_label(false, true, false, Some("Alt+R")),
-            "Overlay (Focus VALORANT)"
+            overlay_menu_label(false, true, true, true, None),
+            "Show Overlay"
         );
         assert_eq!(
-            overlay_menu_label(false, false, false, Some("Alt+R")),
+            overlay_menu_label(false, true, false, false, Some("Alt+T")),
+            "Overlay (Start VALORANT)"
+        );
+        assert_eq!(
+            overlay_menu_label(false, false, true, true, Some("Alt+T")),
             "Overlay Disabled (Windowed Fullscreen Required)"
         );
         assert_eq!(

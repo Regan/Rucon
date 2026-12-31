@@ -191,13 +191,19 @@ fn columns(ffa: bool, id_offset: usize) -> Div {
         &LIVE.headings(),
         &["K/D", "WIN %", "ACS", "HS %"],
     )
-    .child(row().pl(px(12.)).w(px(PEAK_WIDTH)).child(glossary_label(
-        ("roster-peak", id_offset),
-        "PEAK",
-        11.,
-        colors::TEXT_SECONDARY,
-        true,
-    )))
+    .child(
+        row()
+            .flex_shrink_0()
+            .pl(px(12.))
+            .w(px(PEAK_WIDTH))
+            .child(glossary_label(
+                ("roster-peak", id_offset),
+                "PEAK",
+                11.,
+                colors::TEXT_SECONDARY,
+                true,
+            )),
+    )
 }
 
 /// Keep the rendered subtree while only the score or another row changes.
@@ -229,24 +235,21 @@ impl RenderOnce for RowInput {
             None::<Entity<PlayerRow>>
         });
         let player = &self.players[self.index];
+        // Reuse the cached `Entity<PlayerRow>` verbatim when its inputs are unchanged
+        // so `.cached(style)` hits GPUI's prepaint/paint cache. When any field changes,
+        // swap in a fresh entity so GPUI renders it immediately in this same Prepaint
+        // pass instead of reusing stale cached quads until an unrelated redraw.
         let row = slot.update(cx, |cached, cx| {
             if let Some(row) = cached {
-                row.update(cx, |old, cx| {
-                    if old.player != *player
-                        || old.row_index != self.row_index
-                        || old.click_id != self.click_id
-                        || old.ctx != self.ctx
-                        || old.party != self.party
-                    {
-                        old.player = player.clone();
-                        old.row_index = self.row_index;
-                        old.click_id = self.click_id;
-                        old.ctx = self.ctx;
-                        old.party = self.party;
-                        cx.notify();
-                    }
-                });
-                return row.clone();
+                let old = row.read(cx);
+                if old.player == *player
+                    && old.row_index == self.row_index
+                    && old.click_id == self.click_id
+                    && old.ctx == self.ctx
+                    && old.party == self.party
+                {
+                    return row.clone();
+                }
             }
             let row = cx.new(|_| PlayerRow {
                 player: player.clone(),
@@ -354,6 +357,7 @@ fn player_row(
     line.w_full().child(
         div()
             .w(px(PEAK_WIDTH))
+            .flex_shrink_0()
             .pl(px(12.))
             .child(rank_badge(p.peak, None)),
     )

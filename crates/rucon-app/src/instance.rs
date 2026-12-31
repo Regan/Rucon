@@ -11,7 +11,7 @@ use std::{
     env,
     fs::{self, File, OpenOptions, TryLockError},
     hash::BuildHasher,
-    io::{BufRead, BufReader, ErrorKind, Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
@@ -23,7 +23,6 @@ use std::{
 };
 
 const IO_TIMEOUT: Duration = Duration::from_millis(250);
-const ACCEPT_POLL: Duration = Duration::from_millis(40);
 const MAX_WAKE_BYTES: u64 = 256;
 
 pub(crate) struct SingleInstance {
@@ -31,13 +30,16 @@ pub(crate) struct SingleInstance {
     wake_path: Option<PathBuf>,
     wake_port: Option<u16>,
     stop: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
     listener: Option<JoinHandle<()>>,
 }
 
 impl Drop for SingleInstance {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(port) = self.wake_port {
+        if self.running.load(Ordering::Acquire)
+            && let Some(port) = self.wake_port
+        {
             let _ = TcpStream::connect_timeout(
                 &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
                 IO_TIMEOUT,
@@ -87,8 +89,9 @@ fn acquire_at(path: &Path, on_wake: impl Fn() + Send + 'static) -> AcquireResult
     match file.try_lock() {
         Ok(()) => {
             let stop = Arc::new(AtomicBool::new(false));
+            let running = Arc::new(AtomicBool::new(false));
             let (stored_wake, wake_port, listener) =
-                match start_wake_listener(&wake_path, &stop, on_wake) {
+                match start_wake_listener(&wake_path, &stop, &running, on_wake) {
                     Some((port, handle)) => (Some(wake_path), Some(port), Some(handle)),
                     None => {
                         // Remove any stale wake file from a previous crashed run.
@@ -101,6 +104,7 @@ fn acquire_at(path: &Path, on_wake: impl Fn() + Send + 'static) -> AcquireResult
                 wake_path: stored_wake,
                 wake_port,
                 stop,
+                running,
                 listener,
             }))
         }
@@ -115,10 +119,10 @@ fn acquire_at(path: &Path, on_wake: impl Fn() + Send + 'static) -> AcquireResult
 fn start_wake_listener(
     wake_path: &Path,
     stop: &Arc<AtomicBool>,
+    running: &Arc<AtomicBool>,
     on_wake: impl Fn() + Send + 'static,
 ) -> Option<(u16, JoinHandle<()>)> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
-    listener.set_nonblocking(true).ok()?;
     let port = listener.local_addr().ok()?.port();
     let nonce = format!(
         "{:016x}",
@@ -126,22 +130,25 @@ fn start_wake_listener(
     );
     let wake_nonce = nonce.clone();
     let stop_flag = stop.clone();
+    let running_flag = running.clone();
+    running_flag.store(true, Ordering::Release);
     let handle = thread::Builder::new()
         .name("rucon-wake".into())
         .spawn(move || {
+            struct RunningGuard(Arc<AtomicBool>);
+            impl Drop for RunningGuard {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _guard = RunningGuard(running_flag);
             while !stop_flag.load(Ordering::Acquire) {
-                let stream = match listener.accept() {
-                    Ok((stream, _)) => stream,
-                    Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                        thread::sleep(ACCEPT_POLL);
-                        continue;
-                    }
-                    Err(_) => break,
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
                 };
                 if stop_flag.load(Ordering::Acquire) {
                     break;
                 }
-                let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
                 let mut msg = String::new();
                 if BufReader::new(stream.take(64)).read_line(&mut msg).is_err() {
@@ -155,10 +162,12 @@ fn start_wake_listener(
         .ok()?;
     if write_atomic(wake_path, |w| writeln!(w, "{port}:{nonce}")).is_err() {
         stop.store(true, Ordering::Release);
-        let _ = TcpStream::connect_timeout(
-            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            IO_TIMEOUT,
-        );
+        if running.load(Ordering::Acquire) {
+            let _ = TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                IO_TIMEOUT,
+            );
+        }
         let _ = handle.join();
         return None;
     }

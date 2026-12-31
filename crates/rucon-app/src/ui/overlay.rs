@@ -18,6 +18,7 @@ use rucon_core::{Connection, Phase};
 pub(crate) struct OverlayWindow {
     store: Entity<AppStore>,
     scroll: ScrollHandle,
+    _keys: Subscription,
 }
 
 impl OverlayWindow {
@@ -40,9 +41,22 @@ impl OverlayWindow {
             close_store.update(cx, AppStore::on_overlay_closed);
             true
         });
+        let my_handle = window.window_handle();
+        let key_store = store.clone();
+        let _keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() == my_handle
+                && event.keystroke.key == "escape"
+                && !event.keystroke.modifiers.modified()
+            {
+                window.remove_window();
+                key_store.update(cx, AppStore::on_overlay_closed);
+                cx.stop_propagation();
+            }
+        });
         Self {
             store,
             scroll: ScrollHandle::new(),
+            _keys,
         }
     }
 }
@@ -71,7 +85,6 @@ impl Render for OverlayWindow {
         };
 
         let dismiss_store = self.store.clone();
-        let escape_store = self.store.clone();
         let controls = row()
             .gap(px(8.))
             .child(label(hint_text, 11., colors::TEXT_MUTED))
@@ -147,7 +160,8 @@ impl Render for OverlayWindow {
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(&scroll)
-                        .px(px(18.))
+                        .pl(px(18.))
+                        .pr(px(24.))
                         .pb(px(14.))
                         .child(roster::render_tables(tracker)),
                 )
@@ -167,12 +181,6 @@ impl Render for OverlayWindow {
             .text_color(rgb(colors::TEXT_SECONDARY))
             .font_family("Segoe UI")
             .text_size(px(14.))
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    window.remove_window();
-                    escape_store.update(cx, AppStore::on_overlay_closed);
-                }
-            })
             .child(top_bar)
             .child(body)
     }

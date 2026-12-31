@@ -129,10 +129,10 @@ pub(super) fn build_entry(
     };
 
     let team_score = |t: &MatchDetailTeam| {
-        if t.num_points > 0 {
-            t.num_points
+        if mode == Mode::TeamDeathmatch {
+            t.num_points.unwrap_or(t.rounds_won)
         } else {
-            t.rounds_won
+            t.num_points.filter(|&p| p > 0).unwrap_or(t.rounds_won)
         }
     };
     let ally_rounds = saturating_u16(
@@ -293,6 +293,23 @@ mod tests {
         assert_eq!(entry.mode, Mode::TeamDeathmatch);
         assert_eq!(entry.outcome, Outcome::Win);
         assert_eq!(entry.score, [100, 87]);
+
+        // Zero-point TDM forfeit win still reports 0-0 rather than falling back to roundsWon (1-0).
+        let forfeit: MatchDetailsResponse = serde_json::from_str(
+            r#"{
+                "matchInfo": {"matchId": "tdm-2", "mapId": "/Game/Maps/HURM/HURM_Alley/HURM_Alley", "queueID": "hurm"},
+                "players": [
+                    {"subject":"me","gameName":"Ace","tagLine":"001","teamId":"Blue","characterId":null,"stats":{"score":0,"roundsPlayed":1,"kills":0,"deaths":0,"assists":0}}
+                ],
+                "teams": [
+                    {"teamId":"Blue","won":true,"roundsWon":1,"numPoints":0},
+                    {"teamId":"Red","won":false,"roundsWon":0,"numPoints":0}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let forfeit_entry = build_entry(&forfeit, "me", &Catalog::default()).unwrap();
+        assert_eq!(forfeit_entry.score, [0, 0]);
     }
 
     #[test]
