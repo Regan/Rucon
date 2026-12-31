@@ -8,16 +8,23 @@ pub(super) fn render(scroll: ScrollHandle) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |bounds, hitbox, window, cx| {
+            let grip = window.use_keyed_state("history-scrollbar-grip", cx, |_, _| {
+                Cell::new(None::<Pixels>)
+            });
             // Measure after list layout so resizing, refresh and the first frame agree.
             let max = scroll.max_offset().y;
             let height = bounds.size.height;
             if max <= px(0.) || height <= px(0.) {
+                grip.read(cx).set(None);
                 return;
             }
-            let length = height * (height / (height + max));
+            let length = (height * (height / (height + max))).clamp(px(28.), height);
             let travel = height - length;
-            let top = bounds.top() + travel * (-scroll.offset().y / max);
-            let grip = window.use_state(cx, |_, _| Cell::new(None::<Pixels>));
+            if travel <= px(0.) {
+                grip.read(cx).set(None);
+                return;
+            }
+            let top = bounds.top() + travel * (-scroll.offset().y / max).clamp(0., 1.);
             let active = grip.read(cx).get().is_some() || hitbox.is_hovered(window);
             let color = if active {
                 colors::ACCENT_MINT
@@ -56,12 +63,15 @@ pub(super) fn render(scroll: ScrollHandle) -> impl IntoElement {
             });
             let move_grip = grip.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                if phase.capture()
-                    && event.pressed_button == Some(MouseButton::Left)
-                    && let Some(offset) = move_grip.read(cx).get()
-                {
-                    seek(event.position.y - offset, window);
-                    cx.stop_propagation();
+                if phase.capture() {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        if let Some(offset) = move_grip.read(cx).get() {
+                            seek(event.position.y - offset, window);
+                            cx.stop_propagation();
+                        }
+                    } else if move_grip.read(cx).take().is_some() {
+                        window.refresh();
+                    }
                 }
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {

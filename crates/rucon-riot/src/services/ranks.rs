@@ -8,7 +8,7 @@ use crate::{
     cache::Lru,
     config::RiotConfig,
     dto::mmr::{ContentResponse, MmrResponse, RankSummary, SeasonIndex},
-    error::Result,
+    error::{Result, RiotError},
     transport::{RiotClient, with_rate_limit_retry},
 };
 use std::{
@@ -29,11 +29,17 @@ struct RankStore {
     retry_after: Lru<String, Instant>,
 }
 
+#[derive(Default)]
+struct SeasonCache {
+    index: Option<Arc<SeasonIndex>>,
+    retry_after: Option<Instant>,
+}
+
 pub(crate) struct RankDirectory {
     cfg: RiotConfig,
     store: Mutex<RankStore>,
     completed: Condvar,
-    seasons: Mutex<Option<Arc<SeasonIndex>>>,
+    seasons: Mutex<SeasonCache>,
 }
 
 impl RankDirectory {
@@ -99,11 +105,16 @@ impl RankDirectory {
         puuid: &str,
         match_id: &str,
     ) -> Result<RankSummary> {
-        let result =
-            with_rate_limit_retry(self.cfg.retry_attempts, self.cfg.retry_max_wait, || {
-                let mmr: MmrResponse = client.pd(&format!("/mmr/v1/players/{puuid}"))?;
-                Ok(mmr.summarize(&self.seasons(client)))
-            });
+        let seasons = self.seasons(client);
+        let result = match seasons {
+            Some(seasons) => {
+                with_rate_limit_retry(self.cfg.retry_attempts, self.cfg.retry_max_wait, || {
+                    let mmr: MmrResponse = client.pd(&format!("/mmr/v1/players/{puuid}"))?;
+                    Ok(mmr.summarize(&seasons))
+                })
+            }
+            None => Err(RiotError::Http("season metadata unavailable".into())),
+        };
         let mut guard = self.store.lock().unwrap();
         guard.pending.remove(puuid);
         if let Ok(summary) = result {
@@ -152,17 +163,41 @@ impl RankDirectory {
         let _ = self.get_or_fetch(client, &client.puuid);
     }
 
-    fn seasons(&self, client: &RiotClient) -> Arc<SeasonIndex> {
+    fn seasons(&self, client: &RiotClient) -> Option<Arc<SeasonIndex>> {
+        self.seasons_with(|| {
+            with_rate_limit_retry(self.cfg.retry_attempts, self.cfg.retry_max_wait, || {
+                client.shared::<ContentResponse>("/content-service/v3/content")
+            })
+        })
+    }
+
+    fn seasons_with(
+        &self,
+        fetch: impl FnOnce() -> Result<ContentResponse>,
+    ) -> Option<Arc<SeasonIndex>> {
         let mut guard = self.seasons.lock().unwrap();
-        if let Some(s) = guard.as_ref() {
-            return s.clone();
+        if let Some(s) = guard.index.as_ref() {
+            return Some(s.clone());
         }
-        let Ok(content) = client.shared::<ContentResponse>("/content-service/v3/content") else {
-            return Arc::default();
+        if guard
+            .retry_after
+            .is_some_and(|until| until > Instant::now())
+        {
+            return None;
+        }
+        let Ok(content) = fetch() else {
+            guard.retry_after = Some(Instant::now() + self.cfg.career_retry);
+            return None;
         };
-        let index = Arc::new(SeasonIndex::from_content(&content));
-        *guard = Some(index.clone());
-        index
+        let index = SeasonIndex::from_content(&content);
+        if index.current_act.is_none() {
+            guard.retry_after = Some(Instant::now() + self.cfg.career_retry);
+            return None;
+        }
+        let index = Arc::new(index);
+        guard.index = Some(index.clone());
+        guard.retry_after = None;
+        Some(index)
     }
 }
 
@@ -188,5 +223,45 @@ mod tests {
             .insert("p".into(), Instant::now());
         assert!(ranks.claim_if_stale("p", "two", Duration::ZERO));
         assert!(!ranks.claim_if_stale("p", "two", Duration::ZERO));
+    }
+
+    #[test]
+    fn seasons_failure_and_missing_current_act_back_off() {
+        let ranks = RankDirectory::new(RiotConfig {
+            career_retry: Duration::from_secs(30),
+            ..RiotConfig::default()
+        });
+        let mut calls = 0;
+        assert!(
+            ranks
+                .seasons_with(|| {
+                    calls += 1;
+                    Err(RiotError::Http("offline".into()))
+                })
+                .is_none()
+        );
+        assert!(
+            ranks
+                .seasons_with(|| {
+                    calls += 1;
+                    Err(RiotError::Http("offline".into()))
+                })
+                .is_none()
+        );
+        assert_eq!(calls, 1);
+
+        // Once backoff expires, missing current_act still refuses to cache and backs off again.
+        ranks.seasons.lock().unwrap().retry_after = None;
+        assert!(
+            ranks
+                .seasons_with(|| {
+                    calls += 1;
+                    Ok(ContentResponse { seasons: vec![] })
+                })
+                .is_none()
+        );
+        assert_eq!(calls, 2);
+        assert!(ranks.seasons.lock().unwrap().index.is_none());
+        assert!(ranks.seasons.lock().unwrap().retry_after.is_some());
     }
 }

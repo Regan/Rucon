@@ -93,23 +93,28 @@ impl SharedQueue {
     }
 
     pub(super) fn push_rank(&self, puuid: String, match_id: String) {
-        self.state
-            .lock()
-            .unwrap()
-            .ranks
-            .push_back((puuid, match_id));
-        self.ready.notify_one();
+        let mut q = self.state.lock().unwrap();
+        if !q.closed {
+            q.ranks.push_back((puuid, match_id));
+            self.ready.notify_one();
+        }
     }
 
     pub(super) fn push_history(&self, request: Request) {
-        self.state.lock().unwrap().history.push_back(request);
-        self.ready.notify_one();
+        let mut q = self.state.lock().unwrap();
+        if !q.closed {
+            q.history.push_back(request);
+            self.ready.notify_one();
+        }
     }
 
     pub(super) fn push_detail(&self, job: DetailJob) {
         let pass = job.pass.min(HISTORY_LIMIT - 1);
-        self.state.lock().unwrap().details[pass].push_back(job);
-        self.ready.notify_one();
+        let mut q = self.state.lock().unwrap();
+        if !q.closed {
+            q.details[pass].push_back(job);
+            self.ready.notify_one();
+        }
     }
 
     pub(super) fn pop(&self) -> Option<Job> {
@@ -178,9 +183,14 @@ impl SharedQueue {
     pub(super) fn close(&self) {
         let mut q = self.state.lock().unwrap();
         q.closed = true;
-        // Drop all queued senders to unblock consumers during shutdown.
+        // Drop all queued senders and pending jobs to unblock consumers during shutdown.
         q.background.clear();
         q.lookups.clear();
+        q.ranks.clear();
+        q.history.clear();
+        for pass in &mut q.details {
+            pass.clear();
+        }
         self.ready.notify_all();
     }
 }

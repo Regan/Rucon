@@ -16,7 +16,7 @@ pub(super) fn apply_rank_summary(
     summary: RankSummary,
 ) {
     if let Some(current) = summary.rank
-        && (rank.is_none() || current.is_ranked())
+        && (rank.is_none() || (*rank == Some(RankTier::UNRATED) && current.is_ranked()))
     {
         *rank = Some(current);
     }
@@ -275,5 +275,18 @@ mod tests {
         );
         assert_eq!(comp_rank, RankTier::from_tier(13));
         assert_eq!(comp_rr, None);
+
+        // Current rank must not overwrite a historical ranked tier recorded in a Competitive match.
+        apply_rank_summary(
+            &mut comp_rank,
+            &mut comp_rr,
+            RankSummary {
+                rank: RankTier::from_tier(15),
+                rr: Some(42),
+                peak: None,
+            },
+        );
+        assert_eq!(comp_rank, RankTier::from_tier(13));
+        assert_eq!(comp_rr, Some(42));
     }
 }

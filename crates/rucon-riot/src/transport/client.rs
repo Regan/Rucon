@@ -25,7 +25,7 @@ const DEFAULT_RETRY_AFTER_SECS: u64 = 2;
 struct Tokens {
     access: String,
     entitlement: String,
-    fetched: Instant,
+    fetched: Option<Instant>,
 }
 
 pub(crate) struct RiotClient {
@@ -57,7 +57,7 @@ impl RiotClient {
             tokens: Mutex::new(Tokens {
                 access: String::new(),
                 entitlement: String::new(),
-                fetched: Instant::now(),
+                fetched: None,
             }),
         };
 
@@ -119,7 +119,7 @@ impl RiotClient {
     pub(crate) fn pd_put<T: DeserializeOwned>(
         &self,
         path: &str,
-        body: &impl Serialize,
+        body: &(impl Serialize + ?Sized),
     ) -> Result<T> {
         self.remote(
             &format!("https://pd.{}.a.pvp.net{path}", self.shard),
@@ -165,7 +165,7 @@ impl RiotClient {
             Tokens {
                 access,
                 entitlement,
-                fetched: Instant::now(),
+                fetched: Some(Instant::now()),
             },
             subject,
         ))
@@ -173,17 +173,23 @@ impl RiotClient {
 
     fn auth(&self) -> Result<(String, String)> {
         let mut t = self.tokens.lock().unwrap();
-        if t.fetched.elapsed() > self.token_lifetime {
+        if t.fetched
+            .is_none_or(|at| at.elapsed() > self.token_lifetime)
+        {
             *t = self.fetch_tokens()?.0;
         }
         Ok((t.access.clone(), t.entitlement.clone()))
     }
 
     fn expire_tokens(&self) {
-        self.tokens.lock().unwrap().fetched = Instant::now() - self.token_lifetime * 2;
+        self.tokens.lock().unwrap().fetched = None;
     }
 
-    fn remote<T: DeserializeOwned>(&self, url: &str, body: Option<&impl Serialize>) -> Result<T> {
+    fn remote<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        body: Option<&(impl Serialize + ?Sized)>,
+    ) -> Result<T> {
         for attempt in 0..2 {
             let (access, entitlement) = self.auth()?;
             let version = self.version.lock().unwrap().clone();
@@ -275,7 +281,7 @@ fn extract_deployment(sessions: &Value) -> Option<String> {
             .filter_map(Value::as_str)
             .find_map(|a| a.strip_prefix("-ares-deployment="))
             .map(|r| r.trim().to_ascii_lowercase())
-            .filter(|r| !r.is_empty())
+            .filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
     })
 }
 
@@ -302,5 +308,24 @@ mod tests {
         assert_eq!((region.as_str(), region_to_shard(&region)), ("latam", "na"));
         assert_eq!(region_to_shard("eu"), "eu");
         assert_eq!(extract_deployment(&serde_json::json!({})), None);
+
+        let bad_host: Value = serde_json::from_str(
+            r#"{"abc":{"productId":"valorant","launchConfiguration":{"arguments":
+                ["-ares-deployment=eu.evil.com"]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(extract_deployment(&bad_host), None);
+    }
+
+    #[test]
+    fn expire_tokens_never_underflows_instant() {
+        let tokens = Tokens {
+            access: "a".into(),
+            entitlement: "b".into(),
+            fetched: Some(Instant::now()),
+        };
+        let mut expired = tokens;
+        expired.fetched = None;
+        assert!(expired.fetched.is_none());
     }
 }

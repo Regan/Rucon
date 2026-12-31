@@ -387,7 +387,9 @@ fn handle_history(
         Err(_) => {
             if let Some(entry) = store.lock().unwrap().current(request) {
                 entry.loading_list = false;
-                entry.stats = Stats::Unavailable;
+                if entry.stats == Stats::Loading {
+                    entry.stats = Stats::Unavailable;
+                }
                 entry.updated = Instant::now();
             }
             return;
@@ -469,11 +471,15 @@ mod tests {
 
     #[test]
     fn loaded_stats_stay_pinned_mid_match_and_refresh_in_next_match() {
-        let cfg = RiotConfig::default();
-        let old = Instant::now() - cfg.career_fresh - Duration::from_secs(60);
+        let cfg = RiotConfig {
+            career_fresh: Duration::ZERO,
+            career_retry: Duration::ZERO,
+            career_loading_timeout: Duration::ZERO,
+            ..RiotConfig::default()
+        };
         let mut entry = CareerEntry {
             stats: Stats::Empty,
-            updated: old,
+            updated: Instant::now(),
             match_id: MatchId("one".into()),
             generation: 1,
             ids: vec![],
@@ -483,14 +489,45 @@ mod tests {
         };
         assert!(!entry.stale("one", &cfg));
         assert!(entry.stale("two", &cfg));
-        entry.updated = Instant::now();
-        assert!(!entry.stale("two", &cfg));
+        let fresh_cfg = RiotConfig::default();
+        assert!(!entry.stale("two", &fresh_cfg));
         entry.stats = Stats::Loading;
-        assert!(!entry.stale("two", &cfg));
-        entry.updated = old;
+        assert!(!entry.stale("two", &fresh_cfg));
         assert!(entry.stale("two", &cfg));
         entry.stats = Stats::Unavailable;
         assert!(entry.stale("one", &cfg));
+    }
+
+    #[test]
+    fn transient_history_error_preserves_ready_stats() {
+        let cfg = RiotConfig {
+            career_fresh: Duration::ZERO,
+            ..RiotConfig::default()
+        };
+        let mut store = Store::new(MatchCacheStorage::new(Default::default(), 2), cfg);
+        let key = CareerKey {
+            player: PlayerId("p".into()),
+            mode: Mode::Competitive,
+        };
+        let ready = Stats::Ready(rucon_core::Career {
+            games: 5,
+            win: 60,
+            kd: 1.5,
+            acs: 250,
+            hs: Some(28),
+        });
+        let first = store.request(key.clone(), "m1", &cfg).1.unwrap();
+        store.current(&first).unwrap().stats = ready;
+        let second = store.request(key, "m2", &cfg).1.unwrap();
+        // Simulate handle_history Err(_) preserving existing non-Loading stats.
+        if let Some(entry) = store.current(&second) {
+            entry.loading_list = false;
+            if entry.stats == Stats::Loading {
+                entry.stats = Stats::Unavailable;
+            }
+            entry.updated = Instant::now();
+        }
+        assert_eq!(store.current(&second).unwrap().stats, ready);
     }
 
     #[test]

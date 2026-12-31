@@ -51,21 +51,58 @@ impl NameDirectory {
 
     /// Batch-resolves any PUUIDs not yet present in the directory.
     pub(crate) fn resolve_missing(&self, client: &RiotClient, puuids: &[String]) {
+        self.resolve_missing_with(puuids, |missing| {
+            with_rate_limit_retry(self.cfg.retry_attempts, self.cfg.name_retry_wait, || {
+                client.pd_put::<Vec<NameEntry>>("/name-service/v2/players", missing)
+            })
+        });
+    }
+
+    fn resolve_missing_with(
+        &self,
+        puuids: &[String],
+        fetch: impl FnOnce(&[String]) -> crate::error::Result<Vec<NameEntry>>,
+    ) {
         let _batch = self.batch.lock().unwrap();
         let missing = self.missing(puuids.iter().map(String::as_str));
         if missing.is_empty() {
             return;
         }
-        if let Ok(resolved) =
-            with_rate_limit_retry(self.cfg.retry_attempts, self.cfg.name_retry_wait, || {
-                client.pd_put::<Vec<NameEntry>>("/name-service/v2/players", &missing)
-            })
-        {
+        if let Ok(resolved) = fetch(&missing) {
             let mut guard = self.entries.lock().unwrap();
+            let mut seen = std::collections::HashSet::with_capacity(resolved.len());
             for entry in resolved {
                 let id = RiotId::new(&entry.game_name, &entry.tag_line);
+                seen.insert(entry.subject.clone());
                 guard.insert(entry.subject, id);
             }
+            for id in missing {
+                if !seen.contains(&id) {
+                    guard.insert(id, None);
+                }
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn omitted_puuids_in_ok_response_are_negative_cached() {
+        let dir = NameDirectory::new(RiotConfig::default());
+        let ids = vec!["found".to_owned(), "omitted".to_owned()];
+        dir.resolve_missing_with(&ids, |missing| {
+            assert_eq!(missing.len(), 2);
+            Ok(vec![NameEntry {
+                subject: "found".into(),
+                game_name: "Ace".into(),
+                tag_line: "001".into(),
+            }])
+        });
+        assert_eq!(dir.get("found"), RiotId::parse("Ace#001"));
+        assert_eq!(dir.get("omitted"), None);
+        assert!(dir.missing(ids.iter().map(String::as_str)).is_empty());
     }
 }

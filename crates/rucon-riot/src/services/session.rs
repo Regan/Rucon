@@ -11,7 +11,7 @@ use crate::{
     error::{Result, RiotError},
     repositories::MatchRepository,
     services::{
-        careers::{BackgroundPool, CareerService},
+        careers::CareerService,
         history::{HistoryDependencies, MatchHistoryService},
         names::NameDirectory,
         ranks::RankDirectory,
@@ -25,41 +25,25 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender, TryRecvError},
     },
     time::{Duration, Instant},
 };
 
-/// Queue producers before their consumer, so even a single worker can finish the
-/// refresh. Only the first startup without a cached client version has to wait.
-fn catalog_refresh(
-    pool: &BackgroundPool,
-    client: &Arc<RiotClient>,
-    path: std::path::PathBuf,
-) -> impl FnOnce() -> Option<Catalog> + Send + 'static {
-    fn request<T: Send + 'static>(
-        pool: &BackgroundPool,
-        client: &Arc<RiotClient>,
-        fetch: fn(&RiotClient) -> T,
-    ) -> Receiver<T> {
-        let client = client.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        pool.submit(move || {
-            let _ = tx.send(fetch(&client));
-        });
-        rx
-    }
-    let agents = request(pool, client, Catalog::fetch_agents);
-    let maps = request(pool, client, Catalog::fetch_maps);
-    let version = request(pool, client, Catalog::fetch_version);
-    move || {
-        Catalog::persist(
-            &path,
-            agents.recv().ok()??,
-            maps.recv().ok()??,
-            version.recv().ok()?,
+/// Fetches agents, maps, and client version in parallel using scoped threads.
+fn fetch_catalog(client: &RiotClient, path: &std::path::Path) -> Option<Catalog> {
+    let (agents, maps, version) = std::thread::scope(|s| {
+        let a = s.spawn(|| Catalog::fetch_agents(client));
+        let m = s.spawn(|| Catalog::fetch_maps(client));
+        let v = s.spawn(|| Catalog::fetch_version(client));
+        (
+            a.join().ok().flatten(),
+            m.join().ok().flatten(),
+            v.join().ok().unwrap_or_default(),
         )
-    }
+    });
+    Catalog::persist(path, agents?, maps?, version)
 }
 
 struct CoreCache {
@@ -103,6 +87,9 @@ pub(crate) struct LiveSession {
     ws: LocalWsWatcher,
     catalog: Arc<RwLock<Catalog>>,
     catalog_at: Instant,
+    catalog_refreshing: Arc<AtomicBool>,
+    ws_epoch: u64,
+    wake: Sender<crate::Wake>,
     party: PartyMembership,
     party_pending: Option<Receiver<Option<Party>>>,
     names_pending: Option<Receiver<()>>,
@@ -147,27 +134,16 @@ impl LiveSession {
         let initial = if has_cache {
             cached
         } else {
-            let finish = catalog_refresh(&pool, &client, paths.catalog_cache.clone());
-            finish().unwrap_or_default()
+            fetch_catalog(&client, &paths.catalog_cache).unwrap_or_default()
         };
         client.set_version(initial.version());
         let catalog = Arc::new(RwLock::new(initial));
+        let catalog_refreshing = Arc::new(AtomicBool::new(false));
         {
             let (client, ranks, wake) = (client.clone(), ranks.clone(), wake.clone());
             pool.submit(move || {
                 ranks.warm(&client);
                 let _ = wake.send(crate::Wake::Roster);
-            });
-        }
-        if has_cache {
-            let finish = catalog_refresh(&pool, &client, paths.catalog_cache.clone());
-            let (client, catalog, wake) = (client.clone(), catalog.clone(), wake.clone());
-            pool.submit(move || {
-                if let Some(fresh) = finish() {
-                    client.set_version(fresh.version());
-                    *catalog.write().unwrap() = fresh;
-                    let _ = wake.send(crate::Wake::Roster);
-                }
             });
         }
         let ws = LocalWsWatcher::start(
@@ -177,6 +153,7 @@ impl LiveSession {
             wake.clone(),
             cfg,
         );
+        let ws_epoch = ws.epoch();
         let history = MatchHistoryService::new(
             HistoryDependencies {
                 pool,
@@ -195,9 +172,9 @@ impl LiveSession {
             &paths.valorant_config,
             Some((&client.puuid, &client.region)),
         );
-        display_mode.subscribe(&paths.valorant_config, wake);
+        display_mode.subscribe(&paths.valorant_config, wake.clone());
 
-        Self {
+        let session = Self {
             client,
             paths,
             cfg,
@@ -208,6 +185,9 @@ impl LiveSession {
             ws,
             catalog,
             catalog_at: Instant::now(),
+            catalog_refreshing,
+            ws_epoch,
+            wake,
             party: Default::default(),
             party_pending: None,
             names_pending: None,
@@ -218,7 +198,40 @@ impl LiveSession {
             roster: Roster::default(),
             next_fetch: Instant::now(),
             next_retry_check: Instant::now(),
+        };
+        if has_cache {
+            session.spawn_catalog_refresh();
         }
+        session
+    }
+
+    fn spawn_catalog_refresh(&self) {
+        if self
+            .catalog_refreshing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        struct ResetGuard(Arc<AtomicBool>);
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let reset = ResetGuard(self.catalog_refreshing.clone());
+        let client = self.client.clone();
+        let catalog = self.catalog.clone();
+        let path = self.paths.catalog_cache.clone();
+        let wake = self.wake.clone();
+        self.careers.background().submit(move || {
+            let _reset = reset;
+            if let Some(fresh) = fetch_catalog(&client, &path) {
+                client.set_version(fresh.version());
+                *catalog.write().unwrap() = fresh;
+                let _ = wake.send(crate::Wake::Roster);
+            }
+        });
     }
 
     pub(crate) fn request_history(&self) {
@@ -253,7 +266,7 @@ impl LiveSession {
             self.next_fetch = Instant::now() + delay;
             changed |= fetched_change;
         }
-        self.update_lookups();
+        changed |= self.update_lookups();
         if !changed && Instant::now() < self.next_retry_check {
             return Ok(None);
         }
@@ -272,18 +285,15 @@ impl LiveSession {
     }
 
     fn fetch(&mut self) -> Result<(Duration, bool)> {
+        let ws_epoch = self.ws.epoch();
+        if ws_epoch != self.ws_epoch {
+            self.ws_epoch = ws_epoch;
+            self.core = None;
+        }
         if self.catalog.read().unwrap().is_empty()
             && self.catalog_at.elapsed() > self.cfg.catalog_retry
         {
-            let finish = catalog_refresh(
-                &self.careers.background(),
-                &self.client,
-                self.paths.catalog_cache.clone(),
-            );
-            if let Some(fresh) = finish() {
-                self.client.set_version(fresh.version());
-                *self.catalog.write().unwrap() = fresh;
-            }
+            self.spawn_catalog_refresh();
             self.catalog_at = Instant::now();
         }
         let entries = self.presence()?;
@@ -380,13 +390,15 @@ impl LiveSession {
         Ok((delay, changed))
     }
 
-    fn update_lookups(&mut self) {
+    fn update_lookups(&mut self) -> bool {
+        let mut changed = false;
         if let Some(rx) = &self.party_pending {
             match rx.try_recv() {
                 Ok(Some(party)) => {
                     self.party.members = party.members.into_iter().map(|m| m.subject).collect();
                     self.names_dirty = true;
                     self.party_pending = None;
+                    changed = true;
                 }
                 Ok(None) | Err(TryRecvError::Disconnected) => self.party_pending = None,
                 Err(TryRecvError::Empty) => {}
@@ -397,11 +409,11 @@ impl LiveSession {
             .as_ref()
             .is_some_and(|rx| matches!(rx.try_recv(), Err(TryRecvError::Empty)))
         {
-            return;
+            return changed;
         }
         self.names_pending = None;
         if !std::mem::take(&mut self.names_dirty) {
-            return;
+            return changed;
         }
         let missing = self.names.missing(
             self.roster
@@ -418,6 +430,7 @@ impl LiveSession {
                     .lookup(move || names.resolve_missing(&client, &missing)),
             );
         }
+        changed
     }
 
     fn fetch_pregame(&mut self, fallback_queue: &str) -> Result<Option<Roster>> {

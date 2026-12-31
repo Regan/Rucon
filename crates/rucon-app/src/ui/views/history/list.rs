@@ -102,8 +102,8 @@ pub(super) fn render_list(
     body.child(
         div()
             .relative()
+            .flex_1()
             .min_h_0()
-            .h(px(layout::history_list_height(entries.len())))
             .mr(px(-24.))
             .child(list)
             .child(super::scrollbar::render(scroll.clone())),

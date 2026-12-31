@@ -113,6 +113,43 @@ impl MatchRepository {
         if let Some(hit) = self.cached(id) {
             return hit;
         }
+        struct WaiterGuard<'a> {
+            repo: &'a MatchRepository,
+            active: bool,
+        }
+        impl Drop for WaiterGuard<'_> {
+            fn drop(&mut self) {
+                if self.active {
+                    let mut gate = self
+                        .repo
+                        .gate
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    gate.live_waiters = gate.live_waiters.saturating_sub(1);
+                    if gate.live_waiters == 0 {
+                        // A coalesced live hit can return without starting another fetch.
+                        self.repo.ready.notify_all();
+                    }
+                }
+            }
+        }
+        struct BusyGuard<'a> {
+            repo: &'a MatchRepository,
+            released: bool,
+        }
+        impl Drop for BusyGuard<'_> {
+            fn drop(&mut self) {
+                if !self.released {
+                    let mut gate = self
+                        .repo
+                        .gate
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    gate.busy = false;
+                    self.repo.ready.notify_all();
+                }
+            }
+        }
         let mut gate = self.gate.lock().unwrap();
         loop {
             if let Some(hit) = self.cached(id) {
@@ -125,20 +162,28 @@ impl MatchRepository {
             if gate.can_start(live) && delay.is_zero() {
                 break;
             }
-            gate.live_waiters += usize::from(live);
+            if live {
+                gate.live_waiters += 1;
+            }
+            let waiter = WaiterGuard {
+                repo: self,
+                active: live,
+            };
             gate = if gate.busy || delay.is_zero() {
                 self.ready.wait(gate).unwrap()
             } else {
                 self.ready.wait_timeout(gate, delay).unwrap().0
             };
-            gate.live_waiters -= usize::from(live);
-            if live && gate.live_waiters == 0 {
-                // A coalesced live hit can return without starting another fetch.
-                self.ready.notify_all();
-            }
+            drop(gate);
+            drop(waiter);
+            gate = self.gate.lock().unwrap();
         }
         gate.busy = true;
         drop(gate);
+        let mut busy = BusyGuard {
+            repo: self,
+            released: false,
+        };
         // Count the time spent on the wire towards the minimum start-to-start gap.
         let result = with_rate_limit_retry(retries, self.cfg.retry_max_wait, || {
             self.gate.lock().unwrap().last_start = Some(Instant::now());
@@ -147,6 +192,7 @@ impl MatchRepository {
         .map(Arc::new);
         let mut gate = self.gate.lock().unwrap();
         gate.busy = false;
+        busy.released = true;
         gate.circuit.record(&result, self.cfg);
         let expires = result
             .is_err()

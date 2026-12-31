@@ -142,3 +142,43 @@ fn hidden_tab_keeps_latest_data_without_redrawing_the_active_view() {
     tracker.receive(next);
     assert_ne!(tracker.main_revision(), history);
 }
+
+#[test]
+fn selected_match_clears_on_disconnect_or_when_dropped_from_ready_history() {
+    let mut tracker = Tracker::default();
+    let mut next = update(Phase::Live);
+    next.history = HistoryState::Ready(vec![
+        crate::HistoryEntry {
+            match_id: "m1".into(),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .into();
+    tracker.receive(next.clone());
+    tracker.dispatch(Action::OpenMatch("m1".into()));
+    assert_eq!(tracker.selected_match(), Some("m1"));
+
+    // Dropped from Ready history -> cleared.
+    let mut refreshed = next.clone();
+    refreshed.history = HistoryState::Ready(vec![
+        crate::HistoryEntry {
+            match_id: "m2".into(),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .into();
+    tracker.receive(refreshed);
+    assert_eq!(tracker.selected_match(), None);
+
+    // Re-open m1, then disconnect -> cleared.
+    tracker.receive(next);
+    tracker.dispatch(Action::OpenMatch("m1".into()));
+    assert_eq!(tracker.selected_match(), Some("m1"));
+    tracker.receive(Update {
+        connection: Connection::GameClosed,
+        ..Default::default()
+    });
+    assert_eq!(tracker.selected_match(), None);
+}

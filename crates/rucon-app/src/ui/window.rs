@@ -106,12 +106,22 @@ impl Render for TrackerWindow {
             root = root.child(display_mode_advice_banner(tracker.display_mode(), cx));
         }
 
+        let self_scrolling_history = tracker.tab() == Tab::History
+            && tracker.selected_match().is_none()
+            && !tracker.history().entries().is_empty();
+
         root.child(
             div()
                 .id("main")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .map(|el| {
+                    if self_scrolling_history {
+                        el.overflow_hidden()
+                    } else {
+                        el.overflow_y_scroll()
+                    }
+                })
                 .child(content),
         )
     }

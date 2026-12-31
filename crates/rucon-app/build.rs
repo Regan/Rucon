@@ -31,6 +31,7 @@ fn png_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().and_then(|v| v.to_str()) == Some("png"))
+        .inspect(|path| println!("cargo:rerun-if-changed={}", path.display()))
 }
 
 fn collect_agents(dir: &Path, out: &Path, jobs: &mut Vec<ResizeJob>) {
@@ -105,7 +106,8 @@ fn run_resize_jobs(jobs: &[ResizeJob]) {
 
 fn embed_windows_icon(icon_png: &Path, out: &Path) {
     println!("cargo:rerun-if-changed={}", icon_png.display());
-    if env::var("TARGET").as_deref() != Ok("x86_64-pc-windows-gnu") {
+    let target = env::var("TARGET").unwrap_or_default();
+    if target != "x86_64-pc-windows-gnu" && target != "x86_64-pc-windows-msvc" {
         return;
     }
     let png = fs::read(icon_png).unwrap();
@@ -117,15 +119,59 @@ fn embed_windows_icon(icon_png: &Path, out: &Path) {
     fs::write(out.join("rucon.ico"), ico).unwrap();
     fs::write(out.join("icon.rc"), "1 ICON \"rucon.ico\"\n").unwrap();
 
-    let status = Command::new("windres")
-        .current_dir(out)
-        .args(["icon.rc", "-O", "coff", "-o", "icon.o"])
-        .status();
-    if status.is_ok_and(|s| s.success()) {
-        println!("cargo:rustc-link-arg={}", out.join("icon.o").display());
+    if target == "x86_64-pc-windows-gnu" {
+        let status = Command::new("windres")
+            .current_dir(out)
+            .args(["icon.rc", "-O", "coff", "-o", "icon.o"])
+            .status();
+        if status.is_ok_and(|s| s.success()) {
+            println!(
+                "cargo:rustc-link-arg-bin=rucon={}",
+                out.join("icon.o").display()
+            );
+        } else {
+            println!("cargo:warning=Could not build Windows icon, continuing without it");
+        }
     } else {
-        println!("cargo:warning=Could not build Windows icon, continuing without it");
+        let res_path = out.join("icon.res");
+        let run_rc = |rc: &Path| {
+            Command::new(rc)
+                .current_dir(out)
+                .args(["/nologo", "/fo", "icon.res", "icon.rc"])
+                .status()
+        };
+        let status = match run_rc(Path::new("rc.exe")) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                find_msvc_rc().map(|rc| run_rc(&rc))
+            }
+            other => Some(other),
+        };
+        if matches!(status, Some(Ok(s)) if s.success()) {
+            println!("cargo:rustc-link-arg-bin=rucon={}", res_path.display());
+        } else {
+            println!(
+                "cargo:warning=Could not build Windows icon with rc.exe, continuing without it"
+            );
+        }
     }
+}
+
+fn find_msvc_rc() -> Option<PathBuf> {
+    let pf86 = env::var_os("ProgramFiles(x86)")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
+    let bin_root = pf86.join(r"Windows Kits\10\bin");
+    let mut candidates: Vec<(String, PathBuf)> = fs::read_dir(bin_root)
+        .ok()?
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            let rc = entry.path().join(r"x64\rc.exe");
+            rc.is_file().then_some((name, rc))
+        })
+        .collect();
+    candidates.sort_by(|a, b| a.0.cmp(&b.0));
+    candidates.pop().map(|(_, path)| path)
 }
 
 fn rank_tier(name: &str) -> Option<u8> {

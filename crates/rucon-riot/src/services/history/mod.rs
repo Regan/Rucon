@@ -183,6 +183,16 @@ fn publish_state(shared: &Shared, next: HistoryState, wake: &Sender<crate::Wake>
     let _ = wake.send(crate::Wake::History);
 }
 
+fn cached_entries_sorted(
+    cache: &HashMap<String, Arc<HistoryEntry>>,
+    limit: usize,
+) -> Vec<Arc<HistoryEntry>> {
+    let mut entries: Vec<Arc<HistoryEntry>> = cache.values().cloned().collect();
+    entries.sort_by_key(|e| std::cmp::Reverse(e.started_ms));
+    entries.truncate(limit);
+    entries
+}
+
 fn fetch_all(
     client: &RiotClient,
     names: &NameDirectory,
@@ -191,8 +201,15 @@ fn fetch_all(
     cfg: RiotConfig,
     wake: &Sender<crate::Wake>,
 ) {
-    let existing = shared.state.lock().unwrap().entries().to_vec();
-    publish_state(shared, HistoryState::Loading(existing), wake);
+    let existing = {
+        let current = shared.state.lock().unwrap().entries().to_vec();
+        if current.is_empty() {
+            cached_entries_sorted(&shared.cache.lock().unwrap(), cfg.history_list_limit)
+        } else {
+            current
+        }
+    };
+    publish_state(shared, HistoryState::Loading(existing.clone()), wake);
 
     // Fetch the local player's current competitive rank & RR once so match cards show both.
     let local_summary = ranks.get_or_fetch(client, &client.puuid);
@@ -211,7 +228,11 @@ fn fetch_all(
             .map(|e| e.match_id)
             .collect(),
         Err(e) => {
-            publish_state(shared, HistoryState::Error(e.to_string()), wake);
+            if existing.is_empty() {
+                publish_state(shared, HistoryState::Error(e.to_string()), wake);
+            } else {
+                publish_state(shared, HistoryState::Ready(existing), wake);
+            }
             return;
         }
     };
@@ -281,10 +302,12 @@ fn fetch_all(
     if !interrupted
         && !shared.commands.lock().unwrap().closed
         && fill_rr_changes(&mut entries, &client.puuid, || {
-            client.pd(&format!(
-                "/mmr/v1/players/{}/competitiveupdates?startIndex=0&endIndex={}&queue=competitive",
-                client.puuid, cfg.history_list_limit
-            ))
+            with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, || {
+                client.pd(&format!(
+                    "/mmr/v1/players/{}/competitiveupdates?startIndex=0&endIndex={}&queue=competitive",
+                    client.puuid, cfg.history_list_limit
+                ))
+            })
         })
     {
         let mut cache = shared.cache.lock().unwrap();

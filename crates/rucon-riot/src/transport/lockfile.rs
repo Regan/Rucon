@@ -18,10 +18,16 @@ impl Lockfile {
     pub(crate) fn parse(raw: &str) -> Option<Self> {
         let parts: Vec<_> = raw.trim().split(':').collect();
         match parts.as_slice() {
-            [_, _, port, password, _] => Some(Self {
-                port: port.parse().ok()?,
-                password: (*password).to_owned(),
-            }),
+            [_, _, port, password, _] => {
+                let port = port.parse::<u16>().ok().filter(|&p| p > 0)?;
+                if password.is_empty() {
+                    return None;
+                }
+                Some(Self {
+                    port,
+                    password: (*password).to_owned(),
+                })
+            }
             _ => None,
         }
     }
@@ -45,5 +51,7 @@ mod tests {
         assert_eq!(lf.password, "s3cr3t");
         assert!(lf.basic_auth_header().starts_with("Basic "));
         assert_eq!(Lockfile::parse("broken"), None);
+        assert_eq!(Lockfile::parse("Riot Client:1234:0:s3cr3t:https"), None);
+        assert_eq!(Lockfile::parse("Riot Client:1234:51234::https"), None);
     }
 }

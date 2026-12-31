@@ -127,6 +127,15 @@ impl Tracker {
         if mode_changed {
             self.display_warning_dismissed = false;
         }
+        if next.connection != Connection::Connected
+            || (matches!(&*next.history, HistoryState::Ready(_))
+                && self
+                    .selected_match
+                    .as_deref()
+                    .is_some_and(|id| next.history.find(id).is_none()))
+        {
+            self.selected_match = None;
+        }
         self.current = next;
         true
     }

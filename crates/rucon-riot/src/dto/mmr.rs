@@ -131,6 +131,7 @@ impl MmrResponse {
                 .wins_by_tier
                 .iter()
                 .flatten()
+                .filter(|(_, wins)| **wins > 0)
                 .filter_map(|(t, _)| t.parse::<u32>().ok())
                 .chain([info.competitive_tier])
                 .filter_map(|t| RankTier::from_ranked(u8::try_from(t).unwrap_or(0), legacy))
@@ -180,7 +181,7 @@ mod tests {
         let mmr: MmrResponse = serde_json::from_str(
             r#"{"QueueSkills":{"competitive":{"SeasonalInfoBySeasonID":{
                 "OLD":{"CompetitiveTier":20,"RankedRating":50,"NumberOfGames":30,"WinsByTier":{"21":3,"24":1}},
-                "now":{"CompetitiveTier":19,"RankedRating":64,"NumberOfGames":12,"WinsByTier":{"18":4,"19":2}},
+                "now":{"CompetitiveTier":19,"RankedRating":64,"NumberOfGames":12,"WinsByTier":{"18":4,"19":2,"24":0}},
                 "mid":{"CompetitiveTier":0,"RankedRating":0,"NumberOfGames":0,"WinsByTier":null}}}},
                "LatestCompetitiveUpdate":{"SeasonID":"now","TierAfterUpdate":19,"RankedRatingAfterUpdate":64}}"#,
         )
@@ -210,6 +211,16 @@ mod tests {
                 rr: None,
                 peak: RankTier::from_tier(24),
             }
+        );
+
+        let zero_win_only: MmrResponse = serde_json::from_str(
+            r#"{"QueueSkills":{"competitive":{"SeasonalInfoBySeasonID":{
+                "now":{"CompetitiveTier":19,"RankedRating":10,"NumberOfGames":5,"WinsByTier":{"24":0}}}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            zero_win_only.summarize(&seasons).peak,
+            RankTier::from_tier(19)
         );
     }
 }

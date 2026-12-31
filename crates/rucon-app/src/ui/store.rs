@@ -18,7 +18,7 @@ pub(crate) struct AppStore {
     hotkey: Option<GlobalHotkey>,
     _events_task: Task<()>,
     _hotkey_task: Option<Task<()>>,
-    _open_overlay_task: Option<Task<()>>,
+    opening_overlay: bool,
 }
 
 impl AppStore {
@@ -82,7 +82,7 @@ impl AppStore {
             hotkey,
             _events_task: events_task,
             _hotkey_task: hotkey_task,
-            _open_overlay_task: None,
+            opening_overlay: false,
         }
     }
 
@@ -160,7 +160,6 @@ impl AppStore {
 
     /// The popup is already closing, either from its own button or a native close.
     pub(crate) fn on_overlay_closed(&mut self, cx: &mut Context<Self>) {
-        self._open_overlay_task = None;
         self.overlay_window = None;
         let _ = self.overlay.dismiss();
         cx.notify();
@@ -189,9 +188,10 @@ impl AppStore {
     }
 
     fn open_overlay_window(&mut self, cx: &mut Context<Self>) {
-        if self.overlay_window.is_some() || self._open_overlay_task.is_some() {
+        if self.overlay_window.is_some() || self.opening_overlay {
             return;
         }
+        self.opening_overlay = true;
         let (width, height) = layout::overlay_size(&self.tracker);
         let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         let store = cx.entity();
@@ -211,10 +211,10 @@ impl AppStore {
             },
             move |window, cx| cx.new(|cx| OverlayWindow::new(store, initial_height, window, cx)),
         );
-        self._open_overlay_task = Some(cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let result = open_task.await;
             let _ = this.update(cx, |store, cx| {
-                store._open_overlay_task = None;
+                store.opening_overlay = false;
                 if let Ok(handle) = result {
                     if store.overlay.visible() {
                         store.overlay_window = Some(handle);
@@ -223,11 +223,11 @@ impl AppStore {
                     }
                 }
             });
-        }));
+        })
+        .detach();
     }
 
     fn close_overlay_window(&mut self, cx: &mut Context<Self>) {
-        self._open_overlay_task = None;
         if let Some(handle) = self.overlay_window.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
@@ -260,7 +260,7 @@ mod tests {
             hotkey: None,
             _events_task: Task::ready(()),
             _hotkey_task: None,
-            _open_overlay_task: None,
+            opening_overlay: false,
         });
         let height = store.read_with(cx, |s, _| layout::window_height(s.tracker()));
         let main = cx.open_window(size(px(layout::WINDOW_WIDTH), px(height)), |window, cx| {
@@ -506,5 +506,43 @@ mod tests {
                 assert!(s.overlay_window.is_none());
             });
         }
+    }
+
+    #[gpui::test]
+    fn toggling_overlay_closed_mid_open_does_not_leak_popup(cx: &mut TestAppContext) {
+        let (store, main) = open_tracker(cx);
+        store.update(cx, |s, cx| {
+            s.toggle_overlay(cx);
+            s.toggle_overlay(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.windows(), vec![main.into()]);
+        store.read_with(cx, |s, _| {
+            assert!(!s.overlay.visible());
+            assert!(!s.opening_overlay);
+            assert!(s.overlay_window.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn resized_short_history_window_scrolls_and_selects_bottom_row(cx: &mut TestAppContext) {
+        let (store, main, _) = open_history(cx);
+        let mut view = VisualTestContext::from_window(main.into(), cx);
+        let short_height = 440.;
+        view.simulate_resize(size(px(layout::WINDOW_WIDTH), px(short_height)));
+        view.run_until_parked();
+        let top = layout::HEADER_HEIGHT + layout::HEADING_HEIGHT;
+        let start = point(px(layout::WINDOW_WIDTH - 12.), px(top + 20.));
+        let end = point(px(layout::WINDOW_WIDTH - 12.), px(short_height - 10.));
+        let left = gpui::MouseButton::Left;
+        let modifiers = Modifiers::default();
+        view.simulate_mouse_down(start, left, modifiers);
+        view.simulate_mouse_move(end, left, modifiers);
+        view.simulate_mouse_up(end, left, modifiers);
+        let bottom = point(px(130.), px(short_height - layout::HISTORY_BOTTOM_PAD - 8.));
+        view.simulate_click(bottom, modifiers);
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.tracker().selected_match(), Some("12"));
+        });
     }
 }

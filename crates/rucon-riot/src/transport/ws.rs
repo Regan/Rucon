@@ -12,7 +12,7 @@ use std::{
     net::TcpStream,
     sync::{
         Arc, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::Sender,
     },
     thread,
@@ -37,6 +37,7 @@ struct WatchState {
     stop: AtomicBool,
     connected: AtomicBool,
     dirty: AtomicBool,
+    epoch: AtomicU64,
     tracked: RwLock<Vec<String>>,
 }
 
@@ -83,6 +84,11 @@ impl LocalWsWatcher {
         self.state.connected.load(Ordering::Acquire)
     }
 
+    /// Monotonic counter incremented on every successful WebSocket connection.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.state.epoch.load(Ordering::Acquire)
+    }
+
     /// True when a push event is pending without clearing the flag.
     pub(crate) fn is_dirty(&self) -> bool {
         self.state.dirty.load(Ordering::Acquire)
@@ -105,10 +111,12 @@ fn run_loop(
         stop,
         connected,
         dirty,
+        epoch,
         tracked,
     } = state;
     while !stop.load(Ordering::Acquire) {
         if let Some(mut socket) = connect(port, basic_auth, cfg.ws_timeout) {
+            epoch.fetch_add(1, Ordering::AcqRel);
             connected.store(true, Ordering::Release);
             loop {
                 if stop.load(Ordering::Acquire) {
