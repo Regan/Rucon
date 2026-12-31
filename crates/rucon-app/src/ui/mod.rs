@@ -8,5 +8,4 @@ mod views;
 mod window;
 
 pub(crate) use store::AppStore;
-pub(crate) use theme::layout;
 pub(crate) use window::TrackerWindow;

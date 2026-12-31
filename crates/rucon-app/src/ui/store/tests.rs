@@ -1,5 +1,5 @@
 use super::AppStore;
-use crate::ui::{TrackerWindow, layout};
+use crate::ui::{TrackerWindow, theme::layout};
 use gpui::{
     AppContext, Entity, KeyUpEvent, Keystroke, Modifiers, Task, TestAppContext, VisualTestContext,
     WindowHandle, point, px, size,
@@ -19,16 +19,23 @@ fn open_tracker(cx: &mut TestAppContext) -> (Entity<AppStore>, WindowHandle<Trac
         overlay: OverlayState::new(),
         commands: Box::new(NoCommands),
         settings: None,
+        main_window: None,
+        opening_main: false,
         overlay_window: None,
         hotkey: None,
+        tray: None,
+        close_to_tray: false,
+        quit_on_close: false,
         _events_task: Task::ready(()),
         _hotkey_task: None,
+        _tray_task: None,
         opening_overlay: false,
     });
     let height = store.read_with(cx, |s, _| layout::window_height(s.tracker()));
     let main = cx.open_window(size(px(layout::WINDOW_WIDTH), px(height)), |window, cx| {
         TrackerWindow::new(store.clone(), height as u32, window, cx)
     });
+    store.update(cx, |s, _| s.main_window = Some(main));
     (store, main)
 }
 
@@ -320,4 +327,44 @@ fn resized_short_history_window_scrolls_and_selects_bottom_row(cx: &mut TestAppC
     store.read_with(cx, |s, _| {
         assert_eq!(s.tracker().selected_match(), Some("12"));
     });
+}
+
+#[gpui::test]
+fn close_to_tray_keeps_overlay_alive_and_tray_actions_reopen_window(cx: &mut TestAppContext) {
+    use crate::tray::TrayAction;
+    let (store, main) = open_tracker(cx);
+    store.update(cx, |s, cx| {
+        s.close_to_tray = true;
+        s.handle_tray_action(TrayAction::ToggleOverlay, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+
+    // Closing the main window hides to tray while keeping the overlay open.
+    store.update(cx, |s, cx| {
+        s.handle_tray_action(TrayAction::ToggleWindow, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    store.read_with(cx, |s, _| {
+        assert!(s.main_window.is_none());
+        assert!(s.overlay.visible());
+    });
+
+    // Clicking the tray icon reopens the main window without disturbing the overlay.
+    store.update(cx, |s, cx| {
+        s.handle_tray_action(TrayAction::OpenOrFocus, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+    store.read_with(cx, |s, _| {
+        assert!(s.main_window.is_some());
+        assert_ne!(s.main_window, Some(main));
+    });
+
+    // Auto-show toggle works directly from the tray menu.
+    store.update(cx, |s, cx| {
+        s.handle_tray_action(TrayAction::ToggleAutoOverlay, cx);
+    });
+    store.read_with(cx, |s, _| assert!(!s.overlay.auto_enabled()));
 }

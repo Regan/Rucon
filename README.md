@@ -104,6 +104,8 @@ In VALORANT, open **Settings → Video → General** and set **Display Mode** to
 
 Rucon draws the overlay in a separate, always-on-top Windows window. Detecting **Fullscreen** or **Windowed** closes the overlay and releases the shortcut. Returning to **Windowed Fullscreen** enables both controls again.
 
+Closing the main window minimizes Rucon to the **Windows system tray** so the overlay and hotkey stay ready in the background. Click the tray icon to reopen the window, or right-click it to toggle the overlay, switch **Auto-show Overlay**, or choose **Quit Rucon**.
+
 ![Rucon overlay showing both teams, account levels below player names and the active shortcut at the top right](docs/images/overlay.png)
 
 ## Architecture

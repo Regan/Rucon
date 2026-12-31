@@ -19,6 +19,7 @@ gpui.workspace = true
 gpui_platform.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tray-icon.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

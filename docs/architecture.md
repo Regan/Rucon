@@ -207,6 +207,7 @@ Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log time
 | [`config.rs`](../crates/rucon-riot/src/config.rs) | Centralized `RiotConfig` timing/rate-limit/concurrency parameters and injectable `AppPaths`. |
 | [`error.rs`](../crates/rucon-riot/src/error.rs) | Structured `RiotError` enum mapping cleanly to domain `Connection` status. |
 | [`transport/lockfile.rs`](../crates/rucon-riot/src/transport/lockfile.rs) | Riot Client lockfile parser and Basic auth header builder. |
+| [`transport/api.rs`](../crates/rucon-riot/src/transport/api.rs) | Object-safe `RiotApi` trait seam and `ApiMatchProvider` enabling offline unit testing of `LiveSession`, `CareerService`, and `MatchHistoryService`. |
 | [`transport/client.rs`](../crates/rucon-riot/src/transport/client.rs) | `RiotClient` (`127.0.0.1` self-signed TLS + platform TLS for `pd`/`glz`/`shared`, transparent 400/401 token refresh). |
 | [`transport/ws.rs`](../crates/rucon-riot/src/transport/ws.rs) | `LocalWsWatcher` connecting to Riot's local WAMP WebSocket for presence and session updates. |
 | [`transport/retry.rs`](../crates/rucon-riot/src/transport/retry.rs) | Shared HTTP 429 `Retry-After` exponential backoff helper (`with_rate_limit_retry`). |
@@ -227,7 +228,8 @@ Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log time
 | [`main.rs`](../crates/rucon-app/src/main.rs) | Acquires the single-instance lock, loads settings, starts the Riot session, creates the shared store and opens the main GPUI window. |
 | [`instance.rs`](../crates/rucon-app/src/instance.rs) | Safe `File::try_lock` single-instance guard backed by `%LOCALAPPDATA%\Rucon\rucon.lock`. |
 | [`settings.rs`](../crates/rucon-app/src/settings.rs) | Atomic schema-1 persistence for `UserSettings` (`settings.json`). |
-| [`build.rs`](../crates/rucon-app/build.rs) | Build script for 30 agent portraits (`96×96`), 26 rank emblems (`64×64`), and the multi-size Windows icon (`16`/`32`/`48`/`256`). |
+| [`build.rs`](../crates/rucon-app/build.rs) | Build script for 30 agent portraits (`96×96`), 26 rank emblems (`64×64`), the `32×32` tray icon RGBA asset, and the multi-size Windows icon (`16`/`32`/`48`/`256`). |
+| [`tray.rs`](../crates/rucon-app/src/tray.rs) | `TrayController` owning the Windows system tray icon, context menu (`Open`/`Hide to Tray`, `Overlay`, `Auto-show Overlay`, `Quit Rucon`), and non-blocking async event queue. |
 | [`assets/`](../crates/rucon-app/src/assets/) | `OnceLock<Arc<Image>>` binary-searched asset decoders and GPUI vector canvases (`brand_mark`, `radar`, `party_rail`, `external_link`, `close_icon`, `arrow_left`). |
 | [`hotkey.rs`](../crates/rucon-app/src/hotkey.rs) | `GlobalHotkey` wrapping Win32 `RegisterHotKey` (`Alt+R` with automatic fallback chain) and non-blocking `set_event_handler` async wakeup. |
 | [`ui/theme.rs`](../crates/rucon-app/src/ui/theme.rs) | Semantic color tokens, non-clashing rank & party palettes, and auto-fit window/overlay layout formulas. |

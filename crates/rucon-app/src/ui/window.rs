@@ -43,7 +43,7 @@ impl TrackerWindow {
         .detach();
         let close_store = store.clone();
         window.on_window_should_close(cx, move |_, cx| {
-            close_store.update(cx, AppStore::shutdown_overlay);
+            close_store.update(cx, AppStore::on_main_window_closed);
             true
         });
         Self {
