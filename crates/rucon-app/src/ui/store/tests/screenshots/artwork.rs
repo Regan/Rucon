@@ -20,7 +20,7 @@ struct Artwork {
 pub(super) async fn render(cx: &mut AsyncApp, output: &Path) {
     let shortcut = GlobalHotkey::new().expect("Windows hotkey manager").label();
     for (name, height) in [
-        ("banner", 248.),
+        ("rucon-banner", 248.),
         ("architecture", 456.),
         ("data-flow", 456.),
         ("career-pipeline", 456.),
@@ -56,7 +56,7 @@ pub(super) async fn render(cx: &mut AsyncApp, output: &Path) {
 impl Render for Artwork {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let body = match self.name {
-            "banner" => banner(self.shortcut),
+            "rucon-banner" => banner(self.shortcut),
             "architecture" => diagram(
                 "Workspace dependencies",
                 [

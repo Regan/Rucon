@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/banner.png" alt="Rucon for VALORANT on Windows. Alt+T is the default overlay shortcut." width="100%" />
+<img src="docs/images/rucon-banner.png" alt="Rucon for VALORANT on Windows. Alt+T is the default overlay shortcut." width="100%" />
 
 <h1>Rucon · VALORANT match tracker and overlay</h1>
 
