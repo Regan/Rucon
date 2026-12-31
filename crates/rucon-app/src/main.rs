@@ -15,7 +15,7 @@ use settings::SettingsStore;
 use ui::AppStore;
 
 fn main() {
-    let _instance = match instance::acquire() {
+    let _instance = match instance::acquire(tray::request_open) {
         AcquireResult::Primary(guard) => guard,
         AcquireResult::AlreadyRunning => return,
     };

@@ -58,12 +58,10 @@ fn draw_dashed(window: &mut Window, bounds: Bounds<Pixels>, x: f32, y0: f32, y1:
 }
 
 fn draw_dot(window: &mut Window, bounds: Bounds<Pixels>, cx: f32, cy: f32, r: f32, color: u32) {
-    let points: Vec<(f32, f32)> = (0..12)
-        .map(|i| {
-            let a = TAU * i as f32 / 12.0;
-            (cx + r * a.cos(), cy + r * a.sin())
-        })
-        .collect();
+    let points: [(f32, f32); 12] = std::array::from_fn(|i| {
+        let a = TAU * i as f32 / 12.0;
+        (cx + r * a.cos(), cy + r * a.sin())
+    });
     draw(window, bounds, &points, 0., color);
 }
 
@@ -205,9 +203,8 @@ pub(crate) fn radar() -> impl IntoElement {
                 );
             }
             for radius in [24., 47., 70.] {
-                let points = (0..=120)
-                    .map(|i| pos(radius, i as f32 / 120.))
-                    .collect::<Vec<_>>();
+                let points: [(f32, f32); 121] =
+                    std::array::from_fn(|i| pos(radius, i as f32 / 120.));
                 draw(w, b, &points, 1., 0x2a3947);
             }
             for i in 0..60 {
@@ -234,12 +231,10 @@ pub(crate) fn radar() -> impl IntoElement {
                 (122., 106., 3., 0x647989),
                 (171., 133., 2., 0x647989),
             ] {
-                let points = (0..24)
-                    .map(|i| {
-                        let a = TAU * i as f32 / 24.;
-                        (x + r * a.cos(), y + r * a.sin())
-                    })
-                    .collect::<Vec<_>>();
+                let points: [(f32, f32); 24] = std::array::from_fn(|i| {
+                    let a = TAU * i as f32 / 24.;
+                    (x + r * a.cos(), y + r * a.sin())
+                });
                 draw(w, b, &points, 0., c);
             }
         },

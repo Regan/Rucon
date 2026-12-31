@@ -48,6 +48,11 @@ fn push_action(action: TrayAction) {
     }
 }
 
+/// Signals the running instance to open or focus its main window (e.g. on relaunch).
+pub(crate) fn request_open() {
+    push_action(TrayAction::OpenOrFocus);
+}
+
 fn install_handlers() {
     static INSTALLED: OnceLock<()> = OnceLock::new();
     INSTALLED.get_or_init(|| {

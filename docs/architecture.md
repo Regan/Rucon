@@ -168,7 +168,7 @@ While connected, the watcher prefers the active account’s regional `GameUserSe
 | `matches.json` | Per-player combat summaries and party identifiers shared by multiple players | Up to 500 matches on disk, saved in oldest-first LRU order (legacy maps still load). The service saves after 20 new entries, when the detail queue drains, and on shutdown. |
 | `history.json` | Personal post-game scoreboards, including resolved player names, optional account levels and ranks | Up to 30 entries on disk, newest first. A history refresh requests up to 12 recent matches. |
 | `settings.json` | Persisted user preferences (`auto_show_overlay`) | Schema version 1, updated atomically on change. |
-| `rucon.lock` | Exclusive single-instance OS file lock | Held for the lifetime of the primary `rucon.exe` process. |
+| `rucon.lock` / `rucon.wake` | Exclusive single-instance OS file lock and sibling loopback wakeup endpoint (`<port>:<nonce>`) | Held for the lifetime of the primary `rucon.exe` process so a second launch focuses the running window. |
 
 The in-memory match cache evicts the least recently used record when full. A pair index counts shared parties across retained matches. Removing a match decrements its counts. Grouping honors conflicting live party IDs even when historical links include a third player. Names, ranks and career records each have a 1,000-entry budget. Personal history checks the local player ID before reusing cached scoreboards.
 
@@ -226,7 +226,7 @@ Set [`RUCON_DIAGNOSTICS=1`](../crates/rucon-riot/src/diagnostics.rs) to log time
 | Module | Responsibility |
 |---|---|
 | [`main.rs`](../crates/rucon-app/src/main.rs) | Acquires the single-instance lock, loads settings, starts the Riot session, creates the shared store and opens the main GPUI window. |
-| [`instance.rs`](../crates/rucon-app/src/instance.rs) | Safe `File::try_lock` single-instance guard backed by `%LOCALAPPDATA%\Rucon\rucon.lock`. |
+| [`instance.rs`](../crates/rucon-app/src/instance.rs) | Safe `File::try_lock` single-instance guard (`rucon.lock`) with loopback wake-to-focus signaling (`rucon.wake`). |
 | [`settings.rs`](../crates/rucon-app/src/settings.rs) | Atomic schema-1 persistence for `UserSettings` (`settings.json`). |
 | [`build.rs`](../crates/rucon-app/build.rs) | Build script for 30 agent portraits (`96×96`), 26 rank emblems (`64×64`), the `32×32` tray icon RGBA asset, and the multi-size Windows icon (`16`/`32`/`48`/`256`). |
 | [`tray.rs`](../crates/rucon-app/src/tray.rs) | `TrayController` owning the Windows system tray icon, context menu (`Open`/`Hide to Tray`, `Overlay`, `Auto-show Overlay`, `Quit Rucon`), and non-blocking async event queue. |

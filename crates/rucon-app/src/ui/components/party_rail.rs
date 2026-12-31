@@ -117,14 +117,18 @@ pub(crate) fn party_cell(id: impl Into<ElementId>, data: PartyCellData, height: 
     let Some((party_id, size)) = data.member_group else {
         return rail.into_any_element();
     };
-    let title: SharedString = format!("Party {}", usize::from(party_id) + 1).into();
-    let detail: SharedString = format!("{size} players queued together").into();
     div()
         .id(id)
         .w(px(16.))
         .h(px(height))
         .flex_shrink_0()
-        .tooltip(move |_, cx| tooltip_view(title.clone(), detail.clone(), cx))
+        .tooltip(move |_, cx| {
+            tooltip_view(
+                format!("Party {}", usize::from(party_id) + 1),
+                format!("{size} players queued together"),
+                cx,
+            )
+        })
         .child(rail)
         .into_any_element()
 }

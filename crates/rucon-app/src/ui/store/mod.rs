@@ -88,17 +88,15 @@ impl AppStore {
 
         let tray = TrayController::new(initial_settings.auto_show_overlay);
         let close_to_tray = tray.is_some();
-        let tray_task = tray.as_ref().map(|_| {
-            cx.spawn(async move |this, cx| {
-                loop {
-                    let action = tray::next_action().await;
-                    let alive = this.update(cx, |store, cx| store.handle_tray_action(action, cx));
-                    if alive.is_err() {
-                        break;
-                    }
+        let tray_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let action = tray::next_action().await;
+                let alive = this.update(cx, |store, cx| store.handle_tray_action(action, cx));
+                if alive.is_err() {
+                    break;
                 }
-            })
-        });
+            }
+        }));
 
         Self {
             tracker,
