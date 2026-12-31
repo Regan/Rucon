@@ -29,8 +29,14 @@ struct FakeState {
 struct FakeRiotApi {
     state: std::sync::Mutex<FakeState>,
     core_fetches: AtomicUsize,
+    id_fetches: AtomicUsize,
     name_fetches: AtomicUsize,
     party_fetches: AtomicUsize,
+    scripted_history: AtomicBool,
+    list_fetches: AtomicUsize,
+    first_fetches: AtomicUsize,
+    retry_fetches: AtomicUsize,
+    catalog_gate: std::sync::Mutex<Option<Receiver<()>>>,
 }
 
 impl FakeRiotApi {
@@ -38,8 +44,14 @@ impl FakeRiotApi {
         Arc::new(Self {
             state: std::sync::Mutex::new(state),
             core_fetches: AtomicUsize::new(0),
+            id_fetches: AtomicUsize::new(0),
             name_fetches: AtomicUsize::new(0),
             party_fetches: AtomicUsize::new(0),
+            scripted_history: AtomicBool::new(false),
+            list_fetches: AtomicUsize::new(0),
+            first_fetches: AtomicUsize::new(0),
+            retry_fetches: AtomicUsize::new(0),
+            catalog_gate: Default::default(),
         })
     }
 }
@@ -86,7 +98,7 @@ impl RiotApi for FakeRiotApi {
         Ok(serde_json::from_str(&json).unwrap())
     }
     fn core_match_id(&self, _: &str) -> Result<MatchRef> {
-        self.core_fetches.fetch_add(1, Ordering::SeqCst);
+        self.id_fetches.fetch_add(1, Ordering::SeqCst);
         let id = self
             .state
             .lock()
@@ -97,6 +109,7 @@ impl RiotApi for FakeRiotApi {
         Ok(serde_json::from_str(&format!(r#"{{"MatchID":"{id}"}}"#)).unwrap())
     }
     fn core_match(&self, _: &str) -> Result<CoreGameMatch> {
+        self.core_fetches.fetch_add(1, Ordering::SeqCst);
         let json = self
             .state
             .lock()
@@ -136,16 +149,45 @@ impl RiotApi for FakeRiotApi {
     fn content(&self) -> Result<ContentResponse> {
         Ok(ContentResponse { seasons: vec![] })
     }
-    fn match_history(&self, _: &str, _: usize, _: Option<&str>) -> Result<MatchHistoryResponse> {
-        Ok(MatchHistoryResponse { history: vec![] })
+    fn match_history(
+        &self,
+        id: &str,
+        limit: usize,
+        queue: Option<&str>,
+    ) -> Result<MatchHistoryResponse> {
+        if id == "me" && self.scripted_history.load(Ordering::SeqCst) {
+            assert_eq!(limit, rucon_core::HISTORY_LIMIT);
+            assert_eq!(queue, Some("competitive"));
+            self.list_fetches.fetch_add(1, Ordering::SeqCst);
+            return Ok(serde_json::from_str(r#"{"Subject":"me","History":[{"MatchID":"first","QueueID":"competitive"},{"MatchID":"retry","QueueID":"competitive"}]}"#).unwrap());
+        }
+        Ok(serde_json::from_str(r#"{"History":[]}"#).unwrap())
     }
-    fn match_details(&self, _: &str) -> Result<MatchDetailsResponse> {
-        Err(RiotError::NotFound)
+    fn match_details(&self, id: &str) -> Result<MatchDetailsResponse> {
+        match id {
+            "first" => {
+                self.first_fetches.fetch_add(1, Ordering::SeqCst);
+            }
+            "retry" => {
+                if self.retry_fetches.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Err(RiotError::Http("interrupted".into()));
+                }
+            }
+            _ => return Err(RiotError::NotFound),
+        }
+        Ok(serde_json::from_value(serde_json::json!({
+            "matchInfo":{"matchId":id,"queueID":"competitive"},
+            "players":[{"subject":"me","teamId":"Blue","stats":{"roundsPlayed":12,"kills":7,"deaths":4,"score":2200,"assists":2}}],
+            "teams":[{"teamId":"Blue","won":true,"roundsWon":12}]
+        })).unwrap())
     }
     fn competitive_updates(&self, _: &str, _: usize) -> Result<CompetitiveUpdates> {
         Err(RiotError::NotFound)
     }
     fn catalog_agents(&self) -> Option<HashMap<String, String>> {
+        if let Some(rx) = self.catalog_gate.lock().unwrap().take() {
+            rx.recv_timeout(Duration::from_secs(4)).unwrap();
+        }
         Some(HashMap::from([("jett-id".into(), "Jett".into())]))
     }
     fn catalog_maps(&self) -> Option<HashMap<String, String>> {
@@ -283,7 +325,9 @@ fn live_session_transitions_pregame_incognito_core_cache_menus_and_game_closed()
         pregame_json: Some(pregame_json(true)),
         core_id: Some("core-1".into()),
         core_json: Some(core_json("/Game/Maps/Ascent/Ascent")),
-        party_json: Some(r#"{"Members":[{"Subject":"me"},{"Subject":"duo"}]}"#.into()),
+        party_json: Some(
+            r#"{"ID":"party-1","Members":[{"Subject":"me"},{"Subject":"duo"}]}"#.into(),
+        ),
         names: vec![
             ("me".into(), "Me".into(), "001".into()),
             ("ally-1".into(), "Ally".into(), "002".into()),
@@ -320,6 +364,57 @@ fn live_session_transitions_pregame_incognito_core_cache_menus_and_game_closed()
     assert!(ally.hidden);
     assert_eq!(ally.riot_id, None);
     assert!(api.party_fetches.load(Ordering::SeqCst) >= 1);
+    for (party, hidden) in [
+        (r#"{"ID":"party-1","Members":[{"Subject":"me"}]}"#, true),
+        (r#"{"ID":"party-1","Members":[{"Subject":"duo"}]}"#, true),
+        (
+            r#"{"ID":"other","Members":[{"Subject":"me"},{"Subject":"duo"}]}"#,
+            true,
+        ),
+        (
+            r#"{"ID":"party-1","Members":[{"Subject":"me"},{"Subject":"duo"}]}"#,
+            false,
+        ),
+    ] {
+        api.state.lock().unwrap().party_json = Some(party.into());
+        session.party_refresh_at = Instant::now();
+        session.next_fetch = Instant::now();
+        session.tick(false).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while session.party_pending.is_some() {
+            wake_rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            session.tick(false).unwrap();
+        }
+        let snapshot = session.build_match();
+        let duo = snapshot.players.iter().find(|p| p.puuid == "duo").unwrap();
+        assert_eq!(duo.hidden, hidden);
+        assert_eq!(duo.visible_riot_id().is_none(), hidden);
+    }
+
+    // A dropped receiver cannot grant visibility after a newer party arrived.
+    let (stale_tx, stale_rx) = channel();
+    session.party_pending = Some(stale_rx);
+    api.state.lock().unwrap().presences_json = presence_json(
+        "PREGAME",
+        "/Game/Maps/Ascent/Ascent",
+        "competitive",
+        "party-2",
+        [0, 0],
+    );
+    session.next_fetch = Instant::now();
+    let snapshot = session.tick(false).unwrap().unwrap();
+    assert!(
+        snapshot
+            .players
+            .iter()
+            .find(|p| p.puuid == "duo")
+            .unwrap()
+            .tracker_url()
+            .is_none()
+    );
+    assert!(stale_tx.send(None).is_err());
 
     // 3. Mid-select incognito toggle false -> ally-1's name is now fetched and displayed.
     api.state.lock().unwrap().pregame_json = Some(pregame_json(false));
@@ -346,6 +441,18 @@ fn live_session_transitions_pregame_incognito_core_cache_menus_and_game_closed()
     });
     assert_eq!(live0.score, Some([0, 0]));
     let fetches_after_enter = api.core_fetches.load(Ordering::SeqCst);
+    let ids = api.id_fetches.load(Ordering::SeqCst);
+    let fresh = Catalog::persist(
+        &dir.join("changed.json"),
+        HashMap::from([("jett-id".into(), "Fresh".into())]),
+        HashMap::new(),
+        "v".into(),
+    )
+    .unwrap();
+    *session.catalog.write().unwrap() = Arc::new(fresh);
+    let refreshed = session.tick(true).unwrap().unwrap();
+    assert!(refreshed.players.iter().all(|p| p.agent == "Fresh"));
+    assert_eq!(api.core_fetches.load(Ordering::SeqCst), fetches_after_enter);
 
     api.state.lock().unwrap().presences_json = presence_json(
         "INGAME",
@@ -355,15 +462,39 @@ fn live_session_transitions_pregame_incognito_core_cache_menus_and_game_closed()
         [3, 2],
     );
     session.next_fetch = Instant::now();
-    let live_score = session.tick(true).unwrap().unwrap();
+    let live_score = session.tick(false).unwrap().unwrap();
     assert_eq!(live_score.score, Some([3, 2]));
+    assert_eq!(api.id_fetches.load(Ordering::SeqCst), ids);
     assert_eq!(
         api.core_fetches.load(Ordering::SeqCst),
         fetches_after_enter,
         "CoreCache should serve score updates without refetching /core-game"
     );
 
-    // Score reset to [0,0] after rounds played invalidates CoreCache.
+    // Finish pending lookups before testing an isolated score-only wake.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while session.names_pending.is_some() || session.party_pending.is_some() {
+        wake_rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        session.tick(true).unwrap();
+    }
+    let before = session.projection.clone();
+    let calls = api.party_fetches.load(Ordering::SeqCst);
+    api.state.lock().unwrap().presences_json = presence_json(
+        "INGAME",
+        "/Game/Maps/Ascent/Ascent",
+        "competitive",
+        "party-1",
+        [4, 2],
+    );
+    session.next_fetch = Instant::now();
+    let updated = session.tick(false).unwrap().unwrap();
+    assert_eq!(updated.score, Some([4, 2]));
+    assert!(Arc::ptr_eq(&before.players, &updated.players));
+    assert_eq!(api.party_fetches.load(Ordering::SeqCst), calls);
+
+    // A same-ID score correction only needs the lightweight player endpoint.
     api.state.lock().unwrap().presences_json = presence_json(
         "INGAME",
         "/Game/Maps/Ascent/Ascent",
@@ -373,10 +504,33 @@ fn live_session_transitions_pregame_incognito_core_cache_menus_and_game_closed()
     );
     session.next_fetch = Instant::now();
     let _ = session.tick(true).unwrap().unwrap();
+    assert_eq!(api.core_fetches.load(Ordering::SeqCst), fetches_after_enter);
+    assert_eq!(api.id_fetches.load(Ordering::SeqCst), ids + 1);
+    // Missed the intervening menu, select and opening 0-0 frame.
+    for (score, id) in [([3, 4], "core-1"), ([1, 0], "core-2")] {
+        {
+            let mut state = api.state.lock().unwrap();
+            state.core_id = Some(id.into());
+            state.presences_json = presence_json(
+                "INGAME",
+                "/Game/Maps/Ascent/Ascent",
+                "competitive",
+                "party-1",
+                score,
+            );
+        }
+        session.next_fetch = Instant::now();
+        session.tick(false).unwrap();
+        assert_eq!(session.roster.match_id, id);
+    }
     assert_eq!(
         api.core_fetches.load(Ordering::SeqCst),
         fetches_after_enter + 1
     );
+    session.cfg.identity_refresh = Duration::ZERO;
+    session.next_fetch = Instant::now();
+    session.tick(false).unwrap();
+    assert_eq!(api.id_fetches.load(Ordering::SeqCst), ids + 3);
 
     // Map change invalidates CoreCache.
     {
@@ -388,6 +542,7 @@ fn live_session_transitions_pregame_incognito_core_cache_menus_and_game_closed()
             "party-1",
             [1, 0],
         );
+        s.core_id = Some("core-3".into());
         s.core_json = Some(core_json("/Game/Maps/Bind/Bind"));
     }
     session.next_fetch = Instant::now();
@@ -413,6 +568,77 @@ fn live_session_transitions_pregame_incognito_core_cache_menus_and_game_closed()
     session.next_fetch = Instant::now();
     assert!(matches!(session.tick(true), Err(RiotError::GameClosed)));
 
+    drop(session);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn real_wakes_restore_catalog_and_retry_only_the_missing_detail_during_a_quiet_game() {
+    let (dir, paths) = temp_paths("quiet");
+    let cfg = RiotConfig {
+        career_retry: Duration::from_millis(90),
+        detail_backoff: Duration::from_millis(5),
+        detail_pace: Duration::ZERO,
+        live_poll: Duration::from_secs(30),
+        wake_delay: Duration::from_millis(1),
+        ..Default::default()
+    };
+    let api = FakeRiotApi::new(FakeState {
+        game_running: true,
+        presences_json: presence_json(
+            "INGAME",
+            "/Game/Maps/Ascent/Ascent",
+            "competitive",
+            "",
+            [2, 1],
+        ),
+        pregame_id: None,
+        pregame_json: None,
+        core_id: Some("current".into()),
+        core_json: Some(core_json("/Game/Maps/Ascent/Ascent")),
+        party_json: None,
+        names: vec![("me".into(), "You".into(), "001".into())],
+    });
+    api.scripted_history.store(true, Ordering::SeqCst);
+    let (release, blocked) = channel();
+    *api.catalog_gate.lock().unwrap() = Some(blocked);
+    let (wake, rx) = channel();
+    let mut session = LiveSession::new(api.clone(), paths, cfg, wake);
+    let first = session.tick(true).unwrap().unwrap();
+    assert!(first.players[0].agent.is_empty());
+    release.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut saw_partial = false;
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "recovery missed its scheduled wake"
+        );
+        let changed = crate::wait_or_wake(
+            &rx,
+            session.time_until_fetch().min(Duration::from_millis(300)),
+            cfg.wake_delay,
+        );
+        if !changed && !session.fetch_due() {
+            continue;
+        }
+        let Some(game) = session.tick(changed).unwrap() else {
+            continue;
+        };
+        let me = game.players.iter().find(|p| p.local).unwrap();
+        if let rucon_core::Stats::Ready(stats) = me.stats {
+            saw_partial |= stats.games == 1;
+            if stats.games == 2 && me.agent == "Jett" {
+                assert!(game.players.iter().any(|p| !p.local && p.name_unavailable));
+                break;
+            }
+        }
+    }
+    assert!(saw_partial);
+    assert_eq!(api.list_fetches.load(Ordering::SeqCst), 1);
+    assert_eq!(api.first_fetches.load(Ordering::SeqCst), 1);
+    assert_eq!(api.retry_fetches.load(Ordering::SeqCst), 2);
+    assert_eq!(api.core_fetches.load(Ordering::SeqCst), 1);
     drop(session);
     let _ = std::fs::remove_dir_all(dir);
 }

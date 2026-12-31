@@ -70,6 +70,7 @@ impl RiotApi for RiotClient {
     }
 
     fn presences(&self) -> Result<PresenceList> {
+        self.check_account()?;
         match self.local("/chat/v4/presences") {
             Err(RiotError::NotFound) => Ok(PresenceList::default()),
             Err(RiotError::Http(_)) => Err(RiotError::ClientClosed),

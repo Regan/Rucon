@@ -133,6 +133,8 @@ pub struct Player {
     pub teammate: bool,
     pub locked: bool,
     pub hidden: bool,
+    /// A successful name lookup omitted this player.
+    pub name_unavailable: bool,
     /// Shared group ID for players queued together (only set for parties of 2+).
     pub party: Option<u8>,
     pub rank: Option<RankTier>,
@@ -164,7 +166,7 @@ pub struct Match {
     pub map: String,
     /// Live round score as `[your team, opponents]` (or `[your kills, leader kills]` in FFA).
     pub score: Option<[u16; 2]>,
-    pub players: Vec<Player>,
+    pub players: std::sync::Arc<[Player]>,
 }
 
 impl Match {

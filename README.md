@@ -75,9 +75,9 @@ The sample can be smaller while results load or if a player has fewer eligible m
 
 ## Match history
 
-Open **Match History** to see up to 10 matches at a time. When more matches are available, use the mouse wheel or drag the scrollbar on the right to see older results. **Refresh** checks up to 12 of your most recent matches across queues. Rucon keeps up to 30 scoreboards [on disk](docs/architecture.md#local-storage).
+Open **Match History** to see up to 10 matches at a time. When more matches are available, use the mouse wheel or drag the scrollbar on the right to see older results. **Refresh** checks up to 12 of your most recent matches across queues. Rucon keeps up to 30 scoreboards [on disk](docs/architecture.md#local-storage). If a refresh fails, the available cards stay open. Use **Refresh** to try again.
 
-For Competitive matches, look under the score for your **RR change**. Green **+18 RR** means you gained 18 points. Red **-14 RR** means you lost 14. Rucon shows **0 RR** when your rating stayed the same and leaves the change blank if VALORANT has no result for that match. The RR beside your rank shows your current rating.
+For Competitive matches, look under the score for your **RR change**. Green **+18 RR** means you gained 18 points. Red **-14 RR** means you lost 14. Rucon shows **0 RR** when your rating stayed the same and leaves the change blank if VALORANT has no result for that match. Rucon keeps the rank recorded for that match. The RR beside it is your current rating and only appears when the ranks match.
 
 Click a match to see kills, deaths, assists and average damage per round. The scoreboard shows the account level recorded for that match when available. It can differ from the player’s current level. Click **Back** to return to the same place in the list.
 
@@ -118,6 +118,7 @@ Background workers load VALORANT data while the desktop window and overlay displ
 | [`crates/rucon-app`](crates/rucon-app) | `rucon` | Builds `rucon.exe`, renders the GPUI windows and embeds portraits and rank icons. |
 | [`crates/rucon-core`](crates/rucon-core) | `rucon-core` | Defines match state, stats, party grouping and overlay rules with no external dependencies. |
 | [`crates/rucon-riot`](crates/rucon-riot) | `rucon-riot` | Connects to the Riot Client, retrieves match data and maintains the local caches. |
+| [`crates/rucon-storage`](crates/rucon-storage) | `rucon-storage` | Saves settings and caches through a shared file replacement helper. |
 
 The [architecture guide](docs/architecture.md) covers [live updates](docs/architecture.md#live-updates), [career stats](docs/architecture.md#career-stats), [shared requests](docs/architecture.md#shared-match-requests) and [module ownership](docs/architecture.md#module-index).
 
@@ -218,7 +219,7 @@ Rucon leaves the level off when VALORANT marks it hidden or supplies no positive
 
 **Why does a player have a rank but no stats?**
 
-Rank and match history load separately. If Rucon reports no recent matches, it found no eligible results for the displayed queue. “Career unavailable” means Rucon could not retrieve the data. A partial sample can still appear if some records are unavailable.
+Rank and match history load separately. Rucon can show a partial sample while it retries missing records. If Rucon reports no recent matches, it found no eligible results for the displayed queue. “Career unavailable” means Rucon could not retrieve the data. A partial sample can still appear if some records are unavailable.
 
 **Where does Rucon store data?**
 

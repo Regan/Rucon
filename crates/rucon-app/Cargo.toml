@@ -15,6 +15,7 @@ workspace = true
 
 [dependencies]
 rucon-core.workspace = true
+rucon-storage.workspace = true
 rucon-riot.workspace = true
 global-hotkey.workspace = true
 gpui.workspace = true

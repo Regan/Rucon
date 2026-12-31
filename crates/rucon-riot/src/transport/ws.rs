@@ -141,6 +141,9 @@ fn run_loop(
             reported_connect_failure = false;
             epoch.fetch_add(1, Ordering::AcqRel);
             connected.store(true, Ordering::Release);
+            if !dirty.swap(true, Ordering::AcqRel) {
+                let _ = wake.send(crate::Wake::Live);
+            }
             loop {
                 if stop.load(Ordering::Acquire) {
                     let _ = socket.close(None);
@@ -241,7 +244,7 @@ fn connect(
 
 /// Checks whether a WAMP message is a relevant Riot presence or session event.
 fn is_relevant_wamp_event(raw: &str, tracked: &[String]) -> bool {
-    if !raw.starts_with("[8,") || (!raw.contains(PRESENCE_EVENT) && !raw.contains(SESSION_EVENT)) {
+    if !raw.contains(PRESENCE_EVENT) && !raw.contains(SESSION_EVENT) {
         return false;
     }
     let Ok(Value::Array(parts)) = serde_json::from_str::<Value>(raw) else {
@@ -286,6 +289,14 @@ mod tests {
         let ids = ["me".to_owned(), "ally".to_owned()];
         let val_presence = r#"[8,"OnJsonApiEvent_chat_v4_presences",{"data":{"presences":[{"product":"valorant","puuid":"me"}]}}]"#;
         assert!(is_relevant_wamp_event(val_presence, &ids));
+        assert!(is_relevant_wamp_event(
+            &val_presence.replace("[8,", " [ 8 , "),
+            &ids
+        ));
+        assert!(!is_relevant_wamp_event(
+            &val_presence.replace("[8,", "[5,"),
+            &ids
+        ));
         assert!(!is_relevant_wamp_event(
             &val_presence.replace("me", "other"),
             &ids

@@ -4537,7 +4537,7 @@ dependencies = [
 
 [[package]]
 name = "rucon"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "global-hotkey",
  "gpui",
@@ -4545,6 +4545,7 @@ dependencies = [
  "image",
  "rucon-core",
  "rucon-riot",
+ "rucon-storage",
  "serde",
  "serde_json",
  "tray-icon",
@@ -4552,21 +4553,26 @@ dependencies = [
 
 [[package]]
 name = "rucon-core"
-version = "0.5.1"
+version = "0.5.2"
 
 [[package]]
 name = "rucon-riot"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "base64",
  "native-tls",
  "notify",
  "rucon-core",
+ "rucon-storage",
  "serde",
  "serde_json",
  "tungstenite",
  "ureq",
 ]
+
+[[package]]
+name = "rucon-storage"
+version = "0.5.2"
 
 [[package]]
 name = "rustc-demangle"

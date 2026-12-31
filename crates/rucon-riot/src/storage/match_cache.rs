@@ -168,11 +168,37 @@ fn shared_parties(mut parties: HashMap<Arc<str>, Arc<str>>) -> HashMap<Arc<str>,
     parties
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
 enum StoredMatches {
     Ordered(Vec<(String, DiskMatch)>),
     LegacyMap(HashMap<String, DiskMatch>),
+}
+
+// Dispatch on the JSON container without buffering an untagged intermediate tree.
+impl<'de> Deserialize<'de> for StoredMatches {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Matches;
+        impl<'de> serde::de::Visitor<'de> for Matches {
+            type Value = StoredMatches;
+            fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                fmt.write_str("an ordered list of matches or a legacy match map")
+            }
+            fn visit_seq<S: serde::de::SeqAccess<'de>>(
+                self,
+                seq: S,
+            ) -> Result<Self::Value, S::Error> {
+                Vec::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))
+                    .map(StoredMatches::Ordered)
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                HashMap::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(StoredMatches::LegacyMap)
+            }
+        }
+        deserializer.deserialize_any(Matches)
+    }
 }
 
 /// Persists `CachedMatch` entries to a JSON file with a configurable capacity cap,
@@ -237,7 +263,7 @@ impl MatchCacheStorage {
             .collect()
     }
 
-    pub(crate) fn save(&self, matches: &[(String, Arc<CachedMatch>)]) {
+    pub(crate) fn save(&self, matches: &[(String, Arc<CachedMatch>)]) -> bool {
         let skip = matches.len().saturating_sub(self.max_entries);
         let disk: Vec<(&str, MatchRef<'_>)> = matches
             .iter()
@@ -252,7 +278,7 @@ impl MatchCacheStorage {
                 )
             })
             .collect();
-        super::write_json_atomic(&self.path, &disk);
+        super::write_json_atomic(&self.path, &disk)
     }
 }
 

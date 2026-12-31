@@ -2,10 +2,13 @@
 
 use crate::domain::{HistoryState, Match};
 
-/// Blocking event stream delivering immutable state snapshots from an adapter.
+/// Single-consumer event stream delivering immutable state snapshots from an adapter.
 pub trait MatchEvents: Send + 'static {
     /// Blocks until a newer snapshot is available, returning `None` when closed.
     fn next_update(&mut self) -> Option<Update>;
+
+    /// Registers the current task for the next snapshot or a clean shutdown.
+    fn poll_update(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Update>>;
 }
 
 /// Non-blocking outbound command port sent from the UI to the background adapter.

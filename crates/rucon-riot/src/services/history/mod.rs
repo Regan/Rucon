@@ -97,7 +97,15 @@ impl MatchHistoryService {
                     .iter()
                     .any(|p| p.local && p.puuid == client.puuid())
             })
-            .map(|(id, e)| (id, Arc::new(e)))
+            .map(|(id, mut e)| {
+                // A persisted RR may belong to a different act or rank. Rehydrate
+                // current ratings from this session, retaining signed match deltas.
+                e.local_rr = None;
+                for player in &mut e.players {
+                    player.rr = None;
+                }
+                (id, Arc::new(e))
+            })
             .collect();
         let shared = Arc::new(Shared {
             pool,
@@ -134,6 +142,7 @@ impl MatchHistoryService {
 
     pub(crate) fn cancel(&self) {
         self.cancel.cancel();
+        self.shared.matches.cancel();
         self.shared.commands.lock().unwrap().closed = true;
         self.shared.ready.notify_all();
     }
@@ -209,138 +218,159 @@ fn cached_entries_sorted(
 fn fetch_all(
     client: &Arc<dyn RiotApi>,
     names: &NameDirectory,
-    ranks: &RankDirectory,
+    ranks: &Arc<RankDirectory>,
     shared: &Shared,
     cfg: RiotConfig,
     cancel: &CancelToken,
     wake: &Sender<crate::Wake>,
 ) {
     let existing = {
-        let current = shared.state.lock().unwrap().entries().to_vec();
-        if current.is_empty() {
+        let current = shared.state.lock().unwrap().clone();
+        if matches!(&*current, HistoryState::Idle) {
             cached_entries_sorted(&shared.cache.lock().unwrap(), cfg.history_list_limit)
         } else {
-            current
+            current.entries().to_vec()
         }
     };
     publish_state(shared, HistoryState::Loading(existing.clone()), wake);
 
-    // Fetch the local player's current competitive rank & RR once so match cards show both.
-    let local_summary = ranks.get_or_fetch(client.as_ref(), client.puuid());
-
     let list = with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, cancel, || {
         client.match_history(client.puuid(), cfg.history_list_limit, None)
     });
-    let ids: Vec<String> = match list {
-        Ok(list) => list
-            .history
-            .into_iter()
-            .take(cfg.history_list_limit)
-            .map(|e| e.match_id)
-            .collect(),
-        Err(e) => {
-            if existing.is_empty() {
-                publish_state(shared, HistoryState::Error(e.to_string()), wake);
-            } else {
-                publish_state(shared, HistoryState::Ready(existing), wake);
-            }
+    let list = match list {
+        Ok(list) => list,
+        Err(error) => {
+            publish_state(shared, interrupted_history(existing, &error), wake);
             return;
         }
     };
-
-    let catalog = Arc::clone(&*shared.catalog.read().unwrap());
-    let mut entries = Vec::with_capacity(ids.len());
+    let new_competitive = list
+        .history
+        .iter()
+        .find(|item| item.queue_id.eq_ignore_ascii_case("competitive"))
+        .is_some_and(|item| {
+            !existing.is_empty() && !existing.iter().any(|e| e.match_id == item.match_id)
+        });
+    let ids: Vec<_> = list
+        .history
+        .into_iter()
+        .take(cfg.history_list_limit)
+        .map(|item| item.match_id)
+        .collect();
+    if ids.is_empty() {
+        publish_state(shared, HistoryState::Ready(Vec::new()), wake);
+        return;
+    }
+    let mut slots = reconcile(&ids, &existing, &shared.cache.lock().unwrap());
+    let available =
+        |slots: &[Option<Arc<HistoryEntry>>]| slots.iter().flatten().cloned().collect::<Vec<_>>();
+    let initial = available(&slots);
+    if initial != existing {
+        publish_state(shared, HistoryState::Loading(initial), wake);
+    }
+    // The history thread can publish cards while the background pool refreshes MMR.
+    let (tx, rx) = mpsc::channel();
+    {
+        let (client, ranks) = (client.clone(), ranks.clone());
+        shared.pool.submit(move || {
+            let summary = ranks.history_rank(client.as_ref(), client.puuid(), new_competitive);
+            let _ = tx.send(summary);
+        });
+    }
+    let mut interrupted = None;
     let mut cache_dirty = false;
-    let mut interrupted = false;
-    let mut unpushed_cache_hits = false;
-
-    for id in ids {
-        if shared.commands.lock().unwrap().closed {
+    for (index, id) in ids.iter().enumerate() {
+        if cancel.is_cancelled() {
             return;
         }
-        // Keep the cached record and visible scoreboard on the same revision.
-        // Avoid cloning the entire entry when cached ranks already match.
-        let cached = shared.cache.lock().unwrap().get_mut(&id).map(|entry| {
-            let dirty = if cached_ranks_would_change(ranks, entry, local_summary) {
-                apply_cached_ranks(ranks, Arc::make_mut(entry), local_summary)
-            } else {
-                false
-            };
-            (entry.clone(), dirty)
-        });
-        if let Some((cached, dirty)) = cached {
-            cache_dirty |= dirty;
-            entries.push(cached);
-            unpushed_cache_hits = true;
+        if slots[index].is_some() {
             continue;
         }
-        if std::mem::take(&mut unpushed_cache_hits) {
-            publish_state(shared, HistoryState::Loading(entries.clone()), wake);
-        }
-
-        match shared.matches.get(&id, cfg.retry_attempts) {
-            Ok(details) => {
-                if let Some(mut entry) = build_entry(&details, client.puuid(), &catalog) {
-                    hydrate_names(client.as_ref(), names, &mut entry);
-                    apply_cached_ranks(ranks, &mut entry, local_summary);
-                    let entry = Arc::new(entry);
-                    {
-                        let mut cache = shared.cache.lock().unwrap();
-                        cache.insert(entry.match_id.clone(), entry.clone());
-                        if cache.len() > cfg.max_cached_history
-                            && let Some(oldest) =
-                                cache.values().min_by_key(|e| e.started_ms).cloned()
-                        {
-                            cache.remove(&oldest.match_id);
-                        }
-                    }
-                    cache_dirty = true;
-                    entries.push(entry);
-                    publish_state(shared, HistoryState::Loading(entries.clone()), wake);
-                }
-            }
+        let details = match shared.matches.get(id, cfg.retry_attempts) {
+            Ok(details) => details,
             Err(RiotError::NotFound) => continue,
-            Err(e) => {
-                if entries.is_empty() {
-                    let message = match e {
-                        RiotError::RateLimited(_) => {
-                            "Rate limited by Riot — try again shortly".into()
-                        }
-                        other => other.to_string(),
-                    };
-                    publish_state(shared, HistoryState::Error(message), wake);
-                    return;
+            Err(error) => {
+                let stop = matches!(
+                    error,
+                    RiotError::RateLimited(_) | RiotError::ClientClosed | RiotError::GameClosed
+                );
+                interrupted = Some(error);
+                if stop {
+                    break;
                 }
-                interrupted = true;
-                break;
+                continue;
             }
+        };
+        let catalog = shared.catalog.read().unwrap().clone();
+        if details.match_info.match_id != *id {
+            interrupted = Some(RiotError::Http("Mismatched history entry".into()));
+            continue;
+        }
+        if let Some(mut entry) = build_entry(&details, client.puuid(), &catalog) {
+            hydrate_names(client.as_ref(), names, &mut entry);
+            slots[index] = Some(Arc::new(entry));
+            cache_dirty = true;
+            publish_state(shared, HistoryState::Loading(available(&slots)), wake);
         }
     }
-
-    // Cards are already visible. Only request the local player's missing changes,
-    // once per refresh, and never follow a failed detail request with more traffic.
-    if !interrupted
-        && !shared.commands.lock().unwrap().closed
-        && fill_rr_changes(&mut entries, client.puuid(), || {
+    let mut entries = available(&slots);
+    if interrupted.is_none() && !cancel.is_cancelled() {
+        cache_dirty |= fill_rr_changes(&mut entries, client.puuid(), || {
             with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, cancel, || {
                 client.competitive_updates(client.puuid(), cfg.history_list_limit)
             })
-        })
-    {
+        });
+    }
+    let local_summary = rx.recv().ok().flatten();
+    if cancel.is_cancelled() {
+        return;
+    }
+    for entry in &mut entries {
+        cache_dirty |= apply_cached_ranks(ranks, entry, local_summary);
+    }
+    if cache_dirty {
         let mut cache = shared.cache.lock().unwrap();
         for entry in &entries {
-            if entry.local_rr_change.is_some()
-                && let Some(stored) = cache.get_mut(&entry.match_id)
-            {
-                *stored = Arc::clone(entry);
-            }
+            cache.insert(entry.match_id.clone(), entry.clone());
         }
-        cache_dirty = true;
+        while cache.len() > cfg.max_cached_history {
+            let Some(oldest) = cache.values().min_by_key(|e| e.started_ms).cloned() else {
+                break;
+            };
+            cache.remove(&oldest.match_id);
+        }
     }
-    publish_state(shared, HistoryState::Ready(entries), wake);
+    let next = match interrupted {
+        Some(error) => interrupted_history(entries, &error),
+        None => HistoryState::Ready(entries),
+    };
+    publish_state(shared, next, wake);
     if cache_dirty {
         let snapshot = shared.cache.lock().unwrap().clone();
         shared.storage.save(&snapshot);
+    }
+}
+
+fn reconcile(
+    ids: &[String],
+    previous: &[Arc<HistoryEntry>],
+    cache: &HashMap<String, Arc<HistoryEntry>>,
+) -> Vec<Option<Arc<HistoryEntry>>> {
+    ids.iter()
+        .map(|id| {
+            cache
+                .get(id)
+                .or_else(|| previous.iter().find(|e| e.match_id == *id))
+                .cloned()
+        })
+        .collect()
+}
+
+fn interrupted_history(entries: Vec<Arc<HistoryEntry>>, error: &RiotError) -> HistoryState {
+    if entries.is_empty() {
+        HistoryState::Error(error.to_string())
+    } else {
+        HistoryState::Partial(entries)
     }
 }
 
@@ -425,14 +455,20 @@ fn hydrate_match_ranks(
             let Some(cached) = cache.get_mut(match_id) else {
                 continue;
             };
+            if !cached.players.iter().any(|p| {
+                p.puuid == puuid && rank_summary_would_change(p.rank, p.rr, summary, cached.mode)
+            }) {
+                continue;
+            }
             set_player_rank(Arc::make_mut(cached), &puuid, summary);
             cached.clone()
         };
         updated = true;
         {
             let mut state = shared.state.lock().unwrap();
-            if let HistoryState::Loading(list) | HistoryState::Ready(list) =
-                Arc::make_mut(&mut state)
+            if let HistoryState::Loading(list)
+            | HistoryState::Partial(list)
+            | HistoryState::Ready(list) = Arc::make_mut(&mut state)
                 && let Some(item) = list.iter_mut().find(|e| e.match_id == match_id)
             {
                 *item = entry;
@@ -448,46 +484,43 @@ fn hydrate_match_ranks(
     }
 }
 
-fn cached_ranks_would_change(
-    ranks: &RankDirectory,
-    entry: &HistoryEntry,
-    local_summary: Option<RankSummary>,
-) -> bool {
-    if let Some(summary) = local_summary
-        && rank_summary_would_change(entry.local_rank, entry.local_rr, summary)
-    {
-        return true;
-    }
-    entry.players.iter().any(|p| {
-        let summary = if p.local {
-            local_summary
-        } else {
-            ranks.get(&p.puuid)
-        };
-        summary.is_some_and(|s| rank_summary_would_change(p.rank, p.rr, s))
-    })
-}
-
 fn apply_cached_ranks(
     ranks: &RankDirectory,
-    entry: &mut HistoryEntry,
+    entry: &mut Arc<HistoryEntry>,
     local_summary: Option<RankSummary>,
 ) -> bool {
-    let mut changed = false;
-    if let Some(summary) = local_summary {
-        changed |= apply_rank_summary(&mut entry.local_rank, &mut entry.local_rr, summary);
+    let local = local_summary
+        .filter(|s| rank_summary_would_change(entry.local_rank, entry.local_rr, *s, entry.mode));
+    let changes: Vec<_> = entry
+        .players
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let summary = if p.local {
+                local_summary
+            } else {
+                ranks.get(&p.puuid)
+            }?;
+            rank_summary_would_change(p.rank, p.rr, summary, entry.mode).then_some((i, summary))
+        })
+        .collect();
+    if local.is_none() && changes.is_empty() {
+        return false;
     }
-    for p in &mut entry.players {
-        let summary = if p.local {
-            local_summary
-        } else {
-            ranks.get(&p.puuid)
-        };
-        if let Some(summary) = summary {
-            changed |= apply_rank_summary(&mut p.rank, &mut p.rr, summary);
-        }
+    let entry = Arc::make_mut(entry);
+    if let Some(summary) = local {
+        apply_rank_summary(
+            &mut entry.local_rank,
+            &mut entry.local_rr,
+            summary,
+            entry.mode,
+        );
     }
-    changed
+    for (index, summary) in changes {
+        let player = &mut entry.players[index];
+        apply_rank_summary(&mut player.rank, &mut player.rr, summary, entry.mode);
+    }
+    true
 }
 
 fn hydrate_names(client: &dyn RiotApi, names: &NameDirectory, entry: &mut HistoryEntry) {

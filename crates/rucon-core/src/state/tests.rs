@@ -54,9 +54,7 @@ fn identical_updates_do_not_redraw() {
 fn leaving_live_clears_the_roster() {
     let mut tracker = Tracker::default();
     let mut next = update(Phase::Live);
-    std::sync::Arc::make_mut(&mut next.game)
-        .players
-        .push(crate::Player::default());
+    std::sync::Arc::make_mut(&mut next.game).players = [crate::Player::default()].into();
     tracker.receive(next);
     tracker.receive(update(Phase::Waiting));
     assert!(tracker.game().players.is_empty());
@@ -66,12 +64,11 @@ fn leaving_live_clears_the_roster() {
 fn level_changes_invalidate_the_overlay() {
     let mut tracker = Tracker::default();
     let mut next = update(Phase::Select);
-    std::sync::Arc::make_mut(&mut next.game)
-        .players
-        .push(crate::Player::default());
+    std::sync::Arc::make_mut(&mut next.game).players = [crate::Player::default()].into();
     tracker.receive(next.clone());
     let before = tracker.roster_revision();
-    std::sync::Arc::make_mut(&mut next.game).players[0].account_level = Some(127);
+    std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut next.game).players)[0]
+        .account_level = Some(127);
     assert!(tracker.receive(next));
     assert_ne!(tracker.roster_revision(), before);
 }
@@ -163,6 +160,12 @@ fn selected_match_clears_on_disconnect_or_when_dropped_from_ready_history() {
     tracker.receive(next.clone());
     tracker.dispatch(Action::OpenMatch("m1".into()));
     assert_eq!(tracker.selected_match(), Some("m1"));
+
+    let mut interrupted = next.clone();
+    interrupted.history = HistoryState::Partial(next.history.entries().to_vec()).into();
+    tracker.receive(interrupted);
+    assert_eq!(tracker.selected_match(), Some("m1"));
+    assert!(tracker.history().find("m1").is_some());
 
     // Dropped from Ready history -> cleared.
     let mut refreshed = next.clone();

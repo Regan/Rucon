@@ -91,6 +91,8 @@ pub enum HistoryState {
     #[default]
     Idle,
     Loading(Vec<Arc<HistoryEntry>>),
+    /// The refresh was interrupted. Available cards can still be inspected.
+    Partial(Vec<Arc<HistoryEntry>>),
     Ready(Vec<Arc<HistoryEntry>>),
     Error(String),
 }
@@ -99,7 +101,7 @@ impl HistoryState {
     #[must_use]
     pub fn entries(&self) -> &[Arc<HistoryEntry>] {
         match self {
-            Self::Loading(v) | Self::Ready(v) => v,
+            Self::Loading(v) | Self::Partial(v) | Self::Ready(v) => v,
             Self::Idle | Self::Error(_) => &[],
         }
     }

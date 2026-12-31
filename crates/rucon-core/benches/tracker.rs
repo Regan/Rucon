@@ -68,7 +68,7 @@ fn main() {
         })
         .collect();
     let base_match = Match {
-        players: sample_players,
+        players: sample_players.into(),
         phase: Phase::Live,
         mode: Mode::Competitive,
         score: Some([4, 3]),
@@ -102,7 +102,7 @@ fn main() {
             }));
         }
         black_box(Match {
-            players,
+            players: players.into(),
             phase: Phase::Live,
             mode: Mode::Competitive,
             ..Default::default()

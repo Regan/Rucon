@@ -1,6 +1,6 @@
 //! Translate a session's raw roster and current directory state into display rows.
 use super::LiveSession;
-use crate::dto::live::PlayerIdentity;
+use crate::{dto::live::PlayerIdentity, services::names::NameStatus};
 use rucon_core::{Match, Mode, Phase, Player, RankTier, assign_parties};
 use std::{collections::HashSet, sync::OnceLock};
 
@@ -13,7 +13,7 @@ pub(super) struct PartyMembership {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct RawPlayer {
     pub(super) puuid: std::sync::Arc<str>,
-    pub(super) agent: String,
+    pub(super) agent_id: String,
     pub(super) teammate: bool,
     pub(super) locked: bool,
     pub(super) identity: PlayerIdentity,
@@ -25,7 +25,7 @@ pub(super) struct Roster {
     pub(super) match_id: String,
     pub(super) phase: Phase,
     pub(super) mode: Mode,
-    pub(super) map: String,
+    pub(super) map_id: String,
     pub(super) score: Option<[u16; 2]>,
     pub(super) players: std::sync::Arc<[RawPlayer]>,
 }
@@ -34,11 +34,18 @@ impl LiveSession {
     pub(super) fn is_hidden(&self, p: &RawPlayer) -> bool {
         p.identity.incognito
             && p.puuid.as_ref() != self.client.puuid()
-            && !self.party.members.contains(p.puuid.as_ref())
+            && !(self.party_valid_until > std::time::Instant::now()
+                && self.party.members.contains(self.client.puuid())
+                && self.party.members.contains(p.puuid.as_ref())
+                && self
+                    .presence_parties
+                    .get(p.puuid.as_ref())
+                    .is_none_or(|id| *id == self.party.id))
     }
 
     pub(super) fn build_match(&self) -> Match {
         let r = &self.roster;
+        let catalog = self.catalog.read().unwrap().clone();
         let mut next_group = 0u8;
         let mut players = Vec::with_capacity(r.players.len());
         let teams: &[bool] = if r.mode.is_ffa() {
@@ -48,19 +55,25 @@ impl LiveSession {
         };
 
         for &ally in teams {
-            self.append_team_players(ally, &mut next_group, &mut players);
+            self.append_team_players(&catalog, ally, &mut next_group, &mut players);
         }
 
         Match {
             phase: r.phase,
             mode: r.mode,
-            map: r.map.clone(),
+            map: catalog.map(&r.map_id),
             score: r.score,
-            players,
+            players: players.into(),
         }
     }
 
-    fn append_team_players(&self, ally: bool, next_group: &mut u8, out: &mut Vec<Player>) {
+    fn append_team_players(
+        &self,
+        catalog: &crate::storage::Catalog,
+        ally: bool,
+        next_group: &mut u8,
+        out: &mut Vec<Player>,
+    ) {
         let r = &self.roster;
         let team_raw: Vec<_> = r
             .players
@@ -94,16 +107,22 @@ impl LiveSession {
             let p = team_raw[idx];
             let local = p.puuid.as_ref() == self.client.puuid();
             let hidden = self.is_hidden(p);
-            let (stats, ranks) = self.careers.get(&p.puuid, r.mode, &r.match_id);
+            let (riot_id, name_unavailable) = if hidden {
+                (None, false)
+            } else {
+                match self.names.status(&p.puuid) {
+                    NameStatus::Pending => (None, false),
+                    NameStatus::Unavailable => (None, true),
+                    NameStatus::Resolved(id) => (Some(id), false),
+                }
+            };
+            let (stats, ranks) = self.careers.snapshot(&p.puuid, r.mode);
             out.push(Player {
                 puuid: p.puuid.to_string(),
-                riot_id: if hidden {
-                    None
-                } else {
-                    self.names.get(&p.puuid)
-                },
+                riot_id,
                 account_level: p.identity.visible_level(),
-                agent: p.agent.clone(),
+                agent: catalog.agent(&p.agent_id),
+                name_unavailable,
                 local,
                 teammate: p.teammate,
                 locked: p.locked,

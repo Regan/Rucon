@@ -33,16 +33,16 @@ use std::{
 };
 
 /// Fetches agents, maps, and client version in parallel using scoped threads.
-fn fetch_catalog(client: &dyn RiotApi, path: &std::path::Path) -> Option<Catalog> {
+fn fetch_catalog(
+    client: &dyn RiotApi,
+    path: &std::path::Path,
+    version: Option<String>,
+) -> Option<Catalog> {
     let (agents, maps, version) = std::thread::scope(|s| {
         let a = s.spawn(|| client.catalog_agents());
         let m = s.spawn(|| client.catalog_maps());
-        let v = s.spawn(|| client.catalog_version());
-        (
-            a.join().ok().flatten(),
-            m.join().ok().flatten(),
-            v.join().ok().unwrap_or_default(),
-        )
+        let version = version.unwrap_or_else(|| client.catalog_version());
+        (a.join().ok().flatten(), m.join().ok().flatten(), version)
     });
     Catalog::persist(path, agents?, maps?, version)
 }
@@ -63,6 +63,8 @@ pub(crate) struct LiveSession {
     ws_epoch: u64,
     wake: Sender<crate::Wake>,
     party: PartyMembership,
+    party_refresh_at: Instant,
+    party_valid_until: Instant,
     party_pending: Option<Receiver<Option<Party>>>,
     names_pending: Option<Receiver<()>>,
     names_dirty: bool,
@@ -72,6 +74,7 @@ pub(crate) struct LiveSession {
     pregame_id: Option<String>,
     core: Option<CoreCache>,
     roster: Roster,
+    projection: Match,
     next_fetch: Instant,
     next_retry_check: Instant,
 }
@@ -117,22 +120,12 @@ impl LiveSession {
         );
         let pool = careers.background();
         let cached = Catalog::load_cached(&paths.catalog_cache);
-        let has_cache = !cached.is_empty();
-        let initial = if has_cache {
-            cached
-        } else {
-            fetch_catalog(client.as_ref(), &paths.catalog_cache).unwrap_or_default()
-        };
-        client.set_version(initial.version());
-        let catalog = Arc::new(RwLock::new(Arc::new(initial)));
+        // Only the client version is needed before the first authenticated request.
+        let version = cached.is_empty().then(|| client.catalog_version());
+        client.set_version(version.as_deref().unwrap_or_else(|| cached.version()));
+        let catalog = Arc::new(RwLock::new(Arc::new(cached)));
         let catalog_refreshing = Arc::new(AtomicBool::new(false));
-        {
-            let (client, ranks, wake) = (client.clone(), ranks.clone(), wake.clone());
-            pool.submit(move || {
-                ranks.warm(client.as_ref());
-                let _ = wake.send(crate::Wake::Roster);
-            });
-        }
+        careers.schedule_rank(client.puuid(), "");
         let ws = LocalWsWatcher::start(
             client.puuid().to_owned(),
             client.local_port(),
@@ -178,6 +171,8 @@ impl LiveSession {
             ws_epoch,
             wake,
             party: Default::default(),
+            party_refresh_at: Instant::now(),
+            party_valid_until: Instant::now(),
             party_pending: None,
             names_pending: None,
             names_dirty: false,
@@ -187,16 +182,15 @@ impl LiveSession {
             pregame_id: None,
             core: None,
             roster: Roster::default(),
+            projection: Match::default(),
             next_fetch: Instant::now(),
             next_retry_check: Instant::now(),
         };
-        if has_cache {
-            session.spawn_catalog_refresh();
-        }
+        session.spawn_catalog_refresh(version);
         session
     }
 
-    fn spawn_catalog_refresh(&self) {
+    fn spawn_catalog_refresh(&self, version: Option<String>) {
         if self
             .catalog_refreshing
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -217,7 +211,7 @@ impl LiveSession {
         let wake = self.wake.clone();
         self.careers.background().submit(move || {
             let _reset = reset;
-            if let Some(fresh) = fetch_catalog(client.as_ref(), &path) {
+            if let Some(fresh) = fetch_catalog(client.as_ref(), &path, version) {
                 client.set_version(fresh.version());
                 *catalog.write().unwrap() = Arc::new(fresh);
                 let _ = wake.send(crate::Wake::Roster);
@@ -246,16 +240,19 @@ impl LiveSession {
     }
 
     pub(crate) fn fetch_due(&self) -> bool {
-        self.ws.is_dirty() || Instant::now() >= self.next_fetch
+        self.ws.is_dirty() || Instant::now() >= self.next_fetch.min(self.next_retry_check)
     }
 
     pub(crate) fn time_until_fetch(&self) -> Duration {
-        self.next_fetch.saturating_duration_since(Instant::now())
+        self.next_fetch
+            .min(self.next_retry_check)
+            .saturating_duration_since(Instant::now())
     }
 
     /// Refreshes remote state when due (or immediately on a WebSocket push),
     /// then assembles the domain `Match` snapshot.
     pub(crate) fn tick(&mut self, mut changed: bool) -> Result<Option<Match>> {
+        let previous_score = self.roster.score;
         if self.ws.take_dirty() || Instant::now() >= self.next_fetch {
             let (delay, fetched_change) = self.fetch()?;
             self.next_fetch = Instant::now() + delay;
@@ -263,26 +260,41 @@ impl LiveSession {
         }
         changed |= self.update_lookups();
         if !changed && Instant::now() < self.next_retry_check {
-            return Ok(None);
+            if self.roster.score == previous_score {
+                return Ok(None);
+            }
+            self.projection.score = self.roster.score;
+            return Ok(Some(self.projection.clone()));
         }
         // Unavailable stats must still get a chance to retry during a quiet match.
-        self.next_retry_check =
-            Instant::now() + self.cfg.career_retry.min(self.cfg.career_loading_timeout);
-        Ok(Some(self.build_match()))
+        let mut check = Instant::now() + self.cfg.career_retry.min(self.cfg.career_loading_timeout);
+        for player in self.roster.players.iter() {
+            if let Some(deadline) =
+                self.careers
+                    .schedule(&player.puuid, self.roster.mode, &self.roster.match_id)
+            {
+                check = check.min(deadline);
+            }
+        }
+        self.next_retry_check = check;
+        self.projection = self.build_match();
+        Ok(Some(self.projection.clone()))
     }
 
     fn fetch(&mut self) -> Result<(Duration, bool)> {
         let ws_epoch = self.ws.epoch();
-        if ws_epoch != self.ws_epoch {
-            if self.ws_epoch > 0 {
-                self.core = None;
+        let ws_reconnected = ws_epoch != self.ws_epoch && self.ws_epoch > 0;
+        if ws_reconnected {
+            self.pregame_id = None;
+            if let Some(cache) = &mut self.core {
+                cache.require_id_check();
             }
-            self.ws_epoch = ws_epoch;
         }
+        self.ws_epoch = ws_epoch;
         if self.catalog.read().unwrap().is_empty()
             && self.catalog_at.elapsed() > self.cfg.catalog_retry
         {
-            self.spawn_catalog_refresh();
+            self.spawn_catalog_refresh(None);
             self.catalog_at = Instant::now();
         }
         let entries = self.client.presences()?;
@@ -330,14 +342,16 @@ impl LiveSession {
             }
         };
         let next = roster.unwrap_or_default();
-        if self.roster.mode != next.mode
+        let roster_changed = self.roster.match_id != next.match_id
+            || self.roster.phase != next.phase
+            || self.roster.mode != next.mode
             || self
                 .roster
                 .players
                 .iter()
                 .map(|p| &p.puuid)
-                .ne(next.players.iter().map(|p| &p.puuid))
-        {
+                .ne(next.players.iter().map(|p| &p.puuid));
+        if roster_changed {
             let previous: Vec<_> = self
                 .roster
                 .players
@@ -368,14 +382,18 @@ impl LiveSession {
             self.names_dirty = true;
             self.names_resolved = false;
         }
-        let mut changed = next != self.roster || parties != self.presence_parties;
+        let parties_changed = parties != self.presence_parties;
+        // A score update alone can reuse the projected players, including party order.
+        self.roster.score = next.score;
+        let mut changed = next != self.roster || parties_changed;
         self.presence_parties = parties;
         self.roster = next;
         let party_id = presence
             .as_ref()
             .filter(|_| self.roster.phase != Phase::Waiting)
             .map_or("", |p| p.party.as_str());
-        if self.party.id != party_id {
+        if self.party.id != party_id || roster_changed || parties_changed || ws_reconnected {
+            self.party_refresh_at = Instant::now();
             changed = true;
             // Drop the old receiver so stale membership can never affect a new party.
             self.party = PartyMembership {
@@ -386,7 +404,11 @@ impl LiveSession {
             self.names_dirty = self.roster.phase != Phase::Waiting;
             self.names_resolved = self.roster.phase == Phase::Waiting;
         }
-        if !party_id.is_empty() && self.party_pending.is_none() && self.party.members.is_empty() {
+        if !party_id.is_empty()
+            && self.party_pending.is_none()
+            && Instant::now() >= self.party_refresh_at
+        {
+            self.party_refresh_at = Instant::now() + self.cfg.party_refresh;
             let client = self.client.clone();
             let party_id = party_id.to_owned();
             self.party_pending = Some(self.careers.lookup(move || client.party(&party_id).ok()));
@@ -402,32 +424,48 @@ impl LiveSession {
 
     fn update_lookups(&mut self) -> bool {
         let mut changed = false;
+        if !self.party.members.is_empty() && Instant::now() >= self.party_valid_until {
+            self.party.members.clear();
+            changed = true;
+        }
         if let Some(rx) = &self.party_pending {
             match rx.try_recv() {
-                Ok(Some(party)) => {
-                    self.party.members = party.members.into_iter().map(|m| m.subject).collect();
-                    self.names_dirty = true;
-                    self.names_resolved = false;
-                    self.party_pending = None;
-                    changed = true;
-                }
-                Ok(None) | Err(TryRecvError::Disconnected) => self.party_pending = None,
                 Err(TryRecvError::Empty) => {}
+                result => {
+                    self.party_pending = None;
+                    let members = result
+                        .ok()
+                        .flatten()
+                        .filter(|p| {
+                            p.id == self.party.id
+                                && Instant::now()
+                                    < self.party_refresh_at + self.cfg.ws_fallback_poll
+                        })
+                        .filter(|p| p.members.iter().any(|m| m.subject == self.client.puuid()))
+                        .map(|p| p.members.into_iter().map(|m| m.subject).collect())
+                        .unwrap_or_default();
+                    if self.party.members != members {
+                        self.party.members = members;
+                        self.names_dirty = true;
+                        self.names_resolved = false;
+                        changed = true;
+                    }
+                    // Start expiry at request time so late responses cannot extend visibility.
+                    self.party_valid_until = self.party_refresh_at + self.cfg.ws_fallback_poll;
+                }
             }
         }
         if let Some(rx) = &self.names_pending {
             match rx.try_recv() {
                 Ok(()) | Err(TryRecvError::Disconnected) => {
                     self.names_pending = None;
-                    let all_known = self
+                    changed = true;
+                    self.names_resolved = self
                         .roster
                         .players
                         .iter()
                         .filter(|p| !self.is_hidden(p))
-                        .all(|p| self.names.get(&p.puuid).is_some());
-                    if all_known {
-                        self.names_resolved = true;
-                    }
+                        .all(|p| self.names.known(&p.puuid));
                 }
                 Err(TryRecvError::Empty) => return changed,
             }
@@ -451,17 +489,7 @@ impl LiveSession {
                     .lookup(move || names.resolve_missing(client.as_ref(), &missing)),
             );
         } else {
-            let all_known = self
-                .roster
-                .players
-                .iter()
-                .filter(|p| !self.is_hidden(p))
-                .all(|p| self.names.get(&p.puuid).is_some());
-            if all_known {
-                self.names_resolved = true;
-            } else {
-                self.next_name_check = Instant::now() + self.cfg.name_retry_wait;
-            }
+            self.names_resolved = true;
         }
         changed
     }

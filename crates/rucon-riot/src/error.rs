@@ -18,6 +18,15 @@ pub(crate) enum RiotError {
 pub(crate) type Result<T> = std::result::Result<T, RiotError>;
 
 impl RiotError {
+    pub(crate) fn retry_at(&self, fallback: Duration) -> std::time::Instant {
+        let wait = match self {
+            Self::RateLimited(delay) => fallback.max(*delay),
+            _ => fallback,
+        };
+        let now = std::time::Instant::now();
+        now.checked_add(wait).unwrap_or(now + fallback)
+    }
+
     pub(crate) fn to_connection(&self) -> Connection {
         match self {
             Self::ClientClosed => Connection::ClientClosed,

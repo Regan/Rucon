@@ -5,16 +5,16 @@
 
 use rucon_core::{HistoryEntry, Mode, Outcome, RankTier, RiotId, ScoreboardPlayer};
 use serde::{Deserialize, Serialize};
-use std::{cmp::Reverse, collections::HashMap, path::PathBuf};
+use std::{borrow::Cow, cmp::Reverse, collections::HashMap, path::PathBuf};
 
 #[derive(Serialize, Deserialize)]
-struct DiskPlayer {
-    id: String,
+struct DiskPlayer<'a> {
+    id: Cow<'a, str>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account_level: Option<u32>,
-    agent: String,
+    agent: Cow<'a, str>,
     local: bool,
     ally: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -32,13 +32,13 @@ struct DiskPlayer {
     adr: u16,
 }
 
-impl From<&ScoreboardPlayer> for DiskPlayer {
-    fn from(p: &ScoreboardPlayer) -> Self {
+impl<'a> From<&'a ScoreboardPlayer> for DiskPlayer<'a> {
+    fn from(p: &'a ScoreboardPlayer) -> Self {
         Self {
-            id: p.puuid.clone(),
+            id: Cow::Borrowed(&p.puuid),
             name: p.riot_id.as_ref().map(ToString::to_string),
             account_level: p.account_level,
-            agent: p.agent.clone(),
+            agent: Cow::Borrowed(&p.agent),
             local: p.local,
             ally: p.teammate,
             party: p.party,
@@ -54,13 +54,13 @@ impl From<&ScoreboardPlayer> for DiskPlayer {
     }
 }
 
-impl From<DiskPlayer> for ScoreboardPlayer {
-    fn from(p: DiskPlayer) -> Self {
+impl From<DiskPlayer<'_>> for ScoreboardPlayer {
+    fn from(p: DiskPlayer<'_>) -> Self {
         Self {
-            puuid: p.id,
+            puuid: p.id.into_owned(),
             riot_id: p.name.as_deref().and_then(RiotId::parse),
             account_level: p.account_level,
-            agent: p.agent,
+            agent: p.agent.into_owned(),
             local: p.local,
             teammate: p.ally,
             party: p.party,
@@ -77,14 +77,14 @@ impl From<DiskPlayer> for ScoreboardPlayer {
 }
 
 #[derive(Serialize, Deserialize)]
-struct DiskEntry {
-    id: String,
-    map: String,
+struct DiskEntry<'a> {
+    id: Cow<'a, str>,
+    map: Cow<'a, str>,
     mode: u8,
     started_ms: u64,
     outcome: u8,
     score: [u16; 2],
-    local_agent: String,
+    local_agent: Cow<'a, str>,
     local_kda: [u16; 3],
     local_acs: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -95,7 +95,7 @@ struct DiskEntry {
     local_rr: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     local_rr_change: Option<i32>,
-    players: Vec<DiskPlayer>,
+    players: Vec<DiskPlayer<'a>>,
 }
 
 const fn encode_mode(m: Mode) -> u8 {
@@ -146,16 +146,16 @@ const fn decode_outcome(v: u8) -> Outcome {
     }
 }
 
-impl From<&HistoryEntry> for DiskEntry {
-    fn from(e: &HistoryEntry) -> Self {
+impl<'a> From<&'a HistoryEntry> for DiskEntry<'a> {
+    fn from(e: &'a HistoryEntry) -> Self {
         Self {
-            id: e.match_id.clone(),
-            map: e.map.clone(),
+            id: Cow::Borrowed(&e.match_id),
+            map: Cow::Borrowed(&e.map),
             mode: encode_mode(e.mode),
             started_ms: e.started_ms,
             outcome: encode_outcome(e.outcome),
             score: e.score,
-            local_agent: e.local_agent.clone(),
+            local_agent: Cow::Borrowed(&e.local_agent),
             local_kda: e.local_kda,
             local_acs: e.local_acs,
             local_hs: e.local_hs,
@@ -167,16 +167,16 @@ impl From<&HistoryEntry> for DiskEntry {
     }
 }
 
-impl From<DiskEntry> for HistoryEntry {
-    fn from(e: DiskEntry) -> Self {
+impl From<DiskEntry<'_>> for HistoryEntry {
+    fn from(e: DiskEntry<'_>) -> Self {
         Self {
-            match_id: e.id,
-            map: e.map,
+            match_id: e.id.into_owned(),
+            map: e.map.into_owned(),
             mode: decode_mode(e.mode),
             started_ms: e.started_ms,
             outcome: decode_outcome(e.outcome),
             score: e.score,
-            local_agent: e.local_agent,
+            local_agent: e.local_agent.into_owned(),
             local_kda: e.local_kda,
             local_acs: e.local_acs,
             local_hs: e.local_hs,

@@ -9,7 +9,10 @@ use crate::{
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use ureq::{
@@ -29,6 +32,18 @@ struct Tokens {
 }
 
 impl Tokens {
+    fn replace_for_subject(
+        &mut self,
+        expected: &str,
+        (fresh, subject): (Self, String),
+    ) -> Result<()> {
+        if subject != expected {
+            return Err(RiotError::GameClosed);
+        }
+        *self = fresh;
+        Ok(())
+    }
+
     fn expire_if_matching(&mut self, stale_access: &str) {
         if self.access == stale_access {
             self.fetched = None;
@@ -56,6 +71,7 @@ pub(crate) struct RiotClient {
     pub(crate) shard: String,
     version: Mutex<String>,
     tokens: Mutex<Tokens>,
+    account_changed: AtomicBool,
 }
 
 impl RiotClient {
@@ -72,6 +88,7 @@ impl RiotClient {
             region: String::new(),
             shard: String::new(),
             version: Mutex::new(String::new()),
+            account_changed: AtomicBool::new(false),
             tokens: Mutex::new(Tokens {
                 access: String::new(),
                 entitlement: String::new(),
@@ -189,12 +206,22 @@ impl RiotClient {
         ))
     }
 
+    pub(super) fn check_account(&self) -> Result<()> {
+        if self.account_changed.load(Ordering::Acquire) {
+            return Err(RiotError::GameClosed);
+        }
+        Ok(())
+    }
+
     fn auth(&self) -> Result<(String, String)> {
         let mut t = self.tokens.lock().unwrap();
+        self.check_account()?;
         if t.fetched
             .is_none_or(|at| at.elapsed() > self.token_lifetime)
+            && let Err(error) = t.replace_for_subject(&self.puuid, self.fetch_tokens()?)
         {
-            *t = self.fetch_tokens()?.0;
+            self.account_changed.store(true, Ordering::Release);
+            return Err(error);
         }
         Ok((t.access.clone(), t.entitlement.clone()))
     }
@@ -348,6 +375,25 @@ mod tests {
         assert!(tokens.fetched.is_some());
         tokens.expire_if_matching("fresh");
         assert!(tokens.fetched.is_none());
+    }
+
+    #[test]
+    fn account_switch_rejects_new_credentials_for_an_old_session() {
+        let fake = |value: &str| Tokens {
+            access: value.into(),
+            entitlement: String::new(),
+            fetched: None,
+        };
+        let mut tokens = fake("first");
+        assert!(matches!(
+            tokens.replace_for_subject("me", (fake("other"), "different".into())),
+            Err(RiotError::GameClosed)
+        ));
+        assert_eq!(tokens.access, "first");
+        tokens
+            .replace_for_subject("me", (fake("second"), "me".into()))
+            .unwrap();
+        assert_eq!(tokens.access, "second");
     }
 
     #[test]

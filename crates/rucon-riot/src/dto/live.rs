@@ -86,6 +86,8 @@ pub(crate) struct CoreGamePlayer {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct Party {
+    #[serde(rename = "ID")]
+    pub(crate) id: String,
     #[serde(default)]
     pub(crate) members: Vec<PartyMember>,
 }

@@ -5,7 +5,7 @@ mod windows;
 
 use crate::{
     hotkey::{self, GlobalHotkey},
-    settings::{SettingsStore, UserSettings},
+    settings::{SettingsStore, SettingsWriter, UserSettings},
     tray::{self, TrayAction, TrayController, TraySnapshot},
     ui::{TrackerWindow, overlay::OverlayWindow, status_label},
 };
@@ -19,7 +19,7 @@ pub(crate) struct AppStore {
     tracker: Tracker,
     overlay: OverlayState,
     commands: Box<dyn MatchCommands>,
-    settings: Option<SettingsStore>,
+    settings: Option<SettingsWriter>,
     main_window: Option<WindowHandle<TrackerWindow>>,
     opening_main: bool,
     want_main: bool,
@@ -49,14 +49,7 @@ impl AppStore {
         let hotkey = GlobalHotkey::new();
         let events_task = cx.spawn(async move |this, cx| {
             loop {
-                let (next_events, update) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let update = events.next_update();
-                        (events, update)
-                    })
-                    .await;
-                events = next_events;
+                let update = std::future::poll_fn(|cx| events.poll_update(cx)).await;
                 let Some(update) = update else {
                     break;
                 };
@@ -102,7 +95,7 @@ impl AppStore {
             tracker,
             overlay: OverlayState::with_auto_enabled(initial_settings.auto_show_overlay),
             commands: Box::new(commands),
-            settings,
+            settings: settings.map(SettingsWriter::new),
             main_window: None,
             opening_main: false,
             want_main: false,
@@ -227,8 +220,8 @@ impl AppStore {
 
     pub(crate) fn toggle_auto_overlay(&mut self, cx: &mut Context<Self>) {
         self.overlay.toggle_auto_enabled();
-        if let Some(store) = &self.settings {
-            store.save(&UserSettings {
+        if let Some(store) = &mut self.settings {
+            store.queue(UserSettings {
                 auto_show_overlay: self.overlay.auto_enabled(),
             });
         }

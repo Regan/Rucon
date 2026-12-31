@@ -72,37 +72,15 @@ pub(in crate::ui) fn render_tables(tracker: &Tracker) -> Div {
         ffa: data.mode.is_ffa(),
     };
 
-    if ctx.ffa {
-        let players: Vec<_> = data.players.iter().collect();
-        return div().child(render_section(
-            "LOBBY",
-            colors::ACCENT_MINT,
-            &players,
-            ctx,
-            0,
-        ));
-    }
-
-    let allies: Vec<_> = data.team(true).collect();
-    let mut container = div().child(render_section(
-        "YOUR TEAM",
-        colors::ACCENT_MINT,
-        &allies,
-        ctx,
-        0,
-    ));
-
-    if ctx.select() {
-        container = container.child(opponents_placeholder());
-    } else {
-        let enemies: Vec<_> = data.team(false).collect();
-        container = container.child(div().mt(px(10.)).child(render_section(
-            "OPPONENTS",
-            colors::ACCENT_RED,
-            &enemies,
-            ctx,
-            100,
-        )));
+    let mut container = div().child(render_section(&data.players, ctx, true));
+    if !ctx.ffa {
+        container = container.child(if ctx.select() {
+            opponents_placeholder()
+        } else {
+            div()
+                .mt(px(10.))
+                .child(render_section(&data.players, ctx, false))
+        });
     }
     container
 }
@@ -142,13 +120,19 @@ fn opponents_placeholder() -> Div {
         )
 }
 
-fn render_section(
-    heading: &'static str,
-    accent: u32,
-    players: &[&Player],
-    ctx: RosterContext,
-    id_offset: usize,
-) -> Div {
+fn render_section(data: &std::sync::Arc<[Player]>, ctx: RosterContext, ally: bool) -> Div {
+    let (heading, accent, id_offset) = if ctx.ffa {
+        ("LOBBY", colors::ACCENT_MINT, 0)
+    } else if ally {
+        ("YOUR TEAM", colors::ACCENT_MINT, 0)
+    } else {
+        ("OPPONENTS", colors::ACCENT_RED, 100)
+    };
+    let players: Vec<_> = data
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| ctx.ffa || p.teammate == ally)
+        .collect();
     let mut title = row()
         .h(px(35.))
         .justify_between()
@@ -162,7 +146,7 @@ fn render_section(
             colors::TEXT_SECONDARY,
         ));
     if ctx.select() && !ctx.ffa {
-        let locked = players.iter().filter(|p| p.locked).count();
+        let locked = players.iter().filter(|(_, p)| p.locked).count();
         title = title.child(label(
             format!("{locked} / {} locked", players.len()),
             12.,
@@ -188,10 +172,11 @@ fn render_section(
         );
     }
 
-    let rails = player_table::rails(ctx.ffa, players.iter().map(|p| p.party));
-    for ((i, player), segments) in players.iter().enumerate().zip(rails) {
-        block = block.child(PlayerRow {
-            player: (*player).clone(),
+    let rails = player_table::rails(ctx.ffa, players.iter().map(|(_, p)| p.party));
+    for ((i, (index, _)), segments) in players.into_iter().enumerate().zip(rails) {
+        block = block.child(RowInput {
+            players: data.clone(),
+            index,
             row_index: i,
             click_id: id_offset + i,
             ctx,
@@ -221,7 +206,16 @@ fn columns(ffa: bool, id_offset: usize) -> Div {
 
 /// Keep the rendered subtree while only the score or another row changes.
 /// GPUI also invalidates it when bounds, text style or asset availability change.
-#[derive(IntoElement, PartialEq)]
+#[derive(IntoElement)]
+struct RowInput {
+    players: std::sync::Arc<[Player]>,
+    index: usize,
+    row_index: usize,
+    click_id: usize,
+    ctx: RosterContext,
+    party: PartyCellData,
+}
+
 struct PlayerRow {
     player: Player,
     row_index: usize,
@@ -230,20 +224,34 @@ struct PlayerRow {
     party: PartyCellData,
 }
 
-impl RenderOnce for PlayerRow {
+impl RenderOnce for RowInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = StyleRefinement::default()
             .w_full()
             .h(px(self.ctx.row_height()));
-        let slot =
-            window.use_keyed_state(("live-row", self.click_id), cx, |_, _| None::<Entity<Self>>);
+        let slot = window.use_keyed_state(("live-row", self.click_id), cx, |_, _| {
+            None::<Entity<PlayerRow>>
+        });
+        let player = &self.players[self.index];
         let row = slot.update(cx, |cached, cx| {
             if let Some(row) = cached
-                && row.read(cx) == &self
+                && {
+                    let old = row.read(cx);
+                    old.player == *player
+                        && old.row_index == self.row_index
+                        && old.ctx == self.ctx
+                        && old.party == self.party
+                }
             {
                 return row.clone();
             }
-            let row = cx.new(|_| self);
+            let row = cx.new(|_| PlayerRow {
+                player: player.clone(),
+                row_index: self.row_index,
+                click_id: self.click_id,
+                ctx: self.ctx,
+                party: self.party,
+            });
             *cached = Some(row.clone());
             row
         });
@@ -351,6 +359,7 @@ fn display_name(p: &Player) -> (String, String) {
     match p.visible_riot_id() {
         Some(id) => (id.name().to_owned(), format!("#{}", id.tag())),
         None if p.local => ("You".into(), String::new()),
+        None if p.name_unavailable => ("Unavailable".into(), String::new()),
         None => ("Loading …".into(), String::new()),
     }
 }

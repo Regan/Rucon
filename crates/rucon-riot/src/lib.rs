@@ -47,7 +47,7 @@ enum SourceCmd {
     HydrateMatchRanks(String),
 }
 
-/// Blocking event stream fed by the background Riot session supervisor.
+/// Coalescing event stream fed by the background Riot session supervisor.
 pub struct RiotEvents {
     rx: Arc<Mailbox>,
 }
@@ -55,6 +55,10 @@ pub struct RiotEvents {
 impl MatchEvents for RiotEvents {
     fn next_update(&mut self) -> Option<Update> {
         self.rx.next()
+    }
+
+    fn poll_update(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Update>> {
+        self.rx.poll_next(cx)
     }
 }
 

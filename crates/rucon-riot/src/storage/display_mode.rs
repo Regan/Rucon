@@ -36,6 +36,7 @@ pub(crate) struct DisplayModeWatcher {
     dirty: Arc<AtomicBool>,
     rescan: Arc<AtomicBool>,
     next_check: Instant,
+    next_scan: Instant,
     cached: Option<(PathBuf, SystemTime, u64, DisplayMode)>,
 }
 
@@ -74,6 +75,7 @@ impl DisplayModeWatcher {
             dirty: Arc::new(AtomicBool::new(true)),
             rescan: Arc::new(AtomicBool::new(false)),
             next_check: Instant::now(),
+            next_scan: Instant::now(),
         };
         watcher.scan_account_dirs();
         watcher
@@ -83,6 +85,7 @@ impl DisplayModeWatcher {
     /// (e.g. `latam`/`br` accounts stored under another shard suffix, offline `LastKnownUser`,
     /// or folders created mid-session).
     fn scan_account_dirs(&mut self) {
+        self.next_scan = Instant::now() + Duration::from_secs(15);
         let Some(puuid) = self.account_puuid.as_deref() else {
             return;
         };
@@ -171,7 +174,7 @@ impl DisplayModeWatcher {
             }
             self.next_check = Instant::now() + self.watch_poll;
         }
-        if self.rescan.swap(false, Ordering::AcqRel) || self.cached.is_none() {
+        if self.rescan.swap(false, Ordering::AcqRel) || Instant::now() >= self.next_scan {
             self.scan_account_dirs();
         }
         let mut stats: Vec<_> = self
@@ -516,6 +519,8 @@ FullscreenMode=2
             "[/Script/ShooterGame.ShooterGameUserSettings]\nFullscreenMode=1\n",
         )
         .unwrap();
+        watcher.next_scan = Instant::now(); // Simulate a missed directory notification.
+        assert_eq!(watcher.poll(), DisplayMode::WindowedFullscreen);
         watcher.rescan.store(true, Ordering::Release);
         assert_eq!(watcher.poll(), DisplayMode::WindowedFullscreen);
 

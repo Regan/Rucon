@@ -110,29 +110,15 @@ impl MatchRepository {
         self.request(id, retries, true)
     }
 
+    pub(crate) fn cancel(&self) {
+        let _gate = self.gate.lock().unwrap();
+        self.cancel.cancel();
+        self.ready.notify_all();
+    }
+
     fn request(&self, id: &str, retries: usize, live: bool) -> Result<Arc<MatchDetailsResponse>> {
         if let Some(hit) = self.cached(id) {
             return hit;
-        }
-        struct WaiterGuard<'a> {
-            repo: &'a MatchRepository,
-            active: bool,
-        }
-        impl Drop for WaiterGuard<'_> {
-            fn drop(&mut self) {
-                if self.active {
-                    let mut gate = self
-                        .repo
-                        .gate
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    gate.live_waiters = gate.live_waiters.saturating_sub(1);
-                    if gate.live_waiters == 0 {
-                        // A coalesced live hit can return without starting another fetch.
-                        self.repo.ready.notify_all();
-                    }
-                }
-            }
         }
         struct BusyGuard<'a> {
             repo: &'a MatchRepository,
@@ -152,37 +138,36 @@ impl MatchRepository {
             }
         }
         let mut gate = self.gate.lock().unwrap();
-        loop {
+        gate.live_waiters += usize::from(live);
+        // Retain priority across all wakes until we reserve the slot or leave.
+        let completed = loop {
             if self.cancel.is_cancelled() {
-                return Err(RiotError::ClientClosed);
+                break Some(Err(RiotError::ClientClosed));
             }
             if let Some(hit) = self.cached(id) {
-                return hit;
+                break Some(hit);
             }
             if let Some(wait) = gate.circuit.remaining() {
-                return Err(RiotError::RateLimited(wait));
+                break Some(Err(RiotError::RateLimited(wait)));
             }
             let delay = gate.delay(self.cfg.detail_pace);
             if gate.can_start(live) && delay.is_zero() {
-                break;
+                gate.busy = true;
+                break None;
             }
-            if live {
-                gate.live_waiters += 1;
-            }
-            let waiter = WaiterGuard {
-                repo: self,
-                active: live,
-            };
             gate = if gate.busy || delay.is_zero() {
                 self.ready.wait(gate).unwrap()
             } else {
                 self.ready.wait_timeout(gate, delay).unwrap().0
             };
-            drop(gate);
-            drop(waiter);
-            gate = self.gate.lock().unwrap();
+        };
+        gate.live_waiters -= usize::from(live);
+        if let Some(result) = completed {
+            if live && gate.live_waiters == 0 {
+                self.ready.notify_all();
+            }
+            return result;
         }
-        gate.busy = true;
         drop(gate);
         let mut busy = BusyGuard {
             repo: self,
@@ -265,18 +250,42 @@ mod tests {
 
     #[test]
     fn waiting_live_work_takes_the_next_free_slot_before_history() {
-        let mut gate = Gate {
-            busy: true,
-            live_waiters: 1,
-            ..Gate::default()
-        };
-        assert!(!gate.can_start(false));
-        assert!(!gate.can_start(true));
-        gate.busy = false;
-        assert!(!gate.can_start(false));
-        assert!(gate.can_start(true));
-        gate.live_waiters = 0;
-        assert!(gate.can_start(false));
+        #[derive(Default)]
+        struct Calls(Mutex<Vec<String>>);
+        impl MatchProvider for Calls {
+            fn fetch(&self, id: &str) -> Result<MatchDetailsResponse> {
+                self.0.lock().unwrap().push(id.to_owned());
+                Ok(serde_json::from_str(r#"{"players":[]}"#).unwrap())
+            }
+        }
+        let calls = Arc::new(Calls::default());
+        let repo = MatchRepository::new(
+            calls.clone(),
+            RiotConfig {
+                detail_pace: Duration::ZERO,
+                ..Default::default()
+            },
+            CancelToken::default(),
+        );
+        repo.gate.lock().unwrap().busy = true;
+        thread::scope(|scope| {
+            let history = scope.spawn(|| repo.get("history", 0));
+            let live = scope.spawn(|| repo.get_live("live", 0));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while repo.gate.lock().unwrap().live_waiters == 0 && Instant::now() < deadline {
+                thread::yield_now();
+            }
+            let mut gate = repo.gate.lock().unwrap();
+            let registered = gate.live_waiters;
+            gate.busy = false;
+            repo.ready.notify_all();
+            drop(gate);
+            assert_eq!(registered, 1);
+            assert!(live.join().unwrap().is_ok());
+            assert!(history.join().unwrap().is_ok());
+        });
+        assert_eq!(*calls.0.lock().unwrap(), ["live", "history"]);
+        assert_eq!(repo.gate.lock().unwrap().live_waiters, 0);
     }
 
     #[test]
@@ -356,10 +365,16 @@ mod tests {
             }
             assert_eq!(repo.gate.lock().unwrap().live_waiters, 1);
 
-            cancel.cancel();
+            repo.cancel();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !handle_b.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let cancelled_while_blocked = handle_b.is_finished();
             *mock.release.0.lock().unwrap() = true;
             mock.release.1.notify_all();
 
+            assert!(cancelled_while_blocked);
             assert!(handle_a.join().unwrap().is_ok());
             assert!(matches!(
                 handle_b.join().unwrap(),

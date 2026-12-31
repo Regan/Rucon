@@ -14,9 +14,8 @@ use crate::diagnostics;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     fs,
-    io::{self, BufWriter, Read, Write},
+    io::{self, Read, Write},
     path::Path,
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 const SCHEMA: u32 = 1;
@@ -63,7 +62,7 @@ fn read_cache<T: DeserializeOwned>(path: &Path) -> Option<T> {
     data
 }
 
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) {
+fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> bool {
     if let Err(error) = persist(path, value) {
         let kind = if error.kind() == io::ErrorKind::PermissionDenied {
             "cache_permission_denied"
@@ -71,24 +70,15 @@ fn write_json_atomic<T: Serialize>(path: &Path, value: &T) {
             "cache_write_error"
         };
         diagnostics::record(kind);
+        return false;
     }
+    true
 }
 
 fn persist<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension(format!(
-        "{}.{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let file = fs::File::create_new(&tmp)?;
-    let result = (|| -> io::Result<()> {
-        let mut writer = BufWriter::with_capacity(32 * 1024, file);
+    rucon_storage::write_atomic(path, |writer| {
         serde_json::to_writer(
-            &mut writer,
+            &mut *writer,
             &Envelope {
                 schema: SCHEMA,
                 data: value,
@@ -102,26 +92,7 @@ fn persist<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
             ));
         }
         Ok(())
-    })();
-    let result = result.and_then(|()| rename_with_retry(&tmp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result
-}
-
-/// Retries atomic rename briefly on Windows to ride out transient AV/indexer locks.
-fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
-    const RETRIES: usize = 3;
-    for attempt in 0..RETRIES {
-        match fs::rename(src, dst) {
-            Err(err) if err.kind() == io::ErrorKind::PermissionDenied && attempt + 1 < RETRIES => {
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-            other => return other,
-        }
-    }
-    unreachable!()
+    })
 }
 
 #[cfg(test)]

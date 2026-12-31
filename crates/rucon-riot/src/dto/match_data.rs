@@ -271,6 +271,8 @@ pub(crate) struct MatchHistoryResponse {
 
 #[derive(Deserialize)]
 pub(crate) struct MatchHistoryItem {
+    #[serde(default, rename = "QueueID")]
+    pub(crate) queue_id: String,
     #[serde(rename = "MatchID")]
     pub(crate) match_id: String,
 }

@@ -1,6 +1,6 @@
 //! Persisted user preferences (`%LOCALAPPDATA%\Rucon\settings.json`).
 
-use crate::fs_atomic::write_atomic;
+use rucon_storage::write_atomic;
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
@@ -62,6 +62,60 @@ impl SettingsStore {
     }
 }
 
+/// One writer per burst. Rapid changes replace the pending value. Closing the
+/// app drains the last write, so a pending save cannot be lost on exit.
+pub(crate) struct SettingsWriter {
+    store: SettingsStore,
+    pending: std::sync::Arc<std::sync::Mutex<Option<UserSettings>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SettingsWriter {
+    pub(crate) fn new(store: SettingsStore) -> Self {
+        Self {
+            store,
+            pending: Default::default(),
+            worker: None,
+        }
+    }
+
+    pub(crate) fn queue(&mut self, settings: UserSettings) {
+        let mut pending = self.pending.lock().unwrap();
+        if pending.replace(settings).is_some() {
+            return;
+        }
+        let queue = self.pending.clone();
+        let store = self.store.clone();
+        self.worker = std::thread::Builder::new()
+            .name("rucon-settings".into())
+            .spawn(move || {
+                loop {
+                    let next = queue.lock().unwrap().as_ref().unwrap().clone();
+                    store.save(&next);
+                    let mut pending = queue.lock().unwrap();
+                    if pending.as_ref() == Some(&next) {
+                        *pending = None;
+                        break;
+                    }
+                }
+            })
+            .ok();
+        if self.worker.is_none()
+            && let Some(settings) = pending.take()
+        {
+            self.store.save(&settings);
+        }
+    }
+}
+
+impl Drop for SettingsWriter {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 fn decode(raw: &[u8]) -> Option<UserSettings> {
     let envelope: Envelope<UserSettings> = serde_json::from_slice(raw).ok()?;
     (envelope.schema == SCHEMA).then_some(envelope.data)
@@ -92,7 +146,14 @@ mod tests {
         let custom = UserSettings {
             auto_show_overlay: false,
         };
-        store.save(&custom);
+        {
+            let mut writer = SettingsWriter::new(store.clone());
+            for _ in 0..10 {
+                writer.queue(custom.clone());
+                writer.queue(UserSettings::default());
+            }
+            writer.queue(custom.clone());
+        }
         assert_eq!(store.load(), custom);
 
         fs::write(&path, b"not json").unwrap();

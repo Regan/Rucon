@@ -143,7 +143,13 @@ fn rate_limit_prevents_new_requests_but_keeps_cached_data_available() {
     assert_eq!(provider.0.load(Ordering::Relaxed), 2);
 }
 
+#[derive(Default)]
 struct FakeHistoryApi {
+    ids: std::sync::Mutex<Vec<&'static str>>,
+    fail_detail: std::sync::Mutex<Option<&'static str>>,
+    current_rr: AtomicUsize,
+    content_calls: AtomicUsize,
+    content_gate: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     history_calls: AtomicUsize,
     detail_calls: AtomicUsize,
     mmr_calls: AtomicUsize,
@@ -198,11 +204,15 @@ impl crate::transport::RiotApi for FakeHistoryApi {
     fn mmr(&self, _: &str) -> Result<crate::dto::mmr::MmrResponse> {
         self.mmr_calls.fetch_add(1, Ordering::SeqCst);
         Ok(serde_json::from_str(
-            r#"{"QueueSkills":{"competitive":{"SeasonalInfoBySeasonID":{"act-1":{"SeasonID":"act-1","NumberOfGames":10,"NumberOfWins":6,"CompetitiveTier":18,"RankedRating":45}}}}}"#,
+            &r#"{"QueueSkills":{"competitive":{"SeasonalInfoBySeasonID":{"act-1":{"SeasonID":"act-1","NumberOfGames":10,"NumberOfWins":6,"CompetitiveTier":18,"RankedRating":45}}}}}"#.replace(":45", &format!(":{}", self.current_rr.load(Ordering::SeqCst))),
         )
         .unwrap())
     }
     fn content(&self) -> Result<crate::dto::mmr::ContentResponse> {
+        self.content_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(rx) = self.content_gate.lock().unwrap().take() {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
         Ok(serde_json::from_str(
             r#"{"Seasons":[{"ID":"act-1","Name":"Act 1","Type":"act","IsActive":true}]}"#,
         )
@@ -218,11 +228,21 @@ impl crate::transport::RiotApi for FakeHistoryApi {
         if self.fail_history.load(Ordering::SeqCst) {
             return Err(RiotError::Http("transient".into()));
         }
-        Ok(serde_json::from_str(r#"{"History":[{"MatchID":"h-1"}]}"#).unwrap())
+        let history = self
+            .ids
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|id| serde_json::json!({"MatchID":id,"QueueID":"competitive"}))
+            .collect::<Vec<_>>();
+        Ok(serde_json::from_value(serde_json::json!({"Subject":"me","History":history})).unwrap())
     }
-    fn match_details(&self, _: &str) -> Result<MatchDetailsResponse> {
+    fn match_details(&self, id: &str) -> Result<MatchDetailsResponse> {
         self.detail_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(serde_json::from_str(
+        if *self.fail_detail.lock().unwrap() == Some(id) {
+            return Err(RiotError::Http("transient detail".into()));
+        }
+        let mut details: MatchDetailsResponse = serde_json::from_str(
             r#"{
                 "matchInfo": { "matchId": "h-1", "mapId": "/Game/Maps/Ascent/Ascent", "gameStartMillis": 1700000000000, "queueID": "competitive" },
                 "players": [
@@ -232,7 +252,9 @@ impl crate::transport::RiotApi for FakeHistoryApi {
                 "teams": [{ "teamId": "Blue", "won": true, "roundsWon": 13 }, { "teamId": "Red", "won": false, "roundsWon": 7 }]
             }"#,
         )
-        .unwrap())
+        .unwrap();
+        details.match_info.match_id = id.into();
+        Ok(details)
     }
     fn competitive_updates(
         &self,
@@ -273,13 +295,14 @@ fn match_history_service_loads_caches_survives_errors_and_hydrates_ranks() {
     let cfg = RiotConfig {
         detail_pace: Duration::ZERO,
         career_workers: 2,
+        detail_backoff: Duration::ZERO,
+        career_fresh: Duration::ZERO,
         ..RiotConfig::default()
     };
     let api = Arc::new(FakeHistoryApi {
-        history_calls: AtomicUsize::new(0),
-        detail_calls: AtomicUsize::new(0),
-        mmr_calls: AtomicUsize::new(0),
-        fail_history: std::sync::atomic::AtomicBool::new(false),
+        ids: std::sync::Mutex::new(vec!["h-1"]),
+        current_rr: AtomicUsize::new(45),
+        ..Default::default()
     });
     let client: Arc<dyn crate::transport::RiotApi> = api.clone();
     let cancel = crate::transport::CancelToken::default();
@@ -354,6 +377,7 @@ fn match_history_service_loads_caches_survives_errors_and_hydrates_ranks() {
     assert!(history_path.is_file());
 
     // 2. Successful refresh hits cache with zero extra match_details calls.
+    api.current_rr.store(66, Ordering::SeqCst);
     svc.request();
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -367,6 +391,8 @@ fn match_history_service_loads_caches_survives_errors_and_hydrates_ranks() {
     assert_eq!(api.detail_calls.load(Ordering::SeqCst), 1);
 
     // 3. Transient list error preserves already-loaded entries.
+    assert_eq!(svc.state().find("h-1").unwrap().local_rr, Some(66));
+    assert_eq!(api.mmr_calls.load(Ordering::SeqCst), 2);
     api.fail_history.store(true, Ordering::SeqCst);
     svc.request();
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -408,7 +434,122 @@ fn match_history_service_loads_caches_survives_errors_and_hydrates_ranks() {
         std::thread::sleep(Duration::from_millis(15));
     }
 
+    api.fail_history.store(false, Ordering::SeqCst);
+    let refresh = |ids: Vec<&'static str>, failure| {
+        *api.ids.lock().unwrap() = ids;
+        *api.fail_detail.lock().unwrap() = failure;
+        let before = api.history_calls.load(Ordering::SeqCst);
+        let previous = svc.state();
+        svc.request();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let state = svc.state();
+            if api.history_calls.load(Ordering::SeqCst) > before
+                && !state.is_loading()
+                && !Arc::ptr_eq(&previous, &state)
+            {
+                return state;
+            }
+            assert!(Instant::now() < deadline);
+            let _ = wake_rx.recv_timeout(Duration::from_millis(10));
+        }
+    };
+    for (ids, missing, visible) in [
+        (vec!["new", "h-1"], "new", vec!["h-1"]),
+        (vec!["new", "mid", "h-1"], "mid", vec!["new", "h-1"]),
+        (
+            vec!["new", "mid", "h-1", "old"],
+            "old",
+            vec!["new", "mid", "h-1"],
+        ),
+    ] {
+        let partial = refresh(ids.clone(), Some(missing));
+        assert!(matches!(&*partial, HistoryState::Partial(_)));
+        assert_eq!(
+            partial
+                .entries()
+                .iter()
+                .map(|e| e.match_id.as_str())
+                .collect::<Vec<_>>(),
+            visible
+        );
+        let recovered = refresh(ids.clone(), None);
+        assert!(matches!(&*recovered, HistoryState::Ready(_)));
+        assert_eq!(
+            recovered
+                .entries()
+                .iter()
+                .map(|e| e.match_id.as_str())
+                .collect::<Vec<_>>(),
+            ids
+        );
+    }
+    assert!(matches!(&*refresh(vec![], None), HistoryState::Ready(v) if v.is_empty()));
+    let cold = refresh(vec!["bad"], Some("bad"));
+    assert!(matches!(&*cold, HistoryState::Error(_)));
+    for (ids, bad) in [
+        (vec!["x", "bad-mid", "y"], "bad-mid"),
+        (vec!["a", "b", "bad-end"], "bad-end"),
+    ] {
+        let cold = refresh(ids.clone(), Some(bad));
+        assert!(matches!(&*cold, HistoryState::Partial(_)));
+        assert_eq!(
+            cold.entries()
+                .iter()
+                .map(|e| e.match_id.as_str())
+                .collect::<Vec<_>>(),
+            ids.into_iter().filter(|id| *id != bad).collect::<Vec<_>>()
+        );
+    }
     drop(svc);
     drop(careers);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn delayed_seasons_do_not_block_five_live_histories() {
+    use crate::{
+        services::{careers::CareerService, ranks::RankDirectory},
+        storage::MatchCacheStorage,
+        transport::{ApiMatchProvider, CancelToken},
+    };
+    let cfg = RiotConfig::default();
+    let (release, wait) = std::sync::mpsc::channel();
+    let api = Arc::new(FakeHistoryApi {
+        content_gate: std::sync::Mutex::new(Some(wait)),
+        ..Default::default()
+    });
+    let client: Arc<dyn crate::transport::RiotApi> = api.clone();
+    let cancel = CancelToken::default();
+    let ranks = Arc::new(RankDirectory::new(cfg, cancel.clone()));
+    let repository = Arc::new(MatchRepository::new(
+        Arc::new(ApiMatchProvider(client.clone())),
+        cfg,
+        cancel.clone(),
+    ));
+    let (wake, rx) = std::sync::mpsc::channel();
+    let careers = CareerService::new(
+        &client,
+        ranks,
+        MatchCacheStorage::new(Default::default(), 10),
+        cfg,
+        cancel,
+        &wake,
+        &repository,
+    );
+    for id in ["me", "two", "three", "four", "five"] {
+        careers.schedule(&Arc::from(id), Mode::Competitive, "match");
+    }
+    let wait_for = |calls: &AtomicUsize| {
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        while calls.load(Ordering::SeqCst) < 5 && std::time::Instant::now() < until {
+            let _ = rx.recv_timeout(Duration::from_millis(10));
+        }
+        calls.load(Ordering::SeqCst)
+    };
+    let lists = wait_for(&api.history_calls);
+    release.send(()).unwrap();
+    assert_eq!(lists, 5);
+    assert_eq!(wait_for(&api.mmr_calls), 5);
+    assert_eq!(api.content_calls.load(Ordering::SeqCst), 1);
 }

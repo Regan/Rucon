@@ -12,17 +12,20 @@ use rucon_core::{Mode, Phase, RankTier};
 use std::time::Instant;
 
 pub(super) struct CoreCache {
-    fetched_at: Instant,
-    map_id: String,
+    fetched_at: Option<Instant>,
     queue_id: String,
-    max_rounds: u16,
+    last_score: Option<[u16; 2]>,
     roster: Roster,
 }
 
 impl CoreCache {
+    pub(super) fn require_id_check(&mut self) {
+        self.fetched_at = None;
+    }
+
     /// Returns true while local presence still describes this same live match.
-    fn matches_presence(&self, p: &Presence) -> bool {
-        if !p.map.is_empty() && !p.map.eq_ignore_ascii_case(&self.map_id) {
+    fn matches_map_and_queue(&self, p: &Presence) -> bool {
+        if !p.map.is_empty() && !p.map.eq_ignore_ascii_case(&self.roster.map_id) {
             return false;
         }
         if !p.queue.is_empty()
@@ -31,13 +34,12 @@ impl CoreCache {
         {
             return false;
         }
-        if let Some([a, b]) = p.score
-            && a + b == 0
-            && self.max_rounds > 0
-        {
-            return false;
-        }
         true
+    }
+
+    fn matches_presence(&self, p: &Presence) -> bool {
+        self.matches_map_and_queue(p)
+            && !matches!((self.last_score, p.score), (Some([a,b]), Some([x,y])) if x < a || y < b)
     }
 }
 
@@ -62,18 +64,13 @@ impl LiveSession {
         self.pregame_id = Some(id.clone());
         self.core = None;
 
-        let catalog = self.catalog.read().unwrap();
         let players: Vec<_> = game
             .ally_team
             .map(|t| t.players)
             .unwrap_or_default()
             .into_iter()
             .map(|p| RawPlayer {
-                agent: if p.character_id.is_empty() {
-                    String::new()
-                } else {
-                    catalog.agent(&p.character_id)
-                },
+                agent_id: p.character_id,
                 locked: p.character_selection_state.eq_ignore_ascii_case("locked"),
                 identity: p.player_identity.unwrap_or_default(),
                 tier: u8::try_from(p.competitive_tier)
@@ -92,7 +89,7 @@ impl LiveSession {
             match_id: id,
             phase: Phase::Select,
             mode: Mode::from_queue(queue),
-            map: catalog.map(&game.map_id),
+            map_id: game.map_id,
             score: None,
             players: players.into(),
         }))
@@ -103,26 +100,49 @@ impl LiveSession {
         let score = presence.and_then(|p| p.score);
         if let Some(cache) = &mut self.core {
             let keep = match presence {
-                Some(p) => cache.matches_presence(p),
-                None => cache.fetched_at.elapsed() < self.cfg.core_fallback_refresh,
+                Some(p) => {
+                    cache.matches_presence(p)
+                        && cache
+                            .fetched_at
+                            .is_some_and(|at| at.elapsed() < self.cfg.identity_refresh)
+                }
+                None => cache
+                    .fetched_at
+                    .is_some_and(|at| at.elapsed() < self.cfg.core_fallback_refresh),
             };
             if keep {
-                if let Some([a, b]) = score {
-                    cache.max_rounds = cache.max_rounds.max(a + b);
-                }
+                cache.last_score = score.or(cache.last_score);
                 return Ok(Some(Roster {
                     score,
                     ..cache.roster.clone()
                 }));
             }
-            self.core = None;
         }
 
         let id = match self.client.core_match_id(self.client.puuid()) {
             Ok(r) => r.match_id,
-            Err(RiotError::NotFound) => return Ok(None),
+            Err(RiotError::NotFound) => {
+                self.core = None;
+                return Ok(None);
+            }
             Err(e) => return Err(e),
         };
+        // Score corrections and missed transitions both require an ID check.
+        if let Some(cache) = &mut self.core
+            && cache.roster.match_id == id
+        {
+            cache.fetched_at = Some(Instant::now());
+            if presence.is_some_and(|p| !cache.matches_map_and_queue(p)) {
+                // An old presence can overlap a new game or vice versa.
+                return Ok(Some(self.roster.clone()));
+            }
+            cache.last_score = score.or(cache.last_score);
+            return Ok(Some(Roster {
+                score,
+                ..cache.roster.clone()
+            }));
+        }
+        self.core = None;
         let game = match self.client.core_match(&id) {
             Ok(g) => g,
             Err(RiotError::NotFound) => return Ok(None),
@@ -148,13 +168,12 @@ impl LiveSession {
             .find(|p| p.subject == me)
             .map(|p| p.team_id.clone())
             .unwrap_or_else(|| "Blue".into());
-        let catalog = self.catalog.read().unwrap();
         let players = game
             .players
             .into_iter()
             .filter(|p| !p.is_coach)
             .map(|p| RawPlayer {
-                agent: catalog.agent(&p.character_id),
+                agent_id: p.character_id,
                 // FFA modes (Deathmatch) place everyone into one unified lobby.
                 teammate: mode.is_ffa() || p.team_id == my_team,
                 locked: true,
@@ -168,17 +187,21 @@ impl LiveSession {
             match_id: id,
             phase: Phase::Live,
             mode,
-            map: catalog.map(&game.map_id),
+            map_id: game.map_id,
             score: None,
             players,
         };
-        self.core = Some(CoreCache {
-            fetched_at: Instant::now(),
-            map_id: game.map_id,
+        let mut cache = CoreCache {
+            fetched_at: Some(Instant::now()),
             queue_id: effective_queue,
-            max_rounds: score.map_or(0, |[a, b]| a + b),
+            last_score: score,
             roster: roster.clone(),
-        });
+        };
+        if presence.is_some_and(|p| !cache.matches_map_and_queue(p)) {
+            cache.last_score = None;
+        }
+        let score = cache.last_score;
+        self.core = Some(cache);
         Ok(Some(Roster { score, ..roster }))
     }
 }
@@ -190,11 +213,13 @@ mod tests {
     #[test]
     fn core_cache_invalidates_only_when_match_changes() {
         let cache = CoreCache {
-            fetched_at: Instant::now(),
-            map_id: "/Game/Maps/Ascent/Ascent".into(),
+            fetched_at: Some(Instant::now()),
             queue_id: "competitive".into(),
-            max_rounds: 6,
-            roster: Roster::default(),
+            last_score: Some([4, 2]),
+            roster: Roster {
+                map_id: "/Game/Maps/Ascent/Ascent".into(),
+                ..Default::default()
+            },
         };
         let same = Presence {
             state: "INGAME".into(),

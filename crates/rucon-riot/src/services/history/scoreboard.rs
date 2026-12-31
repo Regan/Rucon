@@ -14,33 +14,44 @@ pub(super) fn rank_summary_would_change(
     mut rank: Option<RankTier>,
     mut rr: Option<u16>,
     summary: RankSummary,
+    mode: Mode,
 ) -> bool {
-    apply_rank_summary(&mut rank, &mut rr, summary)
+    apply_rank_summary(&mut rank, &mut rr, summary, mode)
 }
 
 pub(super) fn apply_rank_summary(
     rank: &mut Option<RankTier>,
     rr: &mut Option<u16>,
     summary: RankSummary,
+    mode: Mode,
 ) -> bool {
     let before = (*rank, *rr);
     if let Some(current) = summary.rank
-        && (rank.is_none() || (*rank == Some(RankTier::UNRATED) && current.is_ranked()))
+        && (mode != Mode::Competitive
+            || rank.is_none()
+            || (*rank == Some(RankTier::UNRATED) && current.is_ranked()))
     {
         *rank = Some(current);
     }
-    if rank.is_some_and(RankTier::is_ranked) && summary.rr.is_some() {
-        *rr = summary.rr;
-    }
+    *rr = if *rank == summary.rank && rank.is_some_and(RankTier::is_ranked) {
+        summary.rr
+    } else {
+        None
+    };
     (*rank, *rr) != before
 }
 
 pub(super) fn set_player_rank(entry: &mut HistoryEntry, puuid: &str, summary: RankSummary) {
     for p in &mut entry.players {
         if p.puuid == puuid {
-            apply_rank_summary(&mut p.rank, &mut p.rr, summary);
+            apply_rank_summary(&mut p.rank, &mut p.rr, summary, entry.mode);
             if p.local {
-                apply_rank_summary(&mut entry.local_rank, &mut entry.local_rr, summary);
+                apply_rank_summary(
+                    &mut entry.local_rank,
+                    &mut entry.local_rr,
+                    summary,
+                    entry.mode,
+                );
             }
         }
     }
@@ -268,9 +279,21 @@ mod tests {
                 rr: Some(64),
                 peak: None,
             },
+            Mode::Competitive,
         );
         assert_eq!(rank, RankTier::from_tier(18));
         assert_eq!(rr, Some(64));
+        apply_rank_summary(
+            &mut rank,
+            &mut rr,
+            RankSummary {
+                rank: RankTier::from_tier(19),
+                rr: Some(2),
+                peak: None,
+            },
+            Mode::Swiftplay,
+        );
+        assert_eq!((rank, rr), (RankTier::from_tier(19), Some(2)));
 
         let mut comp_rank = RankTier::from_tier(13);
         let mut comp_rr = None;
@@ -282,6 +305,7 @@ mod tests {
                 rr: None,
                 peak: None,
             },
+            Mode::Competitive,
         );
         assert_eq!(comp_rank, RankTier::from_tier(13));
         assert_eq!(comp_rr, None);
@@ -295,8 +319,9 @@ mod tests {
                 rr: Some(42),
                 peak: None,
             },
+            Mode::Competitive,
         );
         assert_eq!(comp_rank, RankTier::from_tier(13));
-        assert_eq!(comp_rr, Some(42));
+        assert_eq!(comp_rr, None);
     }
 }

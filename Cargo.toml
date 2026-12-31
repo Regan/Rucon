@@ -1,23 +1,26 @@
 [workspace]
 members = [
     "crates/rucon-core",
+    "crates/rucon-storage",
     "crates/rucon-riot",
     "crates/rucon-app",
 ]
 default-members = [
     "crates/rucon-app",
     "crates/rucon-core",
+    "crates/rucon-storage",
     "crates/rucon-riot",
 ]
 resolver = "3"
 
 [workspace.package]
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Regan/Rucon"
 
 [workspace.dependencies]
+rucon-storage = { path = "crates/rucon-storage" }
 rucon-core = { path = "crates/rucon-core" }
 rucon-riot = { path = "crates/rucon-riot" }
 base64 = "0.23"

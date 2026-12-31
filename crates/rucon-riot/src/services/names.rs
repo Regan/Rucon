@@ -10,11 +10,21 @@ use crate::{
     transport::{CancelToken, RiotApi, with_rate_limit_retry},
 };
 use rucon_core::RiotId;
-use std::sync::Mutex;
+use std::{
+    collections::HashSet,
+    sync::{Condvar, Mutex},
+};
+
+pub(super) enum NameStatus {
+    Pending,
+    Unavailable,
+    Resolved(RiotId),
+}
 
 pub(crate) struct NameDirectory {
     entries: Mutex<Lru<String, Option<RiotId>>>,
-    batch: Mutex<()>,
+    pending: Mutex<HashSet<String>>,
+    ready: Condvar,
     cfg: RiotConfig,
     cancel: CancelToken,
 }
@@ -23,18 +33,30 @@ impl NameDirectory {
     pub(crate) fn new(cfg: RiotConfig, cancel: CancelToken) -> Self {
         Self {
             entries: Mutex::new(Lru::new(cfg.max_cached_players)),
-            batch: Mutex::new(()),
+            pending: Mutex::default(),
+            ready: Condvar::new(),
             cfg,
             cancel,
         }
     }
 
     pub(crate) fn get(&self, puuid: &str) -> Option<RiotId> {
-        self.entries
-            .lock()
-            .unwrap()
-            .get(puuid)
-            .and_then(Clone::clone)
+        match self.status(puuid) {
+            NameStatus::Resolved(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn known(&self, id: &str) -> bool {
+        self.entries.lock().unwrap().get(id).is_some()
+    }
+
+    pub(super) fn status(&self, id: &str) -> NameStatus {
+        match self.entries.lock().unwrap().get(id) {
+            Some(Some(id)) => NameStatus::Resolved(id.clone()),
+            Some(None) => NameStatus::Unavailable,
+            None => NameStatus::Pending,
+        }
     }
 
     pub(crate) fn remember(&self, puuid: String, id: RiotId) {
@@ -68,23 +90,40 @@ impl NameDirectory {
         puuids: &[String],
         fetch: impl FnOnce(&[String]) -> crate::error::Result<Vec<NameEntry>>,
     ) {
-        let _batch = self.batch.lock().unwrap();
-        let missing = self.missing(puuids.iter().map(String::as_str));
-        if missing.is_empty() {
-            return;
-        }
-        if let Ok(resolved) = fetch(&missing) {
-            let mut guard = self.entries.lock().unwrap();
-            let mut seen = std::collections::HashSet::with_capacity(resolved.len());
-            for entry in resolved {
-                let id = RiotId::new(&entry.game_name, &entry.tag_line);
-                seen.insert(entry.subject.clone());
-                guard.insert(entry.subject, id);
-            }
-            for id in missing {
-                if !seen.contains(&id) {
-                    guard.insert(id, None);
+        // Claim only the IDs we own. Disjoint batches can make progress independently.
+        let (owned, shared): (Vec<_>, Vec<_>) = {
+            let mut pending = self.pending.lock().unwrap();
+            self.missing(puuids.iter().map(String::as_str))
+                .into_iter()
+                .partition(|id| pending.insert(id.clone()))
+        };
+        if !owned.is_empty() {
+            if let Ok(resolved) = fetch(&owned) {
+                let mut entries = self.entries.lock().unwrap();
+                for entry in resolved {
+                    if owned.contains(&entry.subject) {
+                        entries.insert(
+                            entry.subject,
+                            RiotId::new(&entry.game_name, &entry.tag_line),
+                        );
+                    }
                 }
+                for id in &owned {
+                    if entries.get(id).is_none() {
+                        entries.insert(id.clone(), None);
+                    }
+                }
+            }
+            let mut pending = self.pending.lock().unwrap();
+            for id in owned {
+                pending.remove(&id);
+            }
+            self.ready.notify_all();
+        }
+        if !shared.is_empty() {
+            let mut pending = self.pending.lock().unwrap();
+            while shared.iter().any(|id| pending.contains(id)) {
+                pending = self.ready.wait(pending).unwrap();
             }
         }
     }
@@ -108,6 +147,32 @@ mod tests {
         });
         assert_eq!(dir.get("found"), RiotId::parse("Ace#001"));
         assert_eq!(dir.get("omitted"), None);
+        assert!(dir.known("omitted") && matches!(dir.status("omitted"), NameStatus::Unavailable));
         assert!(dir.missing(ids.iter().map(String::as_str)).is_empty());
+    }
+
+    #[test]
+    fn independent_batches_start_before_overlapping_names_finish() {
+        let dir = NameDirectory::new(RiotConfig::default(), CancelToken::default());
+        let (started, ready) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let dir = &dir;
+            scope.spawn(move || {
+                dir.resolve_missing_with(&["history".into()], |_| {
+                    started.send(()).unwrap();
+                    wait.recv_timeout(std::time::Duration::from_secs(3))
+                        .unwrap();
+                    Ok(vec![])
+                });
+            });
+            ready.recv().unwrap();
+            dir.resolve_missing_with(&["history".into(), "live".into()], |ids| {
+                assert_eq!(ids, ["live"]);
+                release.send(()).unwrap();
+                Ok(vec![])
+            });
+        });
+        assert!(dir.known("history") && dir.known("live"));
     }
 }

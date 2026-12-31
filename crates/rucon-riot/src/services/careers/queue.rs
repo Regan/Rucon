@@ -24,6 +24,7 @@ type Lookup = Box<dyn FnOnce() + Send>;
 pub(super) enum Job {
     Background(Lookup),
     Lookup(Lookup),
+    Seasons,
     Rank(String, String),
     History(Request),
     Detail(DetailJob),
@@ -33,6 +34,8 @@ struct PriorityQueue {
     background: VecDeque<Lookup>,
     background_busy: usize,
     lookups: VecDeque<Lookup>,
+    seasons_queued: bool,
+    seasons_busy: bool,
     ranks: VecDeque<(String, String)>,
     history: VecDeque<Request>,
     details: [VecDeque<DetailJob>; HISTORY_LIMIT],
@@ -46,6 +49,8 @@ impl Default for PriorityQueue {
             background: VecDeque::new(),
             background_busy: 0,
             lookups: VecDeque::new(),
+            seasons_queued: false,
+            seasons_busy: false,
             ranks: VecDeque::new(),
             history: VecDeque::new(),
             details: std::array::from_fn(|_| VecDeque::new()),
@@ -92,6 +97,19 @@ impl SharedQueue {
         }
     }
 
+    pub(super) fn require_seasons(&self) {
+        let mut q = self.state.lock().unwrap();
+        if !q.closed && !q.seasons_busy {
+            q.seasons_queued = true;
+            self.ready.notify_one();
+        }
+    }
+
+    pub(super) fn finish_seasons(&self) {
+        self.state.lock().unwrap().seasons_busy = false;
+        self.ready.notify_all();
+    }
+
     pub(super) fn push_rank(&self, puuid: String, match_id: String) {
         let mut q = self.state.lock().unwrap();
         if !q.closed {
@@ -126,7 +144,13 @@ impl SharedQueue {
             if let Some(task) = q.lookups.pop_front() {
                 return Some(Job::Lookup(task));
             }
-            if let Some((puuid, match_id)) = q.ranks.pop_front() {
+            if std::mem::take(&mut q.seasons_queued) {
+                q.seasons_busy = true;
+                return Some(Job::Seasons);
+            }
+            if !q.seasons_busy
+                && let Some((puuid, match_id)) = q.ranks.pop_front()
+            {
                 return Some(Job::Rank(puuid, match_id));
             }
             if let Some(request) = q.history.pop_front() {

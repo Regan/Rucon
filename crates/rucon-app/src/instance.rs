@@ -5,7 +5,7 @@
 //! cross-process reads on `rucon.lock`) holding `<port>:<nonce>` so a second
 //! launch wakes the already-running instance and brings its window forward.
 
-use crate::fs_atomic::write_atomic;
+use rucon_storage::write_atomic;
 use std::{
     collections::hash_map::RandomState,
     env,

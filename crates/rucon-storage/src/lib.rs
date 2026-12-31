@@ -10,7 +10,8 @@ use std::{
     time::Duration,
 };
 
-pub(crate) fn write_atomic(
+/// Flush a complete file and replace the destination only after writing succeeds.
+pub fn write_atomic(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<fs::File>) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -25,7 +26,7 @@ pub(crate) fn write_atomic(
     ));
     let file = fs::File::create_new(&tmp)?;
     let write_res = (|| -> io::Result<()> {
-        let mut writer = BufWriter::new(file);
+        let mut writer = BufWriter::with_capacity(32 * 1024, file);
         write(&mut writer)?;
         writer.flush()
     })();

@@ -31,6 +31,7 @@ struct RankStore {
 
 #[derive(Default)]
 struct SeasonCache {
+    loading: bool,
     index: Option<Arc<SeasonIndex>>,
     retry_after: Option<Instant>,
 }
@@ -41,6 +42,7 @@ pub(crate) struct RankDirectory {
     store: Mutex<RankStore>,
     completed: Condvar,
     seasons: Mutex<SeasonCache>,
+    seasons_ready: Condvar,
 }
 
 impl RankDirectory {
@@ -55,6 +57,7 @@ impl RankDirectory {
                 retry_after: Lru::new(cfg.max_cached_players),
             }),
             seasons: Mutex::default(),
+            seasons_ready: Condvar::new(),
         }
     }
 
@@ -90,10 +93,10 @@ impl RankDirectory {
             .get(puuid)
             .is_none_or(|until| *until <= Instant::now())
             && !guard.pending.contains(puuid)
-            && guard
-                .entries
-                .get(puuid)
-                .is_none_or(|entry| entry.match_id != match_id && entry.updated.elapsed() > fresh);
+            && guard.entries.get(puuid).is_none_or(|entry| {
+                (match_id.is_empty() || entry.match_id != match_id)
+                    && entry.updated.elapsed() >= fresh
+            });
         if needs_fetch {
             guard.pending.insert(puuid.to_owned());
         }
@@ -131,21 +134,32 @@ impl RankDirectory {
                     match_id: match_id.to_owned(),
                 },
             );
-        } else {
+        } else if let Err(error) = &result {
             guard
                 .retry_after
-                .insert(puuid.into(), Instant::now() + self.cfg.career_retry);
+                .insert(puuid.into(), error.retry_at(self.cfg.career_retry));
         }
         self.completed.notify_all();
         result
     }
 
-    /// Returns cached summary if present, otherwise fetches it once on demand.
+    /// Reuses a fresh summary and coalesces stale lookups with live requests.
     pub(crate) fn get_or_fetch(&self, client: &dyn RiotApi, puuid: &str) -> Option<RankSummary> {
-        if let Some(cached) = self.get(puuid) {
-            return Some(cached);
-        }
-        if !self.claim_if_stale(puuid, "history", self.cfg.career_fresh) {
+        self.history_rank(client, puuid, false)
+    }
+
+    pub(super) fn history_rank(
+        &self,
+        client: &dyn RiotApi,
+        puuid: &str,
+        force: bool,
+    ) -> Option<RankSummary> {
+        let fresh = if force {
+            Duration::ZERO
+        } else {
+            self.cfg.career_fresh
+        };
+        if !self.claim_if_stale(puuid, "", fresh) {
             // Only history workers wait. Live rendering reads the last available rank.
             let (mut store, _) = self
                 .completed
@@ -157,17 +171,19 @@ impl RankDirectory {
                 .unwrap();
             return store.entries.get(puuid).map(|entry| entry.summary);
         }
-        self.fetch_and_store(client, puuid, "history").ok()
+        self.fetch_and_store(client, puuid, "")
+            .ok()
+            .or_else(|| self.get(puuid))
     }
 
     /// Pre-warms active season metadata (`/content-service/v3/content`) and the
     /// local player's current rank/RR in parallel at startup.
-    pub(crate) fn warm(&self, client: &dyn RiotApi) {
-        let _ = self.seasons(client);
-        let _ = self.get_or_fetch(client, client.puuid());
+    pub(super) fn needs_seasons(&self) -> bool {
+        let guard = self.seasons.lock().unwrap();
+        guard.index.is_none() && guard.retry_after.is_none_or(|at| Instant::now() >= at)
     }
 
-    fn seasons(&self, client: &dyn RiotApi) -> Option<Arc<SeasonIndex>> {
+    pub(super) fn seasons(&self, client: &dyn RiotApi) -> Option<Arc<SeasonIndex>> {
         self.seasons_with(|| {
             with_rate_limit_retry(
                 self.cfg.retry_attempts,
@@ -182,7 +198,10 @@ impl RankDirectory {
         &self,
         fetch: impl FnOnce() -> Result<ContentResponse>,
     ) -> Option<Arc<SeasonIndex>> {
-        let mut guard = self.seasons.lock().unwrap();
+        let mut guard = self
+            .seasons_ready
+            .wait_while(self.seasons.lock().unwrap(), |s| s.loading)
+            .unwrap();
         if let Some(s) = guard.index.as_ref() {
             return Some(s.clone());
         }
@@ -192,9 +211,18 @@ impl RankDirectory {
         {
             return None;
         }
-        let Ok(content) = fetch() else {
-            guard.retry_after = Some(Instant::now() + self.cfg.career_retry);
-            return None;
+        guard.loading = true;
+        drop(guard);
+        let result = fetch();
+        let mut guard = self.seasons.lock().unwrap();
+        guard.loading = false;
+        self.seasons_ready.notify_all();
+        let content = match result {
+            Ok(content) => content,
+            Err(error) => {
+                guard.retry_after = Some(error.retry_at(self.cfg.career_retry));
+                return None;
+            }
         };
         let index = SeasonIndex::from_content(&content);
         if index.current_act.is_none() {

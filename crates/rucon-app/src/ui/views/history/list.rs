@@ -42,7 +42,9 @@ pub(super) fn render_list(
                 .gap(px(14.))
                 .child(bold("Match history", 23., colors::TEXT_PRIMARY))
                 .child(label(
-                    if entries.len() > layout::HISTORY_VISIBLE_ROWS {
+                    if matches!(state, HistoryState::Partial(_)) {
+                        "Some matches couldn’t be refreshed. Try again shortly."
+                    } else if entries.len() > layout::HISTORY_VISIBLE_ROWS {
                         "Scroll for older matches · Click a match to see its scoreboard"
                     } else {
                         "Click a match to inspect the scoreboard"
@@ -72,7 +74,9 @@ pub(super) fn render_list(
                 HistoryState::Idle | HistoryState::Loading(_) => {
                     "Loading recent matches …".to_owned()
                 }
-                HistoryState::Ready(_) => "No recent matches found.".to_owned(),
+                HistoryState::Ready(_) | HistoryState::Partial(_) => {
+                    "No recent matches found.".to_owned()
+                }
                 HistoryState::Error(e) => format!("Could not load match history: {e}"),
             }
         };
