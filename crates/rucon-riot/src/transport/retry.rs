@@ -42,6 +42,9 @@ pub(crate) fn with_rate_limit_retry<T>(
     mut f: impl FnMut() -> Result<T>,
 ) -> Result<T> {
     for attempt in 0..max_retries {
+        if cancel.is_cancelled() {
+            return Err(RiotError::ClientClosed);
+        }
         match f() {
             Err(RiotError::RateLimited(wait)) => {
                 if wait > max_backoff || cancel.is_cancelled() {
@@ -56,6 +59,9 @@ pub(crate) fn with_rate_limit_retry<T>(
             }
             other => return other,
         }
+    }
+    if cancel.is_cancelled() {
+        return Err(RiotError::ClientClosed);
     }
     f()
 }
@@ -91,5 +97,21 @@ mod tests {
         });
         assert!(matches!(result, Err(RiotError::RateLimited(_))));
         assert!(start.elapsed() < Duration::from_millis(250));
+    }
+
+    #[test]
+    fn already_cancelled_skips_api_call_completely() {
+        let cancel = CancelToken::default();
+        cancel.cancel();
+        for max_retries in [2, 0] {
+            let mut calls = 0;
+            let result: Result<()> =
+                with_rate_limit_retry(max_retries, Duration::from_secs(10), &cancel, || {
+                    calls += 1;
+                    Ok(())
+                });
+            assert!(matches!(result, Err(RiotError::ClientClosed)));
+            assert_eq!(calls, 0);
+        }
     }
 }

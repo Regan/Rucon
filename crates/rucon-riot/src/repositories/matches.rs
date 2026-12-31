@@ -153,6 +153,9 @@ impl MatchRepository {
         }
         let mut gate = self.gate.lock().unwrap();
         loop {
+            if self.cancel.is_cancelled() {
+                return Err(RiotError::ClientClosed);
+            }
             if let Some(hit) = self.cached(id) {
                 return hit;
             }
@@ -194,17 +197,19 @@ impl MatchRepository {
         let mut gate = self.gate.lock().unwrap();
         gate.busy = false;
         busy.released = true;
-        gate.circuit.record(&result, self.cfg);
-        let expires = result
-            .is_err()
-            .then(|| Instant::now() + self.cfg.detail_backoff);
-        self.recent.lock().unwrap().insert(
-            id.to_owned(),
-            Cached {
-                result: result.clone(),
-                expires,
-            },
-        );
+        if !self.cancel.is_cancelled() {
+            gate.circuit.record(&result, self.cfg);
+            let expires = result
+                .is_err()
+                .then(|| Instant::now() + self.cfg.detail_backoff);
+            self.recent.lock().unwrap().insert(
+                id.to_owned(),
+                Cached {
+                    result: result.clone(),
+                    expires,
+                },
+            );
+        }
         self.ready.notify_all();
         result
     }
@@ -299,5 +304,68 @@ mod tests {
         repo.gate.lock().unwrap().circuit.until = Some(Instant::now() - Duration::from_secs(1));
         assert!(repo.get("4", 0).is_err());
         assert_eq!(mock.calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn cancelled_waiters_abort_without_starting_new_requests() {
+        struct BlockingMock {
+            calls: AtomicUsize,
+            started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+            release: (Mutex<bool>, Condvar),
+        }
+        impl MatchProvider for BlockingMock {
+            fn fetch(&self, id: &str) -> Result<MatchDetailsResponse> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if id == "m1" {
+                    if let Some(tx) = self.started.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    let _guard = self
+                        .release
+                        .1
+                        .wait_while(self.release.0.lock().unwrap(), |done| !*done)
+                        .unwrap();
+                }
+                Ok(serde_json::from_str(r#"{"players":[]}"#).unwrap())
+            }
+        }
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let mock = Arc::new(BlockingMock {
+            calls: AtomicUsize::new(0),
+            started: Mutex::new(Some(started_tx)),
+            release: (Mutex::new(false), Condvar::new()),
+        });
+        let cancel = CancelToken::default();
+        let cfg = RiotConfig {
+            detail_pace: Duration::ZERO,
+            ..RiotConfig::default()
+        };
+        let repo = Arc::new(MatchRepository::new(mock.clone(), cfg, cancel.clone()));
+
+        thread::scope(|scope| {
+            let repo_a = repo.clone();
+            let handle_a = scope.spawn(move || repo_a.get("m1", 0));
+            started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+            let repo_b = repo.clone();
+            let handle_b = scope.spawn(move || repo_b.get_live("m2", 0));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while repo.gate.lock().unwrap().live_waiters == 0 && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(repo.gate.lock().unwrap().live_waiters, 1);
+
+            cancel.cancel();
+            *mock.release.0.lock().unwrap() = true;
+            mock.release.1.notify_all();
+
+            assert!(handle_a.join().unwrap().is_ok());
+            assert!(matches!(
+                handle_b.join().unwrap(),
+                Err(RiotError::ClientClosed)
+            ));
+        });
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
     }
 }

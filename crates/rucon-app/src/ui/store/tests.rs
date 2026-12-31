@@ -387,3 +387,113 @@ fn hiding_main_window_mid_open_does_not_leak_window(cx: &mut TestAppContext) {
         assert!(s.main_window.is_none());
     });
 }
+
+#[gpui::test]
+fn reconnecting_while_on_history_tab_requests_history_once(cx: &mut TestAppContext) {
+    use rucon_core::Connection;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct CountingCommands(Arc<AtomicUsize>);
+    impl MatchCommands for CountingCommands {
+        fn request_history(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let cmd_counter = requests.clone();
+    let store = cx.new(|_| AppStore {
+        tracker: Tracker::default(),
+        overlay: OverlayState::new(),
+        commands: Box::new(CountingCommands(cmd_counter)),
+        settings: None,
+        main_window: None,
+        opening_main: false,
+        want_main: false,
+        overlay_window: None,
+        hotkey: None,
+        tray: None,
+        close_to_tray: false,
+        quit_on_close: false,
+        _events_task: Task::ready(()),
+        _hotkey_task: None,
+        _tray_task: None,
+        opening_overlay: false,
+    });
+
+    // Reconnecting while on Live must not fetch history.
+    store.update(cx, |s, cx| {
+        s.receive_update(
+            Update {
+                connection: Connection::Connected,
+                history: HistoryState::Idle.into(),
+                ..Default::default()
+            },
+            cx,
+        );
+        s.receive_update(
+            Update {
+                connection: Connection::GameClosed,
+                history: HistoryState::Idle.into(),
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+
+    // Switching to History while disconnected and reconnecting triggers one request.
+    store.update(cx, |s, cx| {
+        s.dispatch(Action::SetTab(Tab::History), cx);
+        s.receive_update(
+            Update {
+                connection: Connection::Connected,
+                history: HistoryState::Idle.into(),
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    // Subsequent Connected updates must not re-request history.
+    store.update(cx, |s, cx| {
+        s.receive_update(
+            Update {
+                connection: Connection::Connected,
+                history: HistoryState::Idle.into(),
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    // Disconnect -> reconnect while staying on History requests history again.
+    store.update(cx, |s, cx| {
+        s.receive_update(
+            Update {
+                connection: Connection::GameClosed,
+                history: HistoryState::Idle.into(),
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    store.update(cx, |s, cx| {
+        s.receive_update(
+            Update {
+                connection: Connection::Connected,
+                history: HistoryState::Idle.into(),
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+}

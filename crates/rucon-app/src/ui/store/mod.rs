@@ -11,8 +11,8 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use rucon_core::{
-    Action, Connection, MatchCommands, MatchEvents, OverlayEffect, OverlayState, Phase, Tracker,
-    Update,
+    Action, Connection, HistoryState, MatchCommands, MatchEvents, OverlayEffect, OverlayState,
+    Phase, Tab, Tracker, Update,
 };
 
 pub(crate) struct AppStore {
@@ -119,10 +119,18 @@ impl AppStore {
     }
 
     fn receive_update(&mut self, update: Update, cx: &mut Context<Self>) {
+        let was_connected = *self.tracker.connection() == Connection::Connected;
         let prev_supported = self.overlay.supported();
         let previous = self.tracker.main_revision();
         let roster = self.tracker.roster_revision();
         self.tracker.receive(update);
+        if !was_connected
+            && *self.tracker.connection() == Connection::Connected
+            && self.tracker.tab() == Tab::History
+            && matches!(self.tracker.history(), HistoryState::Idle)
+        {
+            self.commands.request_history();
+        }
         let mode_effect = self.overlay.on_display_mode(self.tracker.display_mode());
         self.apply_overlay_effect(mode_effect, cx);
         let hotkey_changed = self.sync_hotkey();

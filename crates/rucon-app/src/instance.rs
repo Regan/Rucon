@@ -10,7 +10,7 @@ use std::{
     env,
     fs::{self, File, OpenOptions, TryLockError},
     hash::BuildHasher,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
@@ -105,6 +105,20 @@ fn acquire_at(path: &Path, on_wake: impl Fn() + Send + 'static) -> AcquireResult
     }
 }
 
+fn write_wake_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(content.as_bytes())?;
+        file.flush()
+    })()
+    .and_then(|()| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
 fn start_wake_listener(
     wake_path: &Path,
     stop: &Arc<AtomicBool>,
@@ -116,7 +130,7 @@ fn start_wake_listener(
         "{:016x}",
         RandomState::new().hash_one((std::process::id(), Instant::now()))
     );
-    fs::write(wake_path, format!("{port}:{nonce}\n")).ok()?;
+    let wake_nonce = nonce.clone();
     let stop_flag = stop.clone();
     let handle = thread::Builder::new()
         .name("rucon-wake".into())
@@ -125,20 +139,29 @@ fn start_wake_listener(
                 if stop_flag.load(Ordering::Acquire) {
                     break;
                 }
-                let Ok(mut stream) = incoming else {
+                let Ok(stream) = incoming else {
                     continue;
                 };
                 let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-                let mut buf = [0u8; 64];
-                let Ok(n) = stream.read(&mut buf) else {
+                let mut msg = String::new();
+                if BufReader::new(stream.take(64)).read_line(&mut msg).is_err() {
                     continue;
-                };
-                if std::str::from_utf8(&buf[..n]).is_ok_and(|s| s.trim() == nonce) {
+                }
+                if msg.trim() == wake_nonce {
                     on_wake();
                 }
             }
         })
         .ok()?;
+    if write_wake_atomic(wake_path, &format!("{port}:{nonce}\n")).is_err() {
+        stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            IO_TIMEOUT,
+        );
+        let _ = handle.join();
+        return None;
+    }
     Some((port, handle))
 }
 

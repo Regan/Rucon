@@ -89,16 +89,6 @@ impl Presence {
     }
 }
 
-fn find<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
-    match v {
-        Value::Object(map) => map
-            .get(key)
-            .or_else(|| map.values().find_map(|child| find(child, key))),
-        Value::Array(items) => items.iter().find_map(|child| find(child, key)),
-        _ => None,
-    }
-}
-
 fn find_non_empty_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     match v {
         Value::Object(map) => {
@@ -133,11 +123,36 @@ fn text(v: &Value, key: &str) -> String {
     find_non_empty_str(v, key).unwrap_or_default().to_owned()
 }
 
-fn number(v: &Value, key: &str) -> Option<u16> {
-    let v = find(v, key)?;
+fn parse_u16(v: &Value) -> Option<u16> {
     v.as_u64()
         .or_else(|| v.as_str()?.trim().parse().ok())
         .and_then(|n| u16::try_from(n).ok())
+}
+
+fn find_u16(v: &Value, key: &str) -> Option<u16> {
+    match v {
+        Value::Object(map) => {
+            if let Some(n) = map.get(key).and_then(parse_u16) {
+                return Some(n);
+            }
+            map.values().find_map(|child| find_u16(child, key))
+        }
+        Value::Array(items) => items.iter().find_map(|child| find_u16(child, key)),
+        _ => None,
+    }
+}
+
+fn number(v: &Value, key: &str) -> Option<u16> {
+    for section in ["partyPresenceData", "matchPresenceData"] {
+        if let Some(n) = v
+            .get(section)
+            .and_then(|sub| sub.get(key))
+            .and_then(parse_u16)
+        {
+            return Some(n);
+        }
+    }
+    find_u16(v, key)
 }
 
 #[cfg(test)]
@@ -199,5 +214,16 @@ mod tests {
         let s = Presence::parse_base64(&shadowed).unwrap();
         assert_eq!(s.queue, "competitive");
         assert_eq!(s.map, "/Game/Maps/Bind/Bind");
+
+        let shadowed_scores = STANDARD.encode(
+            r#"{"sessionLoopState":"INGAME",
+                "partyOwnerMatchScoreAllyTeam":null,
+                "partyOwnerMatchScoreEnemyTeam":"",
+                "partyPresenceData":{"partyOwnerMatchScoreAllyTeam":7,"partyOwnerMatchScoreEnemyTeam":"4"}}"#,
+        );
+        assert_eq!(
+            Presence::parse_base64(&shadowed_scores).unwrap().score,
+            Some([7, 4])
+        );
     }
 }

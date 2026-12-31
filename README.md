@@ -147,10 +147,12 @@ RustRover supplies the `cargo` prefix. The equivalent PowerShell command is `car
 
 ```powershell
 cargo fmt --all -- --check
-cargo test --workspace --release --locked
-cargo clippy --workspace --all-targets --release --locked -- -D warnings
+cargo clippy --workspace --all-targets --locked -- -D warnings
+$env:RUSTDOCFLAGS = "-D warnings"; cargo doc --workspace --no-deps --locked
+cargo test --workspace --locked
 cargo bench --locked -p rucon-core --bench tracker
 cargo bench --locked -p rucon-riot --bench cache
+cargo bench --locked -p rucon-riot --bench decode
 ```
 
 The [CI workflow](.github/workflows/ci.yml) checks the Windows build and tests, and runs `cargo audit` on the lockfile. Performance checks use synthetic records and exclude network requests, GPU rendering and disk access.
