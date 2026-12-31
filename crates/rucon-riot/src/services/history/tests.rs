@@ -86,7 +86,11 @@ fn career_and_scoreboard_share_one_response_and_agree_on_totals() {
         detail_pace: Duration::ZERO,
         ..RiotConfig::default()
     };
-    let repository = MatchRepository::new(provider.clone(), cfg);
+    let repository = MatchRepository::new(
+        provider.clone(),
+        cfg,
+        crate::transport::CancelToken::default(),
+    );
     let completed = CachedMatch::from_details(&repository.get("m-1", 0).unwrap());
     let stats = summarize(&[completed.games["player-a"]]).unwrap();
     let entry = build_entry(
@@ -121,7 +125,11 @@ fn rate_limit_prevents_new_requests_but_keeps_cached_data_available() {
         detail_pace: Duration::ZERO,
         ..RiotConfig::default()
     };
-    let repository = MatchRepository::new(provider.clone(), cfg);
+    let repository = MatchRepository::new(
+        provider.clone(),
+        cfg,
+        crate::transport::CancelToken::default(),
+    );
     assert!(repository.get("m-1", 0).is_ok());
     assert!(matches!(
         repository.get("busy", 0),
@@ -274,12 +282,14 @@ fn match_history_service_loads_caches_survives_errors_and_hydrates_ranks() {
         fail_history: std::sync::atomic::AtomicBool::new(false),
     });
     let client: Arc<dyn crate::transport::RiotApi> = api.clone();
-    let names = Arc::new(NameDirectory::new(cfg));
-    let ranks = Arc::new(RankDirectory::new(cfg));
+    let cancel = crate::transport::CancelToken::default();
+    let names = Arc::new(NameDirectory::new(cfg, cancel.clone()));
+    let ranks = Arc::new(RankDirectory::new(cfg, cancel.clone()));
     let catalog = Arc::new(RwLock::new(Arc::new(Catalog::default())));
     let matches = Arc::new(MatchRepository::new(
         Arc::new(ApiMatchProvider(client.clone())),
         cfg,
+        cancel.clone(),
     ));
     let (wake_tx, wake_rx) = channel();
     let careers = CareerService::new(
@@ -287,6 +297,7 @@ fn match_history_service_loads_caches_survives_errors_and_hydrates_ranks() {
         ranks.clone(),
         MatchCacheStorage::new(dir.join("matches.json"), 10),
         cfg,
+        cancel.clone(),
         &wake_tx,
         &matches,
     );
@@ -302,6 +313,7 @@ fn match_history_service_loads_caches_survives_errors_and_hydrates_ranks() {
         },
         HistoryCacheStorage::new(history_path.clone(), 10),
         cfg,
+        cancel,
         wake_tx,
     );
 

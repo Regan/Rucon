@@ -17,7 +17,7 @@ use crate::{
         ranks::RankDirectory,
     },
     storage::{Catalog, DisplayModeWatcher, HistoryCacheStorage, MatchCacheStorage},
-    transport::{ApiMatchProvider, LocalWsWatcher, RiotApi},
+    transport::{ApiMatchProvider, CancelToken, LocalWsWatcher, RiotApi},
 };
 use live_match::CoreCache;
 use roster::{PartyMembership, Roster};
@@ -51,6 +51,7 @@ pub(crate) struct LiveSession {
     client: Arc<dyn RiotApi>,
     paths: AppPaths,
     cfg: RiotConfig,
+    cancel: CancelToken,
     names: Arc<NameDirectory>,
     careers: CareerService,
     history: MatchHistoryService,
@@ -77,6 +78,7 @@ pub(crate) struct LiveSession {
 
 impl Drop for LiveSession {
     fn drop(&mut self) {
+        self.cancel.cancel();
         self.ws.cancel();
         self.history.cancel();
         self.careers.cancel();
@@ -90,9 +92,10 @@ impl LiveSession {
         cfg: RiotConfig,
         wake: Sender<crate::Wake>,
     ) -> Self {
-        let names = Arc::new(NameDirectory::new(cfg));
+        let cancel = CancelToken::default();
+        let names = Arc::new(NameDirectory::new(cfg, cancel.clone()));
 
-        let ranks = Arc::new(RankDirectory::new(cfg));
+        let ranks = Arc::new(RankDirectory::new(cfg, cancel.clone()));
 
         let match_storage =
             MatchCacheStorage::new(paths.match_cache.clone(), cfg.max_cached_matches);
@@ -101,9 +104,17 @@ impl LiveSession {
         let matches = Arc::new(MatchRepository::new(
             Arc::new(ApiMatchProvider(client.clone())),
             cfg,
+            cancel.clone(),
         ));
-        let careers =
-            CareerService::new(&client, ranks.clone(), match_storage, cfg, &wake, &matches);
+        let careers = CareerService::new(
+            &client,
+            ranks.clone(),
+            match_storage,
+            cfg,
+            cancel.clone(),
+            &wake,
+            &matches,
+        );
         let pool = careers.background();
         let cached = Catalog::load_cached(&paths.catalog_cache);
         let has_cache = !cached.is_empty();
@@ -141,6 +152,7 @@ impl LiveSession {
             },
             history_storage,
             cfg,
+            cancel.clone(),
             wake.clone(),
         );
 
@@ -154,6 +166,7 @@ impl LiveSession {
             client,
             paths,
             cfg,
+            cancel,
             names,
             careers,
             history,

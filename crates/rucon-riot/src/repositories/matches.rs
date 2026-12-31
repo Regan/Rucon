@@ -3,7 +3,7 @@ use crate::{
     config::RiotConfig,
     dto::match_data::MatchDetailsResponse,
     error::{Result, RiotError},
-    transport::with_rate_limit_retry,
+    transport::{CancelToken, with_rate_limit_retry},
 };
 use rucon_core::HISTORY_LIMIT;
 use std::{
@@ -76,16 +76,22 @@ pub(crate) struct MatchRepository {
     gate: Mutex<Gate>,
     ready: Condvar,
     cfg: RiotConfig,
+    cancel: CancelToken,
 }
 
 impl MatchRepository {
-    pub(crate) fn new(provider: Arc<dyn MatchProvider>, cfg: RiotConfig) -> Self {
+    pub(crate) fn new(
+        provider: Arc<dyn MatchProvider>,
+        cfg: RiotConfig,
+        cancel: CancelToken,
+    ) -> Self {
         Self {
             provider,
             recent: Mutex::new(Lru::new(cfg.history_list_limit.max(HISTORY_LIMIT))),
             gate: Mutex::default(),
             ready: Condvar::new(),
             cfg,
+            cancel,
         }
     }
     fn cached(&self, id: &str) -> Option<Result<Arc<MatchDetailsResponse>>> {
@@ -180,7 +186,7 @@ impl MatchRepository {
             released: false,
         };
         // Count the time spent on the wire towards the minimum start-to-start gap.
-        let result = with_rate_limit_retry(retries, self.cfg.retry_max_wait, || {
+        let result = with_rate_limit_retry(retries, self.cfg.retry_max_wait, &self.cancel, || {
             self.gate.lock().unwrap().last_start = Some(Instant::now());
             self.provider.fetch(id)
         })
@@ -235,7 +241,10 @@ mod tests {
             detail_pace: Duration::ZERO,
             ..RiotConfig::default()
         };
-        (mock.clone(), MatchRepository::new(mock, cfg))
+        (
+            mock.clone(),
+            MatchRepository::new(mock, cfg, CancelToken::default()),
+        )
     }
 
     #[test]

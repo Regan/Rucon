@@ -25,10 +25,13 @@ pub struct CompletedGame {
     pub legshots: u32,
 }
 
-/// Rounded percentage clamped to `0..=100`.
+/// Rounded percentage clamped to `0..=100` (returns `0` when `total == 0`).
 #[must_use]
 pub fn percent(part: u64, total: u64) -> u8 {
-    let rounded = (part * 100 + total / 2) / total.max(1);
+    if total == 0 {
+        return 0;
+    }
+    let rounded = (part * 100 + total / 2) / total;
     u8::try_from(rounded.min(100)).unwrap_or(100)
 }
 
@@ -43,23 +46,36 @@ pub fn per_round(total: u64, rounds: u64) -> u16 {
 /// Aggregates newest-first completed games. K/D, ACS, and HS% are weighted by totals.
 #[must_use]
 pub fn summarize(games: &[CompletedGame]) -> Option<Career> {
-    let games: Vec<_> = games
-        .iter()
-        .filter(|g| g.rounds > 0)
-        .take(HISTORY_LIMIT)
-        .collect();
-    if games.is_empty() {
+    let mut count = 0u64;
+    let mut wins = 0u64;
+    let mut kills = 0u64;
+    let mut deaths = 0u64;
+    let mut rounds = 0u64;
+    let mut score = 0u64;
+    let mut headshots = 0u64;
+    let mut bodyshots = 0u64;
+    let mut legshots = 0u64;
+
+    for g in games.iter().filter(|g| g.rounds > 0).take(HISTORY_LIMIT) {
+        count += 1;
+        wins += u64::from(g.won);
+        kills += u64::from(g.kills);
+        deaths += u64::from(g.deaths);
+        rounds += u64::from(g.rounds);
+        score += u64::from(g.score);
+        headshots += u64::from(g.headshots);
+        bodyshots += u64::from(g.bodyshots);
+        legshots += u64::from(g.legshots);
+    }
+    if count == 0 {
         return None;
     }
-    let sum = |f: fn(&CompletedGame) -> u32| games.iter().map(|g| u64::from(f(g))).sum::<u64>();
-    let (kills, deaths, rounds) = (sum(|g| g.kills), sum(|g| g.deaths), sum(|g| g.rounds));
-    let headshots = sum(|g| g.headshots);
-    let hits = headshots + sum(|g| g.bodyshots) + sum(|g| g.legshots);
+    let hits = headshots + bodyshots + legshots;
     Some(Career {
-        games: u16::try_from(games.len()).unwrap_or(u16::MAX),
-        win: percent(sum(|g| u32::from(g.won)), games.len() as u64),
+        games: u16::try_from(count).unwrap_or(u16::MAX),
+        win: percent(wins, count),
         kd: (kills as f64 / deaths.max(1) as f64) as f32,
-        acs: per_round(sum(|g| g.score), rounds),
+        acs: per_round(score, rounds),
         hs: (hits > 0).then(|| percent(headshots, hits)),
     })
 }
@@ -112,5 +128,7 @@ mod tests {
             (HISTORY_LIMIT, 100, HISTORY_LIMIT as f32, None)
         );
         assert!(summarize(&[CompletedGame::default()]).is_none());
+        assert_eq!(percent(0, 0), 0);
+        assert_eq!(percent(5, 0), 0);
     }
 }

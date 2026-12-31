@@ -7,7 +7,7 @@ use crate::{
     cache::Lru,
     config::RiotConfig,
     dto::match_data::NameEntry,
-    transport::{RiotApi, with_rate_limit_retry},
+    transport::{CancelToken, RiotApi, with_rate_limit_retry},
 };
 use rucon_core::RiotId;
 use std::sync::Mutex;
@@ -16,14 +16,16 @@ pub(crate) struct NameDirectory {
     entries: Mutex<Lru<String, Option<RiotId>>>,
     batch: Mutex<()>,
     cfg: RiotConfig,
+    cancel: CancelToken,
 }
 
 impl NameDirectory {
-    pub(crate) fn new(cfg: RiotConfig) -> Self {
+    pub(crate) fn new(cfg: RiotConfig, cancel: CancelToken) -> Self {
         Self {
             entries: Mutex::new(Lru::new(cfg.max_cached_players)),
             batch: Mutex::new(()),
             cfg,
+            cancel,
         }
     }
 
@@ -52,9 +54,12 @@ impl NameDirectory {
     /// Batch-resolves any PUUIDs not yet present in the directory.
     pub(crate) fn resolve_missing(&self, client: &dyn RiotApi, puuids: &[String]) {
         self.resolve_missing_with(puuids, |missing| {
-            with_rate_limit_retry(self.cfg.retry_attempts, self.cfg.name_retry_wait, || {
-                client.resolve_names(missing)
-            })
+            with_rate_limit_retry(
+                self.cfg.retry_attempts,
+                self.cfg.name_retry_wait,
+                &self.cancel,
+                || client.resolve_names(missing),
+            )
         });
     }
 
@@ -91,7 +96,7 @@ mod tests {
 
     #[test]
     fn omitted_puuids_in_ok_response_are_negative_cached() {
-        let dir = NameDirectory::new(RiotConfig::default());
+        let dir = NameDirectory::new(RiotConfig::default(), CancelToken::default());
         let ids = vec!["found".to_owned(), "omitted".to_owned()];
         dir.resolve_missing_with(&ids, |missing| {
             assert_eq!(missing.len(), 2);

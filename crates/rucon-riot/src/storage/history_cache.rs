@@ -10,24 +10,24 @@ use std::{cmp::Reverse, collections::HashMap, path::PathBuf};
 #[derive(Serialize, Deserialize)]
 struct DiskPlayer {
     id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account_level: Option<u32>,
     agent: String,
     local: bool,
     ally: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     party: Option<u8>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     rank: Option<u8>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     rr: Option<u16>,
     k: u16,
     d: u16,
     a: u16,
     acs: u16,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     hs: Option<u8>,
     adr: u16,
 }
@@ -87,13 +87,13 @@ struct DiskEntry {
     local_agent: String,
     local_kda: [u16; 3],
     local_acs: u16,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     local_hs: Option<u8>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     local_rank: Option<u8>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     local_rr: Option<u16>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     local_rr_change: Option<i32>,
     players: Vec<DiskPlayer>,
 }

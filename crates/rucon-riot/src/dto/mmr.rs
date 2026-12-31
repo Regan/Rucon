@@ -26,7 +26,8 @@ impl SeasonIndex {
             current_act: content
                 .seasons
                 .iter()
-                .find(|s| s.is_active && s.kind.eq_ignore_ascii_case("act"))
+                .filter(|s| s.is_active && s.kind.eq_ignore_ascii_case("act"))
+                .max_by(|a, b| a.start_time.cmp(&b.start_time))
                 .map(|s| s.id.to_ascii_lowercase()),
             pre_ascendant: content
                 .seasons
@@ -133,7 +134,7 @@ impl MmrResponse {
                 .flatten()
                 .filter(|(_, wins)| **wins > 0)
                 .filter_map(|(t, _)| t.parse::<u32>().ok())
-                .chain([info.competitive_tier])
+                .chain((info.number_of_games > 0).then_some(info.competitive_tier))
                 .filter_map(|t| RankTier::from_ranked(u8::try_from(t).unwrap_or(0), legacy))
                 .max();
             peak = peak.max(best);
@@ -221,6 +222,27 @@ mod tests {
         assert_eq!(
             zero_win_only.summarize(&seasons).peak,
             RankTier::from_tier(19)
+        );
+
+        let zero_game_carryover: MmrResponse = serde_json::from_str(
+            r#"{"QueueSkills":{"competitive":{"SeasonalInfoBySeasonID":{
+                "now":{"CompetitiveTier":22,"RankedRating":0,"NumberOfGames":0,"WinsByTier":{}}}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(zero_game_carryover.summarize(&seasons).peak, None);
+
+        let overlapping: ContentResponse = serde_json::from_str(
+            r#"{"Seasons":[
+                {"ID":"older","Type":"act","StartTime":"2026-01-01","IsActive":true},
+                {"ID":"newer","Type":"act","StartTime":"2026-03-01","IsActive":true}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            SeasonIndex::from_content(&overlapping)
+                .current_act
+                .as_deref(),
+            Some("newer")
         );
     }
 }

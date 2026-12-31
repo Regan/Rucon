@@ -99,11 +99,38 @@ fn find<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     }
 }
 
+fn find_non_empty_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    match v {
+        Value::Object(map) => {
+            if let Some(s) = map
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(s);
+            }
+            map.values()
+                .find_map(|child| find_non_empty_str(child, key))
+        }
+        Value::Array(items) => items
+            .iter()
+            .find_map(|child| find_non_empty_str(child, key)),
+        _ => None,
+    }
+}
+
 fn text(v: &Value, key: &str) -> String {
-    find(v, key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
+    for section in ["matchPresenceData", "partyPresenceData"] {
+        if let Some(s) = v
+            .get(section)
+            .and_then(|sub| sub.get(key))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            return s.to_owned();
+        }
+    }
+    find_non_empty_str(v, key).unwrap_or_default().to_owned()
 }
 
 fn number(v: &Value, key: &str) -> Option<u16> {
@@ -164,5 +191,13 @@ mod tests {
             ("PREGAME", "p2", None)
         );
         assert!(Presence::parse_base64("not base64!").is_none());
+
+        let shadowed = STANDARD.encode(
+            r#"{"sessionLoopState":"INGAME","queueId":"","matchMap":"",
+                "matchPresenceData":{"queueId":"competitive","matchMap":"/Game/Maps/Bind/Bind"}}"#,
+        );
+        let s = Presence::parse_base64(&shadowed).unwrap();
+        assert_eq!(s.queue, "competitive");
+        assert_eq!(s.map, "/Game/Maps/Bind/Bind");
     }
 }

@@ -9,7 +9,7 @@ use crate::{
     config::RiotConfig,
     dto::mmr::{ContentResponse, RankSummary, SeasonIndex},
     error::{Result, RiotError},
-    transport::{RiotApi, with_rate_limit_retry},
+    transport::{CancelToken, RiotApi, with_rate_limit_retry},
 };
 use std::{
     collections::HashSet,
@@ -37,15 +37,17 @@ struct SeasonCache {
 
 pub(crate) struct RankDirectory {
     cfg: RiotConfig,
+    cancel: CancelToken,
     store: Mutex<RankStore>,
     completed: Condvar,
     seasons: Mutex<SeasonCache>,
 }
 
 impl RankDirectory {
-    pub(crate) fn new(cfg: RiotConfig) -> Self {
+    pub(crate) fn new(cfg: RiotConfig, cancel: CancelToken) -> Self {
         Self {
             cfg,
+            cancel,
             completed: Condvar::new(),
             store: Mutex::new(RankStore {
                 entries: Lru::new(cfg.max_cached_players),
@@ -106,12 +108,15 @@ impl RankDirectory {
         match_id: &str,
     ) -> Result<RankSummary> {
         let result = match self.seasons(client) {
-            Some(seasons) => {
-                with_rate_limit_retry(self.cfg.retry_attempts, self.cfg.retry_max_wait, || {
+            Some(seasons) => with_rate_limit_retry(
+                self.cfg.retry_attempts,
+                self.cfg.retry_max_wait,
+                &self.cancel,
+                || {
                     let mmr = client.mmr(puuid)?;
                     Ok(mmr.summarize(&seasons))
-                })
-            }
+                },
+            ),
             None => Err(RiotError::Http("season metadata unavailable".into())),
         };
         let mut guard = self.store.lock().unwrap();
@@ -164,9 +169,12 @@ impl RankDirectory {
 
     fn seasons(&self, client: &dyn RiotApi) -> Option<Arc<SeasonIndex>> {
         self.seasons_with(|| {
-            with_rate_limit_retry(self.cfg.retry_attempts, self.cfg.retry_max_wait, || {
-                client.content()
-            })
+            with_rate_limit_retry(
+                self.cfg.retry_attempts,
+                self.cfg.retry_max_wait,
+                &self.cancel,
+                || client.content(),
+            )
         })
     }
 
@@ -206,7 +214,7 @@ mod tests {
 
     #[test]
     fn failed_lookup_cannot_trigger_a_wake_retry_loop() {
-        let ranks = RankDirectory::new(RiotConfig::default());
+        let ranks = RankDirectory::new(RiotConfig::default(), CancelToken::default());
         ranks
             .store
             .lock()
@@ -226,10 +234,13 @@ mod tests {
 
     #[test]
     fn seasons_failure_and_missing_current_act_back_off() {
-        let ranks = RankDirectory::new(RiotConfig {
-            career_retry: Duration::from_secs(30),
-            ..RiotConfig::default()
-        });
+        let ranks = RankDirectory::new(
+            RiotConfig {
+                career_retry: Duration::from_secs(30),
+                ..RiotConfig::default()
+            },
+            CancelToken::default(),
+        );
         let mut calls = 0;
         assert!(
             ranks

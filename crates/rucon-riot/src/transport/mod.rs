@@ -8,5 +8,5 @@ pub(crate) mod ws;
 
 pub(crate) use api::{ApiMatchProvider, RiotApi};
 pub(crate) use client::RiotClient;
-pub(crate) use retry::with_rate_limit_retry;
+pub(crate) use retry::{CancelToken, with_rate_limit_retry};
 pub(crate) use ws::LocalWsWatcher;

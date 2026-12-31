@@ -12,7 +12,7 @@ use crate::{
     repositories::MatchRepository,
     services::ranks::RankDirectory,
     storage::{CachedMatch, MatchCacheStorage},
-    transport::{RiotApi, with_rate_limit_retry},
+    transport::{CancelToken, RiotApi, with_rate_limit_retry},
 };
 use queue::{DetailJob, Job, SharedQueue};
 use rucon_core::{HISTORY_LIMIT, Mode, Stats, summarize};
@@ -174,6 +174,7 @@ impl BackgroundPool {
 
 pub(crate) struct CareerService {
     cfg: RiotConfig,
+    cancel: CancelToken,
     ranks: Arc<RankDirectory>,
     queue: Arc<SharedQueue>,
     store: Arc<Mutex<Store>>,
@@ -196,12 +197,24 @@ impl Drop for CareerService {
     }
 }
 
+struct WorkerDeps {
+    client: Arc<dyn RiotApi>,
+    ranks: Arc<RankDirectory>,
+    store: Arc<Mutex<Store>>,
+    queue: Arc<SharedQueue>,
+    repository: Arc<MatchRepository>,
+    cfg: RiotConfig,
+    cancel: CancelToken,
+    wake: Sender<crate::Wake>,
+}
+
 impl CareerService {
     pub(super) fn background(&self) -> BackgroundPool {
         BackgroundPool(self.queue.clone())
     }
 
     pub(crate) fn cancel(&self) {
+        self.cancel.cancel();
         self.queue.close();
         self.ranks.cancel_pending();
     }
@@ -210,6 +223,7 @@ impl CareerService {
         ranks: Arc<RankDirectory>,
         storage: MatchCacheStorage,
         cfg: RiotConfig,
+        cancel: CancelToken,
         wake: &Sender<crate::Wake>,
         matches: &Arc<MatchRepository>,
     ) -> Self {
@@ -217,33 +231,26 @@ impl CareerService {
         let store = Arc::new(Mutex::new(Store::new(storage, cfg)));
         let mut workers = Vec::with_capacity(cfg.career_workers);
         for i in 0..cfg.career_workers {
-            let (client, ranks, store, queue, repository, wake) = (
-                client.clone(),
-                ranks.clone(),
-                store.clone(),
-                queue.clone(),
-                matches.clone(),
-                wake.clone(),
-            );
+            let deps = WorkerDeps {
+                client: client.clone(),
+                ranks: ranks.clone(),
+                store: store.clone(),
+                queue: queue.clone(),
+                repository: matches.clone(),
+                cfg,
+                cancel: cancel.clone(),
+                wake: wake.clone(),
+            };
             workers.push(
                 thread::Builder::new()
                     .name(format!("riot-career-{i}"))
-                    .spawn(move || {
-                        worker(
-                            client.as_ref(),
-                            &ranks,
-                            &store,
-                            &queue,
-                            &repository,
-                            cfg,
-                            &wake,
-                        );
-                    })
+                    .spawn(move || worker(&deps))
                     .expect("failed to start career worker"),
             );
         }
         Self {
             cfg,
+            cancel,
             ranks,
             queue,
             store,
@@ -334,35 +341,42 @@ impl CareerService {
     }
 }
 
-fn worker(
-    client: &dyn RiotApi,
-    ranks: &RankDirectory,
-    store: &Mutex<Store>,
-    queue: &SharedQueue,
-    repository: &MatchRepository,
-    cfg: RiotConfig,
-    wake: &Sender<crate::Wake>,
-) {
-    while let Some(job) = queue.pop() {
+fn worker(deps: &WorkerDeps) {
+    while let Some(job) = deps.queue.pop() {
         match job {
             Job::Background(task) => {
                 task();
-                queue.finish_background();
+                deps.queue.finish_background();
                 continue;
             }
             Job::Lookup(task) => task(),
             Job::Rank(puuid, match_id) => {
-                let _ = ranks.fetch_and_store(client, &puuid, &match_id);
+                let _ = deps
+                    .ranks
+                    .fetch_and_store(deps.client.as_ref(), &puuid, &match_id);
             }
             Job::History(request) => {
-                handle_history(client, store, queue, cfg, &request);
+                handle_history(
+                    deps.client.as_ref(),
+                    &deps.store,
+                    &deps.queue,
+                    deps.cfg,
+                    &deps.cancel,
+                    &request,
+                );
             }
             Job::Detail(job) => {
-                handle_detail(repository, store, cfg, job, queue.detail_queue_empty());
-                queue.finish_detail();
+                handle_detail(
+                    &deps.repository,
+                    &deps.store,
+                    deps.cfg,
+                    job,
+                    deps.queue.detail_queue_empty(),
+                );
+                deps.queue.finish_detail();
             }
         }
-        if wake.send(crate::Wake::Roster).is_err() {
+        if deps.wake.send(crate::Wake::Roster).is_err() {
             return;
         }
     }
@@ -373,6 +387,7 @@ fn handle_history(
     store: &Mutex<Store>,
     queue: &SharedQueue,
     cfg: RiotConfig,
+    cancel: &CancelToken,
     request: &Request,
 ) {
     if store.lock().unwrap().current(request).is_none() {
@@ -380,7 +395,7 @@ fn handle_history(
     }
     let puuid = &request.key.player.0;
     let mode = request.key.mode;
-    let list = with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, || {
+    let list = with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, cancel, || {
         client.match_history(puuid, HISTORY_LIMIT, Some(mode.queue_id()))
     });
     let ids: Vec<String> = match list {

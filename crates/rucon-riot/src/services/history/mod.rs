@@ -12,7 +12,7 @@ use crate::{
     repositories::MatchRepository,
     services::{careers::BackgroundPool, names::NameDirectory, ranks::RankDirectory},
     storage::{Catalog, HistoryCacheStorage},
-    transport::{RiotApi, with_rate_limit_retry},
+    transport::{CancelToken, RiotApi, with_rate_limit_retry},
 };
 use rucon_core::{HistoryEntry, HistoryState, Mode};
 use scoreboard::{apply_rank_summary, build_entry, rank_summary_would_change, set_player_rank};
@@ -58,6 +58,7 @@ struct Shared {
 }
 
 pub(crate) struct MatchHistoryService {
+    cancel: CancelToken,
     shared: Arc<Shared>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -76,6 +77,7 @@ impl MatchHistoryService {
         deps: HistoryDependencies,
         storage: HistoryCacheStorage,
         cfg: RiotConfig,
+        cancel: CancelToken,
         wake: Sender<crate::Wake>,
     ) -> Self {
         let HistoryDependencies {
@@ -108,17 +110,30 @@ impl MatchHistoryService {
             ready: Condvar::new(),
         });
         let worker_shared = shared.clone();
+        let worker_cancel = cancel.clone();
         let worker = thread::Builder::new()
             .name("riot-history".into())
-            .spawn(move || worker(&client, &names, &ranks, &worker_shared, cfg, &wake))
+            .spawn(move || {
+                worker(
+                    &client,
+                    &names,
+                    &ranks,
+                    &worker_shared,
+                    cfg,
+                    &worker_cancel,
+                    &wake,
+                );
+            })
             .expect("failed to start match history worker");
         Self {
+            cancel,
             shared,
             worker: Some(worker),
         }
     }
 
     pub(crate) fn cancel(&self) {
+        self.cancel.cancel();
         self.shared.commands.lock().unwrap().closed = true;
         self.shared.ready.notify_all();
     }
@@ -151,6 +166,7 @@ fn worker(
     ranks: &Arc<RankDirectory>,
     shared: &Shared,
     cfg: RiotConfig,
+    cancel: &CancelToken,
     wake: &Sender<crate::Wake>,
 ) {
     loop {
@@ -167,7 +183,7 @@ fn worker(
             }
         };
         match cmd {
-            Command::RefreshList => fetch_all(client, names, ranks, shared, cfg, wake),
+            Command::RefreshList => fetch_all(client, names, ranks, shared, cfg, cancel, wake),
             Command::HydrateMatchRanks(match_id) => {
                 hydrate_match_ranks(client, ranks, shared, &match_id, wake);
             }
@@ -196,6 +212,7 @@ fn fetch_all(
     ranks: &RankDirectory,
     shared: &Shared,
     cfg: RiotConfig,
+    cancel: &CancelToken,
     wake: &Sender<crate::Wake>,
 ) {
     let existing = {
@@ -211,7 +228,7 @@ fn fetch_all(
     // Fetch the local player's current competitive rank & RR once so match cards show both.
     let local_summary = ranks.get_or_fetch(client.as_ref(), client.puuid());
 
-    let list = with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, || {
+    let list = with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, cancel, || {
         client.match_history(client.puuid(), cfg.history_list_limit, None)
     });
     let ids: Vec<String> = match list {
@@ -305,7 +322,7 @@ fn fetch_all(
     if !interrupted
         && !shared.commands.lock().unwrap().closed
         && fill_rr_changes(&mut entries, client.puuid(), || {
-            with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, || {
+            with_rate_limit_retry(cfg.retry_attempts, cfg.retry_max_wait, cancel, || {
                 client.competitive_updates(client.puuid(), cfg.history_list_limit)
             })
         })
