@@ -1,10 +1,13 @@
 //! Root GPUI window observing `AppStore` for dynamic auto-sizing and view dispatch.
 
-use crate::ui::{
-    components::{bold, label, resize_height_if_needed, row, tooltip_view},
-    store::AppStore,
-    theme::{colors, layout},
-    views,
+use crate::{
+    assets::vectors,
+    ui::{
+        components::{bold, label, resize_height_if_needed, row, tooltip_view},
+        store::AppStore,
+        theme::{colors, layout},
+        views,
+    },
 };
 use gpui::{prelude::*, *};
 use rucon_core::{Action, DisplayMode, Phase, Tab, Tracker};
@@ -12,6 +15,7 @@ use rucon_core::{Action, DisplayMode, Phase, Tab, Tracker};
 pub(crate) struct TrackerWindow {
     store: Entity<AppStore>,
     sized_height: u32,
+    rendered_key: (u64, bool, bool, Option<&'static str>),
     history_scroll: ScrollHandle,
 }
 
@@ -22,18 +26,17 @@ impl TrackerWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut key = store.read(cx).main_key();
-        cx.observe_in(&store, window, move |_, entity, window, cx| {
+        let rendered_key = store.read(cx).main_key();
+        cx.observe_in(&store, window, move |this, entity, window, cx| {
             let next = entity.read(cx).main_key();
-            if key != next && window.is_visible() {
-                key = next;
+            if this.rendered_key != next && window.is_visible() {
                 cx.notify();
             }
         })
         .detach();
         // The store continues to receive updates while minimized. Catch up on restore.
-        cx.observe_window_visibility(window, |_, visibility, _, cx| {
-            if visibility.is_visible() {
+        cx.observe_window_visibility(window, |this, visibility, _, cx| {
+            if visibility.is_visible() && this.rendered_key != this.store.read(cx).main_key() {
                 cx.notify();
             }
         })
@@ -46,6 +49,7 @@ impl TrackerWindow {
         Self {
             store,
             sized_height: initial_height,
+            rendered_key,
             history_scroll: ScrollHandle::new(),
         }
     }
@@ -74,6 +78,7 @@ impl TrackerWindow {
 impl Render for TrackerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.read(cx);
+        self.rendered_key = store.main_key();
         let tracker = store.tracker();
         resize_height_if_needed(
             window,
@@ -177,6 +182,6 @@ fn display_mode_advice_banner(mode: DisplayMode, cx: &Context<TrackerWindow>) ->
                 .on_click(cx.listener(|window, _, _, cx| {
                     window.dispatch(Action::DismissDisplayWarning, cx);
                 }))
-                .child(bold("✕", 13., colors::ACCENT_GOLD)),
+                .child(vectors::close_icon(11., colors::ACCENT_GOLD)),
         )
 }

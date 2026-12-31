@@ -25,6 +25,11 @@ pub(crate) fn record(event: &'static str) {
     };
     if let Ok(path) = path.lock() {
         let rotate = fs::metadata(&*path).is_ok_and(|m| m.len() >= MAX_BYTES);
+        if rotate {
+            let backup = path.with_extension("log.1");
+            let _ = fs::remove_file(&backup);
+            let _ = fs::rename(&*path, &backup);
+        }
         if let Ok(mut file) = OpenOptions::new()
             .create(true)
             .write(true)

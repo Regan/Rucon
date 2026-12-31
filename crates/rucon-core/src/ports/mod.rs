@@ -30,7 +30,7 @@ pub struct Update {
 pub enum DisplayMode {
     #[default]
     Unknown,
-    /// VALORANT "FullScreen" mode (`FullscreenMode=0`); overlay & hotkey disabled.
+    /// VALORANT "Fullscreen" mode (`FullscreenMode=0`); overlay & hotkey disabled.
     Fullscreen,
     /// VALORANT "Windowed Fullscreen" mode (`FullscreenMode=1`); only mode supporting overlay.
     WindowedFullscreen,

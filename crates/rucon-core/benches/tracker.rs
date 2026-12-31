@@ -1,7 +1,7 @@
 //! Run with cargo bench -p rucon-core --bench tracker. Timings are local diagnostics.
 use rucon_core::{
-    CompletedGame, HISTORY_LIMIT, HistoryEntry, HistoryState, Match, Mode, Phase, Player,
-    ScoreboardPlayer, Stats, assign_parties, summarize,
+    CompletedGame, Connection, HISTORY_LIMIT, HistoryEntry, HistoryState, Match, Mode, Phase,
+    Player, ScoreboardPlayer, Stats, Tracker, Update, assign_parties, summarize,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -55,6 +55,37 @@ fn main() {
     let local_party = HashSet::from(["a".to_owned(), "b".to_owned()]);
     let presence = HashMap::new();
     let career = summarize(&games).unwrap();
+    let mut tracker = Tracker::default();
+    let sample_players: Vec<Player> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| Player {
+            puuid: (*id).into(),
+            agent: "Jett".into(),
+            teammate: i < 5,
+            stats: Stats::Ready(career),
+            ..Default::default()
+        })
+        .collect();
+    let base_match = Match {
+        players: sample_players,
+        phase: Phase::Live,
+        mode: Mode::Competitive,
+        score: Some([4, 3]),
+        ..Default::default()
+    };
+    let mut round = 0u16;
+    bench("Tracker::receive 10-player score update", 50_000, || {
+        round = round.wrapping_add(1);
+        let mut next = base_match.clone();
+        next.score = Some([round % 13, (round + 1) % 13]);
+        black_box(tracker.receive(Update {
+            game: Arc::new(next),
+            connection: Connection::Connected,
+            history: Arc::clone(&history),
+            ..Default::default()
+        }));
+    });
     bench("Build ten roster rows with party grouping", 10_000, || {
         let mut players = Vec::with_capacity(10);
         let mut next = 0;

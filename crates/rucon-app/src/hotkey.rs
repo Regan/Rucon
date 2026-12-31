@@ -2,7 +2,7 @@
 //!
 //! Uses only standard OS hotkey registration (no keyboard hooks or process interaction).
 //! Dynamically registers the shortcut only when VALORANT is in Windowed Fullscreen
-//! and unregisters it whenever VALORANT switches to FullScreen or Windowed.
+//! and unregisters it whenever VALORANT switches to Fullscreen or Windowed.
 
 use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,

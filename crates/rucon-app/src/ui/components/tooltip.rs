@@ -13,6 +13,7 @@ impl Render for TooltipCard {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div().pl(px(10.)).pt(px(16.)).child(
             div()
+                .max_w(px(300.))
                 .px(px(10.))
                 .py(px(7.))
                 .rounded(px(6.))
@@ -24,7 +25,12 @@ impl Render for TooltipCard {
                 .flex_col()
                 .gap(px(2.))
                 .child(bold(self.title.clone(), 12., colors::TEXT_PRIMARY))
-                .child(label(self.detail.clone(), 11., colors::TEXT_SECONDARY)),
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(colors::TEXT_SECONDARY))
+                        .child(self.detail.clone()),
+                ),
         )
     }
 }

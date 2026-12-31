@@ -78,9 +78,10 @@ impl Render for OverlayWindow {
             .gap(px(8.))
             .child(label(hint_text, 11., colors::TEXT_MUTED))
             .child(
-                button("overlay-close", "✕", false)
+                button("overlay-close", "", false)
                     .h(px(26.))
                     .px(px(9.))
+                    .child(vectors::close_icon(11., colors::TEXT_SECONDARY))
                     .on_click(move |_, window, cx| {
                         // GPUI already borrowed this window to dispatch the click.
                         // Looking it up again through its handle would fail.

@@ -126,8 +126,11 @@ pub(crate) fn button(
     title: impl Into<SharedString>,
     active: bool,
 ) -> Stateful<Div> {
-    row()
+    let title = title.into();
+    let has_title = !title.is_empty();
+    let el = row()
         .id(id)
+        .role(Role::Button)
         .justify_center()
         .h(px(30.))
         .px(px(13.))
@@ -145,8 +148,9 @@ pub(crate) fn button(
         }))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(colors::BTN_BG_HOVER)))
-        .active(|s| s.bg(rgb(colors::BTN_BG_PRESSED)))
-        .child(bold(
+        .active(|s| s.bg(rgb(colors::BTN_BG_PRESSED)));
+    if has_title {
+        el.child(bold(
             title,
             12.,
             if active {
@@ -155,6 +159,9 @@ pub(crate) fn button(
                 colors::TEXT_SECONDARY
             },
         ))
+    } else {
+        el
+    }
 }
 
 /// Official VALORANT rank emblem with division label and optional RR subtitle.

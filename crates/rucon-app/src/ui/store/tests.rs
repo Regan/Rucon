@@ -1,0 +1,304 @@
+use super::AppStore;
+use crate::ui::{TrackerWindow, layout};
+use gpui::{
+    AppContext, Entity, KeyUpEvent, Keystroke, Modifiers, Task, TestAppContext, VisualTestContext,
+    WindowHandle, point, px, size,
+};
+use rucon_core::{
+    Action, DisplayMode, HistoryEntry, HistoryState, MatchCommands, OverlayState, Tab, Tracker,
+    Update,
+};
+
+struct NoCommands;
+impl MatchCommands for NoCommands {}
+
+fn open_tracker(cx: &mut TestAppContext) -> (Entity<AppStore>, WindowHandle<TrackerWindow>) {
+    // Exercise the actual windows without a live session or a system-wide hotkey.
+    let store = cx.new(|_| AppStore {
+        tracker: Tracker::default(),
+        overlay: OverlayState::new(),
+        commands: Box::new(NoCommands),
+        overlay_window: None,
+        hotkey: None,
+        _events_task: Task::ready(()),
+        _hotkey_task: None,
+        opening_overlay: false,
+    });
+    let height = store.read_with(cx, |s, _| layout::window_height(s.tracker()));
+    let main = cx.open_window(size(px(layout::WINDOW_WIDTH), px(height)), |window, cx| {
+        TrackerWindow::new(store.clone(), height as u32, window, cx)
+    });
+    (store, main)
+}
+
+fn open_history(cx: &mut TestAppContext) -> (Entity<AppStore>, WindowHandle<TrackerWindow>, f32) {
+    let (store, main) = open_tracker(cx);
+    let entries = (1..=12)
+        .map(|i| {
+            HistoryEntry {
+                match_id: i.to_string(),
+                ..Default::default()
+            }
+            .into()
+        })
+        .collect::<Vec<_>>();
+    let height = store.update(cx, |s, cx| {
+        s.tracker.receive(Update {
+            history: HistoryState::Loading(entries[..10].to_vec()).into(),
+            ..Default::default()
+        });
+        s.dispatch(Action::SetTab(Tab::History), cx);
+        let height = layout::window_height(s.tracker());
+        s.tracker.receive(Update {
+            history: HistoryState::Ready(entries).into(),
+            ..Default::default()
+        });
+        assert_eq!(layout::window_height(s.tracker()), height);
+        height
+    });
+    let view = VisualTestContext::from_window(main.into(), cx);
+    view.simulate_resize(size(px(layout::WINDOW_WIDTH), px(height)));
+    view.run_until_parked();
+    (store, main, height)
+}
+
+#[gpui::test]
+fn history_scrollbar_drags_outside_the_track_and_jumps_back_on_click(cx: &mut TestAppContext) {
+    let (store, main, height) = open_history(cx);
+    let mut view = VisualTestContext::from_window(main.into(), cx);
+    let top = layout::HEADER_HEIGHT + layout::HEADING_HEIGHT;
+    let start = point(px(layout::WINDOW_WIDTH - 12.), px(top + 14.));
+    let end = point(px(layout::WINDOW_WIDTH - 60.), px(top + 200.));
+    let left = gpui::MouseButton::Left;
+    let modifiers = Modifiers::default();
+    view.simulate_mouse_down(start, left, modifiers);
+    view.simulate_mouse_move(end, left, modifiers);
+    view.simulate_mouse_up(end, left, modifiers);
+    let bottom = point(px(130.), px(height - layout::HISTORY_BOTTOM_PAD - 8.));
+    view.simulate_click(bottom, modifiers);
+    store.read_with(cx, |s, _| {
+        assert_eq!(s.tracker().selected_match(), Some("12"));
+    });
+    view.simulate_click(point(px(54.), px(top - 28.)), modifiers);
+    view.simulate_click(start, modifiers);
+    view.simulate_click(bottom, modifiers);
+    store.read_with(cx, |s, _| {
+        assert_eq!(s.tracker().selected_match(), Some("10"));
+    });
+}
+
+#[gpui::test]
+fn history_shows_ten_rows_and_keeps_its_scroll_position_after_back(cx: &mut TestAppContext) {
+    let (store, main, height) = open_history(cx);
+    let mut view = VisualTestContext::from_window(main.into(), cx);
+    let last_row = point(px(130.), px(height - layout::HISTORY_BOTTOM_PAD - 4.));
+    let back = point(
+        px(54.),
+        px(layout::HEADER_HEIGHT + layout::HEADING_HEIGHT / 2.),
+    );
+    for expected in ["10", "12", "12"] {
+        view.simulate_click(last_row, Modifiers::default());
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.tracker().selected_match(), Some(expected));
+        });
+        view.simulate_click(back, Modifiers::default());
+        store.read_with(cx, |s, _| assert_eq!(s.tracker().selected_match(), None));
+        if expected == "10" {
+            view.simulate_event(gpui::ScrollEvent {
+                position: last_row,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-500.))),
+                modifiers: Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            view.run_until_parked();
+        }
+    }
+}
+
+#[gpui::test]
+fn overlay_survives_loading_and_recovers_after_restricted_display_modes(cx: &mut TestAppContext) {
+    use rucon_core::{Match, Phase};
+    let (store, _main) = open_tracker(cx);
+    let send = |cx: &mut TestAppContext, display_mode, phase, score| {
+        store.update(cx, |s, cx| {
+            s.receive_update(
+                Update {
+                    display_mode,
+                    game: Match {
+                        phase,
+                        score,
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+    };
+    let borderless = DisplayMode::WindowedFullscreen;
+    send(cx, borderless, Phase::Select, None);
+    let popup = store.read_with(cx, |s, _| s.overlay_window.unwrap());
+    for score in [[0, 0], [1, 0], [4, 3]] {
+        send(cx, borderless, Phase::Live, Some(score));
+        assert!(cx.windows().contains(&popup.into()));
+    }
+    for blocked in [DisplayMode::Fullscreen, DisplayMode::Windowed] {
+        send(cx, blocked, Phase::Live, Some([4, 3]));
+        store.update(cx, AppStore::toggle_overlay);
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        assert!(!store.read_with(cx, |s, _| s.overlay.supported()));
+        send(cx, borderless, Phase::Live, Some([4, 3]));
+        assert!(store.read_with(cx, |s, _| s.overlay.supported()));
+        store.update(cx, AppStore::toggle_overlay);
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
+    }
+}
+
+#[gpui::test]
+fn restoring_main_window_renders_the_latest_warning_and_close_target(cx: &mut TestAppContext) {
+    let (store, main) = open_tracker(cx);
+    let mut view = VisualTestContext::from_window(main.into(), cx);
+    view.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    view.run_until_parked();
+    for display_mode in [DisplayMode::WindowedFullscreen, DisplayMode::Windowed] {
+        store.update(cx, |s, cx| {
+            s.receive_update(
+                Update {
+                    display_mode,
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        view.run_until_parked();
+    }
+    assert!(store.read_with(cx, |s, _| s.tracker.show_display_warning()));
+    view.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    view.run_until_parked();
+    let close = point(
+        px(layout::WINDOW_WIDTH - 37.),
+        px(layout::HEADER_HEIGHT + layout::BANNER_HEIGHT / 2.),
+    );
+    view.simulate_click(close, Modifiers::default());
+    assert!(!store.read_with(cx, |s, _| s.tracker.show_display_warning()));
+}
+
+#[gpui::test]
+fn clicking_warning_close_reclaims_height_without_enabling_the_overlay(cx: &mut TestAppContext) {
+    let (store, main) = open_tracker(cx);
+    let mut view = VisualTestContext::from_window(main.into(), cx);
+    let initial = store.read_with(cx, |s, _| layout::window_height(s.tracker()));
+    store.update(cx, |s, cx| {
+        s.tracker.receive(Update {
+            display_mode: DisplayMode::Windowed,
+            ..Default::default()
+        });
+        s.overlay.on_display_mode(s.tracker.display_mode());
+        cx.notify();
+    });
+    view.run_until_parked();
+    store.read_with(cx, |s, _| {
+        assert_eq!(
+            layout::window_height(s.tracker()),
+            initial + layout::BANNER_HEIGHT
+        );
+    });
+    let close = point(
+        px(layout::WINDOW_WIDTH - 37.),
+        px(layout::HEADER_HEIGHT + layout::BANNER_HEIGHT / 2.),
+    );
+    view.simulate_click(close, Modifiers::default());
+    store.read_with(cx, |s, _| {
+        assert!(!s.tracker.show_display_warning());
+        assert!(!s.overlay.supported());
+        assert_eq!(layout::window_height(s.tracker()), initial);
+    });
+    assert_eq!(cx.windows(), vec![main.into()]);
+}
+
+#[gpui::test]
+fn auto_show_switch_toggles_without_opening_the_popup(cx: &mut TestAppContext) {
+    let (store, main) = open_tracker(cx);
+    let mut view = VisualTestContext::from_window(main.into(), cx);
+    let enabled = || store.read_with(cx, |s, _| s.overlay.auto_enabled());
+    assert!(enabled());
+    view.update(gpui::Window::focus_next);
+    view.simulate_keystrokes("space");
+    view.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("space").unwrap(),
+    });
+    assert!(!enabled());
+    let label = point(
+        px(layout::WINDOW_WIDTH - 210.),
+        px(layout::HEADER_HEIGHT / 2.),
+    );
+    view.simulate_click(label, Modifiers::default());
+    assert!(enabled());
+    assert_eq!(cx.windows(), vec![main.into()]);
+}
+
+#[gpui::test]
+fn close_button_removes_only_the_popup_and_allows_reopening(cx: &mut TestAppContext) {
+    let (store, main) = open_tracker(cx);
+    for _ in 0..2 {
+        store.update(cx, AppStore::toggle_overlay);
+        cx.run_until_parked();
+        let handle = store.read_with(cx, |s, _| s.overlay_window.unwrap());
+        assert_eq!(cx.windows().len(), 2);
+        let mut popup = VisualTestContext::from_window(handle.into(), cx);
+        // Click inside the rightmost header button, past the 18 px outer padding.
+        let close = point(
+            px(layout::OVERLAY_WIDTH - 32.),
+            px(layout::OVERLAY_HEADER_HEIGHT / 2.),
+        );
+        popup.simulate_click(close, Modifiers::default());
+        assert_eq!(cx.windows(), vec![main.into()]);
+        store.read_with(cx, |s, _| {
+            assert!(!s.overlay.visible());
+            assert!(s.overlay_window.is_none());
+        });
+    }
+}
+
+#[gpui::test]
+fn toggling_overlay_closed_mid_open_does_not_leak_popup(cx: &mut TestAppContext) {
+    let (store, main) = open_tracker(cx);
+    store.update(cx, |s, cx| {
+        s.toggle_overlay(cx);
+        s.toggle_overlay(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows(), vec![main.into()]);
+    store.read_with(cx, |s, _| {
+        assert!(!s.overlay.visible());
+        assert!(!s.opening_overlay);
+        assert!(s.overlay_window.is_none());
+    });
+}
+
+#[gpui::test]
+fn resized_short_history_window_scrolls_and_selects_bottom_row(cx: &mut TestAppContext) {
+    let (store, main, _) = open_history(cx);
+    let mut view = VisualTestContext::from_window(main.into(), cx);
+    let short_height = 440.;
+    view.simulate_resize(size(px(layout::WINDOW_WIDTH), px(short_height)));
+    view.run_until_parked();
+    let top = layout::HEADER_HEIGHT + layout::HEADING_HEIGHT;
+    let start = point(px(layout::WINDOW_WIDTH - 12.), px(top + 20.));
+    let end = point(px(layout::WINDOW_WIDTH - 12.), px(short_height - 10.));
+    let left = gpui::MouseButton::Left;
+    let modifiers = Modifiers::default();
+    view.simulate_mouse_down(start, left, modifiers);
+    view.simulate_mouse_move(end, left, modifiers);
+    view.simulate_mouse_up(end, left, modifiers);
+    let bottom = point(px(130.), px(short_height - layout::HISTORY_BOTTOM_PAD - 8.));
+    view.simulate_click(bottom, modifiers);
+    store.read_with(cx, |s, _| {
+        assert_eq!(s.tracker().selected_match(), Some("12"));
+    });
+}

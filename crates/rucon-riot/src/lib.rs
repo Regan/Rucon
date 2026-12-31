@@ -11,7 +11,6 @@ mod error;
 mod repositories;
 mod runtime;
 mod services;
-use runtime::Mailbox;
 mod storage;
 mod transport;
 
@@ -20,6 +19,7 @@ use error::RiotError;
 use rucon_core::{
     Connection, DisplayMode, HistoryState, Match, MatchCommands, MatchEvents, Update,
 };
+use runtime::Mailbox;
 use services::LiveSession;
 use std::{
     collections::VecDeque,

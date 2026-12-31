@@ -108,6 +108,44 @@ pub(crate) fn external_link(size: f32, color: u32) -> impl IntoElement {
     .flex_shrink_0()
 }
 
+/// Crisp close (`×`) vector icon drawn on a GPUI canvas for consistent rendering.
+pub(crate) fn close_icon(size: f32, color: u32) -> impl IntoElement {
+    let scale = size / 12.0;
+    let stroke = (1.5 * scale).max(1.2);
+    canvas(
+        |_, _, _| (),
+        move |b, _, w, _| {
+            let s = |x: f32, y: f32| (x * scale, y * scale);
+            draw(w, b, &[s(2.4, 2.4), s(9.6, 9.6)], stroke, color);
+            draw(w, b, &[s(9.6, 2.4), s(2.4, 9.6)], stroke, color);
+        },
+    )
+    .size(px(size))
+    .flex_shrink_0()
+}
+
+/// Crisp left-arrow (`←`) vector icon drawn on a GPUI canvas.
+pub(crate) fn arrow_left(size: f32, color: u32) -> impl IntoElement {
+    let scale = size / 12.0;
+    let stroke = (1.45 * scale).max(1.15);
+    canvas(
+        |_, _, _| (),
+        move |b, _, w, _| {
+            let s = |x: f32, y: f32| (x * scale, y * scale);
+            draw(w, b, &[s(10.2, 6.0), s(2.0, 6.0)], stroke, color);
+            draw(
+                w,
+                b,
+                &[s(5.4, 2.4), s(1.8, 6.0), s(5.4, 9.6)],
+                stroke,
+                color,
+            );
+        },
+    )
+    .size(px(size))
+    .flex_shrink_0()
+}
+
 pub(crate) fn brand_mark() -> impl IntoElement {
     canvas(
         |_, _, _| (),

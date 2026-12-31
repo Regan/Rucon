@@ -103,11 +103,25 @@ fn persist<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
         }
         Ok(())
     })();
-    let result = result.and_then(|()| fs::rename(&tmp, path));
+    let result = result.and_then(|()| rename_with_retry(&tmp, path));
     if result.is_err() {
         let _ = fs::remove_file(tmp);
     }
     result
+}
+
+/// Retries atomic rename briefly on Windows to ride out transient AV/indexer locks.
+fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
+    const RETRIES: usize = 3;
+    for attempt in 0..RETRIES {
+        match fs::rename(src, dst) {
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied && attempt + 1 < RETRIES => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            other => return other,
+        }
+    }
+    unreachable!()
 }
 
 #[cfg(test)]

@@ -1,21 +1,27 @@
 //! Full Post-Game Scoreboard detail view for a single historical match.
 
 use super::{format_time_ago, open_match_button, outcome_style};
-use crate::ui::{
-    TrackerWindow,
-    components::{
-        PartyCellData, bold, button, format_hs, label,
-        player_table::{self, HISTORY, Identity, RowLayout},
-        row, stat_cell, table_header_bar,
+use crate::{
+    assets::vectors,
+    ui::{
+        TrackerWindow,
+        components::{
+            PartyCellData, bold, button, format_hs, label,
+            player_table::{self, HISTORY, Identity, RowLayout},
+            row, stat_cell, table_header_bar,
+        },
+        theme::{colors, layout},
     },
-    theme::{colors, layout},
 };
 use gpui::{prelude::*, *};
 use rucon_core::{Action, HistoryEntry, ScoreboardPlayer};
 
 pub(super) fn render_detail(entry: &HistoryEntry, cx: &Context<TrackerWindow>) -> Div {
     let (outcome_text, accent) = outcome_style(entry.outcome, true);
-    let back = button("history-back", "← Back", false)
+    let back = button("history-back", "", false)
+        .gap(px(6.))
+        .child(vectors::arrow_left(12., colors::TEXT_SECONDARY))
+        .child(bold("Back", 12., colors::TEXT_SECONDARY))
         .on_click(cx.listener(|window, _, _, cx| window.dispatch(Action::CloseMatch, cx)));
     let mut heading = row()
         .gap(px(14.))
