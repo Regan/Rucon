@@ -83,6 +83,7 @@ impl Drop for LiveSession {
     fn drop(&mut self) {
         self.cancel.cancel();
         self.ws.cancel();
+        self.names.cancel();
         self.history.cancel();
         self.careers.cancel();
     }
@@ -386,13 +387,26 @@ impl LiveSession {
         // A score update alone can reuse the projected players, including party order.
         self.roster.score = next.score;
         let mut changed = next != self.roster || parties_changed;
-        self.presence_parties = parties;
-        self.roster = next;
         let party_id = presence
             .as_ref()
-            .filter(|_| self.roster.phase != Phase::Waiting)
+            .filter(|_| next.phase != Phase::Waiting)
             .map_or("", |p| p.party.as_str());
-        if self.party.id != party_id || roster_changed || parties_changed || ws_reconnected {
+        let local_party_conflict = self
+            .party
+            .members
+            .iter()
+            .any(|member| parties.get(member).is_some_and(|id| id != party_id));
+        let local_party_presence_changed = parties_changed
+            && (parties.iter().any(|(puuid, id)| {
+                (id == party_id || self.party.members.contains(puuid))
+                    && self.presence_parties.get(puuid) != Some(id)
+            }) || self.presence_parties.iter().any(|(puuid, id)| {
+                (id == party_id || self.party.members.contains(puuid))
+                    && parties.get(puuid) != Some(id)
+            }));
+        self.presence_parties = parties;
+        self.roster = next;
+        if self.party.id != party_id || roster_changed || ws_reconnected || local_party_conflict {
             self.party_refresh_at = Instant::now();
             changed = true;
             // Drop the old receiver so stale membership can never affect a new party.
@@ -403,6 +417,8 @@ impl LiveSession {
             self.party_pending = None;
             self.names_dirty = self.roster.phase != Phase::Waiting;
             self.names_resolved = self.roster.phase == Phase::Waiting;
+        } else if local_party_presence_changed {
+            self.party_refresh_at = Instant::now();
         }
         if !party_id.is_empty()
             && self.party_pending.is_none()

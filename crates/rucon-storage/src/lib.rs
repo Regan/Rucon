@@ -49,3 +49,58 @@ fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
     }
     unreachable!()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rucon-storage-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn temp_files(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "tmp"))
+            .collect()
+    }
+
+    #[test]
+    fn write_atomic_creates_and_replaces_file() {
+        let dir = temp_dir("replace");
+        let path = dir.join("nested").join("data.json");
+
+        write_atomic(&path, |w| w.write_all(b"first")).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+
+        write_atomic(&path, |w| w.write_all(b"second")).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert!(temp_files(path.parent().unwrap()).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_write_preserves_original_and_cleans_up_temp() {
+        let dir = temp_dir("fail");
+        let path = dir.join("data.json");
+
+        write_atomic(&path, |w| w.write_all(b"original")).unwrap();
+        let err = write_atomic(&path, |w| {
+            w.write_all(b"partial")?;
+            Err(io::Error::other("simulated failure"))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert!(temp_files(&dir).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

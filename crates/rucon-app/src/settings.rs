@@ -62,11 +62,17 @@ impl SettingsStore {
     }
 }
 
+#[derive(Default)]
+struct PendingState {
+    next: Option<UserSettings>,
+    active: bool,
+}
+
 /// One writer per burst. Rapid changes replace the pending value. Closing the
 /// app drains the last write, so a pending save cannot be lost on exit.
 pub(crate) struct SettingsWriter {
     store: SettingsStore,
-    pending: std::sync::Arc<std::sync::Mutex<Option<UserSettings>>>,
+    state: std::sync::Arc<std::sync::Mutex<PendingState>>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -74,45 +80,76 @@ impl SettingsWriter {
     pub(crate) fn new(store: SettingsStore) -> Self {
         Self {
             store,
-            pending: Default::default(),
+            state: Default::default(),
             worker: None,
         }
     }
 
     pub(crate) fn queue(&mut self, settings: UserSettings) {
-        let mut pending = self.pending.lock().unwrap();
-        if pending.replace(settings).is_some() {
-            return;
+        let old_worker = {
+            let mut state = self.state.lock().unwrap();
+            state.next = Some(settings);
+            if state.active {
+                return;
+            }
+            state.active = true;
+            self.worker.take()
+        };
+        if let Some(worker) = old_worker {
+            let _ = worker.join();
         }
-        let queue = self.pending.clone();
+        let shared = self.state.clone();
         let store = self.store.clone();
-        self.worker = std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name("rucon-settings".into())
             .spawn(move || {
-                loop {
-                    let next = queue.lock().unwrap().as_ref().unwrap().clone();
-                    store.save(&next);
-                    let mut pending = queue.lock().unwrap();
-                    if pending.as_ref() == Some(&next) {
-                        *pending = None;
-                        break;
+                struct ActiveGuard(std::sync::Arc<std::sync::Mutex<PendingState>>);
+                impl Drop for ActiveGuard {
+                    fn drop(&mut self) {
+                        if let Ok(mut state) = self.0.lock() {
+                            state.active = false;
+                        }
                     }
                 }
-            })
-            .ok();
-        if self.worker.is_none()
-            && let Some(settings) = pending.take()
-        {
-            self.store.save(&settings);
+                let _guard = ActiveGuard(shared.clone());
+                loop {
+                    let next = {
+                        let mut state = shared.lock().unwrap();
+                        match state.next.take() {
+                            Some(next) => next,
+                            None => {
+                                state.active = false;
+                                break;
+                            }
+                        }
+                    };
+                    store.save(&next);
+                }
+            }) {
+            Ok(worker) => self.worker = Some(worker),
+            Err(_) => {
+                let fallback = {
+                    let mut state = self.state.lock().unwrap();
+                    state.active = false;
+                    state.next.take()
+                };
+                if let Some(settings) = fallback {
+                    self.store.save(&settings);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn flush(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
 }
 
 impl Drop for SettingsWriter {
     fn drop(&mut self) {
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        self.flush();
     }
 }
 
@@ -165,6 +202,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(store.load(), UserSettings::default());
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn settings_writer_handles_separate_bursts_without_detaching_or_losing_writes() {
+        let path =
+            std::env::temp_dir().join(format!("rucon-settings-bursts-{}.json", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let store = SettingsStore { path: path.clone() };
+        let disabled = UserSettings {
+            auto_show_overlay: false,
+        };
+        let enabled = UserSettings {
+            auto_show_overlay: true,
+        };
+
+        {
+            let mut writer = SettingsWriter::new(store.clone());
+            writer.queue(disabled.clone());
+            writer.flush();
+            assert_eq!(store.load(), disabled);
+
+            writer.queue(enabled.clone());
+            // Let the burst thread finish on its own before queuing a second burst
+            // so `queue` must reap the previous `JoinHandle` before spawning again.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while writer.state.lock().unwrap().active {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(store.load(), enabled);
+
+            writer.queue(disabled.clone());
+        }
+        assert_eq!(store.load(), disabled);
 
         let _ = fs::remove_file(&path);
     }

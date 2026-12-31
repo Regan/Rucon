@@ -73,6 +73,12 @@ impl NameDirectory {
             .collect()
     }
 
+    pub(crate) fn cancel(&self) {
+        self.cancel.cancel();
+        let _pending = self.pending.lock().unwrap();
+        self.ready.notify_all();
+    }
+
     /// Batch-resolves any PUUIDs not yet present in the directory.
     pub(crate) fn resolve_missing(&self, client: &dyn RiotApi, puuids: &[String]) {
         self.resolve_missing_with(puuids, |missing| {
@@ -90,6 +96,9 @@ impl NameDirectory {
         puuids: &[String],
         fetch: impl FnOnce(&[String]) -> crate::error::Result<Vec<NameEntry>>,
     ) {
+        if self.cancel.is_cancelled() {
+            return;
+        }
         // Claim only the IDs we own. Disjoint batches can make progress independently.
         let (owned, shared): (Vec<_>, Vec<_>) = {
             let mut pending = self.pending.lock().unwrap();
@@ -98,31 +107,44 @@ impl NameDirectory {
                 .partition(|id| pending.insert(id.clone()))
         };
         if !owned.is_empty() {
-            if let Ok(resolved) = fetch(&owned) {
+            struct PendingGuard<'a> {
+                dir: &'a NameDirectory,
+                owned: Vec<String>,
+            }
+            impl Drop for PendingGuard<'_> {
+                fn drop(&mut self) {
+                    if let Ok(mut pending) = self.dir.pending.lock() {
+                        for id in self.owned.drain(..) {
+                            pending.remove(&id);
+                        }
+                        self.dir.ready.notify_all();
+                    }
+                }
+            }
+            let guard = PendingGuard { dir: self, owned };
+            if !self.cancel.is_cancelled()
+                && let Ok(resolved) = fetch(&guard.owned)
+            {
                 let mut entries = self.entries.lock().unwrap();
                 for entry in resolved {
-                    if owned.contains(&entry.subject) {
+                    if guard.owned.contains(&entry.subject) {
                         entries.insert(
                             entry.subject,
                             RiotId::new(&entry.game_name, &entry.tag_line),
                         );
                     }
                 }
-                for id in &owned {
+                for id in &guard.owned {
                     if entries.get(id).is_none() {
                         entries.insert(id.clone(), None);
                     }
                 }
             }
-            let mut pending = self.pending.lock().unwrap();
-            for id in owned {
-                pending.remove(&id);
-            }
-            self.ready.notify_all();
+            drop(guard);
         }
         if !shared.is_empty() {
             let mut pending = self.pending.lock().unwrap();
-            while shared.iter().any(|id| pending.contains(id)) {
+            while !self.cancel.is_cancelled() && shared.iter().any(|id| pending.contains(id)) {
                 pending = self.ready.wait(pending).unwrap();
             }
         }
@@ -174,5 +196,37 @@ mod tests {
             });
         });
         assert!(dir.known("history") && dir.known("live"));
+    }
+
+    #[test]
+    fn cancel_unblocks_waiters_on_shared_ids() {
+        let dir = NameDirectory::new(RiotConfig::default(), CancelToken::default());
+        let (started, ready) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let (waiter_done_tx, waiter_done_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let dir = &dir;
+            scope.spawn(move || {
+                dir.resolve_missing_with(&["shared".into()], |_| {
+                    started.send(()).unwrap();
+                    let _ = wait.recv_timeout(std::time::Duration::from_secs(3));
+                    Ok(vec![])
+                });
+            });
+            ready.recv().unwrap();
+            scope.spawn(move || {
+                dir.resolve_missing_with(&["shared".into()], |_| {
+                    panic!("shared waiter should not fetch")
+                });
+                waiter_done_tx.send(()).unwrap();
+            });
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            dir.cancel();
+            waiter_done_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("cancel must wake shared name waiters");
+            release.send(()).unwrap();
+        });
+        assert!(dir.pending.lock().unwrap().is_empty());
     }
 }

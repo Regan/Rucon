@@ -49,6 +49,8 @@ struct Commands {
 struct Shared {
     pool: BackgroundPool,
     matches: Arc<MatchRepository>,
+    names: Arc<NameDirectory>,
+    ranks: Arc<RankDirectory>,
     state: Mutex<Arc<HistoryState>>,
     cache: Mutex<HashMap<String, Arc<HistoryEntry>>>,
     storage: HistoryCacheStorage,
@@ -110,6 +112,8 @@ impl MatchHistoryService {
         let shared = Arc::new(Shared {
             pool,
             matches,
+            names,
+            ranks,
             state: Mutex::new(Arc::default()),
             cache: Mutex::new(initial_cache),
             storage,
@@ -122,15 +126,7 @@ impl MatchHistoryService {
         let worker = thread::Builder::new()
             .name("riot-history".into())
             .spawn(move || {
-                worker(
-                    &client,
-                    &names,
-                    &ranks,
-                    &worker_shared,
-                    cfg,
-                    &worker_cancel,
-                    &wake,
-                );
+                worker(&client, &worker_shared, cfg, &worker_cancel, &wake);
             })
             .expect("failed to start match history worker");
         Self {
@@ -143,6 +139,8 @@ impl MatchHistoryService {
     pub(crate) fn cancel(&self) {
         self.cancel.cancel();
         self.shared.matches.cancel();
+        self.shared.names.cancel();
+        self.shared.ranks.cancel_pending();
         self.shared.commands.lock().unwrap().closed = true;
         self.shared.ready.notify_all();
     }
@@ -171,8 +169,6 @@ impl MatchHistoryService {
 
 fn worker(
     client: &Arc<dyn RiotApi>,
-    names: &NameDirectory,
-    ranks: &Arc<RankDirectory>,
     shared: &Shared,
     cfg: RiotConfig,
     cancel: &CancelToken,
@@ -192,9 +188,9 @@ fn worker(
             }
         };
         match cmd {
-            Command::RefreshList => fetch_all(client, names, ranks, shared, cfg, cancel, wake),
+            Command::RefreshList => fetch_all(client, shared, cfg, cancel, wake),
             Command::HydrateMatchRanks(match_id) => {
-                hydrate_match_ranks(client, ranks, shared, &match_id, wake);
+                hydrate_match_ranks(client, shared, &match_id, wake);
             }
         }
     }
@@ -217,8 +213,6 @@ fn cached_entries_sorted(
 
 fn fetch_all(
     client: &Arc<dyn RiotApi>,
-    names: &NameDirectory,
-    ranks: &Arc<RankDirectory>,
     shared: &Shared,
     cfg: RiotConfig,
     cancel: &CancelToken,
@@ -271,7 +265,7 @@ fn fetch_all(
     // The history thread can publish cards while the background pool refreshes MMR.
     let (tx, rx) = mpsc::channel();
     {
-        let (client, ranks) = (client.clone(), ranks.clone());
+        let (client, ranks) = (client.clone(), shared.ranks.clone());
         shared.pool.submit(move || {
             let summary = ranks.history_rank(client.as_ref(), client.puuid(), new_competitive);
             let _ = tx.send(summary);
@@ -307,7 +301,7 @@ fn fetch_all(
             continue;
         }
         if let Some(mut entry) = build_entry(&details, client.puuid(), &catalog) {
-            hydrate_names(client.as_ref(), names, &mut entry);
+            hydrate_names(client.as_ref(), &shared.names, &mut entry);
             slots[index] = Some(Arc::new(entry));
             cache_dirty = true;
             publish_state(shared, HistoryState::Loading(available(&slots)), wake);
@@ -321,12 +315,15 @@ fn fetch_all(
             })
         });
     }
+    if cancel.is_cancelled() {
+        return;
+    }
     let local_summary = rx.recv().ok().flatten();
     if cancel.is_cancelled() {
         return;
     }
     for entry in &mut entries {
-        cache_dirty |= apply_cached_ranks(ranks, entry, local_summary);
+        cache_dirty |= apply_cached_ranks(&shared.ranks, entry, local_summary);
     }
     if cache_dirty {
         let mut cache = shared.cache.lock().unwrap();
@@ -414,7 +411,6 @@ fn fill_rr_changes(
 /// Look up missing scoreboard ranks on spare workers, applying results as they arrive.
 fn hydrate_match_ranks(
     client: &Arc<dyn RiotApi>,
-    ranks: &Arc<RankDirectory>,
     shared: &Shared,
     match_id: &str,
     wake: &Sender<crate::Wake>,
@@ -437,7 +433,7 @@ fn hydrate_match_ranks(
 
     let (tx, rx) = mpsc::channel();
     for puuid in missing_puuids {
-        let (client, ranks, tx) = (client.clone(), ranks.clone(), tx.clone());
+        let (client, ranks, tx) = (client.clone(), shared.ranks.clone(), tx.clone());
         shared.pool.submit(move || {
             if let Some(summary) = ranks.get_or_fetch(client.as_ref(), &puuid) {
                 let _ = tx.send((puuid, summary));

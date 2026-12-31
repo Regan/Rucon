@@ -497,3 +497,76 @@ fn reconnecting_while_on_history_tab_requests_history_once(cx: &mut TestAppConte
     });
     assert_eq!(requests.load(Ordering::SeqCst), 2);
 }
+
+#[gpui::test]
+fn revisiting_history_tab_after_partial_load_retries_and_tray_toggle_cancels_mid_open(
+    cx: &mut TestAppContext,
+) {
+    use crate::tray::TrayAction;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct CountingCommands(Arc<AtomicUsize>);
+    impl MatchCommands for CountingCommands {
+        fn request_history(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let cmd_counter = requests.clone();
+    let store = cx.new(|_| AppStore {
+        tracker: Tracker::default(),
+        overlay: OverlayState::new(),
+        commands: Box::new(CountingCommands(cmd_counter)),
+        settings: None,
+        main_window: None,
+        opening_main: false,
+        want_main: true,
+        overlay_window: None,
+        hotkey: None,
+        tray: None,
+        close_to_tray: true,
+        quit_on_close: false,
+        _events_task: Task::ready(()),
+        _hotkey_task: None,
+        _tray_task: None,
+        opening_overlay: false,
+    });
+    let height = store.read_with(cx, |s, _| layout::window_height(s.tracker()));
+    let main = cx.open_window(size(px(layout::WINDOW_WIDTH), px(height)), |window, cx| {
+        TrackerWindow::new(store.clone(), height as u32, window, cx)
+    });
+    store.update(cx, |s, cx| {
+        s.main_window = Some(main);
+        s.tracker.receive(Update {
+            history: HistoryState::Partial(vec![HistoryEntry::default().into()]).into(),
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    let mut view = VisualTestContext::from_window(main.into(), cx);
+    view.update(gpui::Window::focus_next);
+    view.update(gpui::Window::focus_next);
+    view.simulate_keystrokes("space");
+    view.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("space").unwrap(),
+    });
+    assert_eq!(store.read_with(cx, |s, _| s.tracker().tab()), Tab::History);
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    // Toggling the main window from tray while a reopen is still in flight cancels the open.
+    store.update(cx, |s, cx| {
+        s.hide_main_window(cx);
+        s.show_main_window(cx);
+        s.handle_tray_action(TrayAction::ToggleWindow, cx);
+    });
+    cx.run_until_parked();
+    store.read_with(cx, |s, _| {
+        assert!(!s.want_main);
+        assert!(!s.opening_main);
+        assert!(s.main_window.is_none());
+    });
+}

@@ -572,7 +572,7 @@ fn schedule_save(deps: &WorkerDeps) {
             let saved = storage.save(&snapshot);
             let mut guard = store.lock().unwrap();
             if saved {
-                guard.unsaved_matches -= count;
+                guard.unsaved_matches = guard.unsaved_matches.saturating_sub(count);
                 if guard.unsaved_matches != 0 {
                     continue;
                 }

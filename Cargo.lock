@@ -4537,7 +4537,7 @@ dependencies = [
 
 [[package]]
 name = "rucon"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "global-hotkey",
  "gpui",
@@ -4553,11 +4553,11 @@ dependencies = [
 
 [[package]]
 name = "rucon-core"
-version = "0.5.2"
+version = "0.5.3"
 
 [[package]]
 name = "rucon-riot"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "base64",
  "native-tls",
@@ -4572,7 +4572,7 @@ dependencies = [
 
 [[package]]
 name = "rucon-storage"
-version = "0.5.2"
+version = "0.5.3"
 
 [[package]]
 name = "rustc-demangle"

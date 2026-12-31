@@ -642,3 +642,88 @@ fn real_wakes_restore_catalog_and_retry_only_the_missing_detail_during_a_quiet_g
     drop(session);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn unrelated_lobby_party_presence_does_not_flicker_incognito_duo() {
+    let (dir, paths) = temp_paths("party-flicker");
+    let cfg = RiotConfig {
+        name_retry_wait: Duration::from_millis(20),
+        detail_pace: Duration::ZERO,
+        ..RiotConfig::default()
+    };
+    let encode_private = |loop_state: &str, party: &str| {
+        let private = serde_json::json!({
+            "sessionLoopState": loop_state,
+            "matchPresenceData": {
+                "sessionLoopState": loop_state,
+                "matchMap": "/Game/Maps/Ascent/Ascent",
+                "queueId": "competitive",
+            },
+            "partyId": party,
+        });
+        STANDARD.encode(private.to_string())
+    };
+    let presences_with = |extra: Vec<(&str, &str)>| {
+        let mut list = vec![serde_json::json!({
+            "puuid": "me",
+            "product": "valorant",
+            "private": encode_private("PREGAME", "party-1"),
+        })];
+        for (puuid, party) in extra {
+            list.push(serde_json::json!({
+                "puuid": puuid,
+                "product": "valorant",
+                "private": encode_private("PREGAME", party),
+            }));
+        }
+        serde_json::json!({ "presences": list }).to_string()
+    };
+
+    let api = FakeRiotApi::new(FakeState {
+        game_running: true,
+        presences_json: presences_with(vec![]),
+        pregame_id: Some("pre-1".into()),
+        pregame_json: Some(pregame_json(true)),
+        core_id: None,
+        core_json: None,
+        party_json: Some(
+            r#"{"ID":"party-1","Members":[{"Subject":"me"},{"Subject":"duo"}]}"#.into(),
+        ),
+        names: vec![
+            ("me".into(), "Me".into(), "001".into()),
+            ("ally-1".into(), "Ally".into(), "002".into()),
+            ("duo".into(), "Duo".into(), "003".into()),
+        ],
+    });
+    let (wake_tx, wake_rx) = channel();
+    let mut session = LiveSession::new(api.clone(), paths, cfg, wake_tx);
+
+    let _ = wait_until(&mut session, &wake_rx, |m| {
+        m.phase == Phase::Select
+            && m.players
+                .iter()
+                .any(|p| p.puuid == "duo" && !p.hidden && p.riot_id == RiotId::parse("Duo#003"))
+    });
+    let party_calls_before = api.party_fetches.load(Ordering::SeqCst);
+
+    // An unrelated player's presence party appears; duo must stay revealed with no extra party fetch.
+    api.state.lock().unwrap().presences_json = presences_with(vec![("ally-1", "other-party")]);
+    session.next_fetch = Instant::now();
+    let snapshot = session.tick(false).unwrap().unwrap();
+    let duo = snapshot.players.iter().find(|p| p.puuid == "duo").unwrap();
+    assert!(!duo.hidden);
+    assert_eq!(duo.riot_id, RiotId::parse("Duo#003"));
+    assert_eq!(api.party_fetches.load(Ordering::SeqCst), party_calls_before);
+
+    // If duo itself reports a different partyId in presence, duo must be hidden immediately.
+    api.state.lock().unwrap().presences_json =
+        presences_with(vec![("ally-1", "other-party"), ("duo", "other-party")]);
+    session.next_fetch = Instant::now();
+    let conflict = session.tick(false).unwrap().unwrap();
+    let duo = conflict.players.iter().find(|p| p.puuid == "duo").unwrap();
+    assert!(duo.hidden);
+    assert_eq!(duo.riot_id, None);
+
+    drop(session);
+    let _ = std::fs::remove_dir_all(dir);
+}

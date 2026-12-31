@@ -29,7 +29,7 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
         cx.listener(|window, _, _, cx| {
             if matches!(
                 window.tracker(cx).history(),
-                HistoryState::Idle | HistoryState::Error(_)
+                HistoryState::Idle | HistoryState::Partial(_) | HistoryState::Error(_)
             ) {
                 window.request_history(cx);
             }

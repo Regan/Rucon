@@ -26,9 +26,12 @@ impl<T> EventQueue<T> {
     }
 
     pub(crate) fn push(&self, item: T) {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        state.queue.push_back(item);
-        if let Some(waker) = state.waker.take() {
+        let waker = {
+            let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            state.queue.push_back(item);
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
             waker.wake();
         }
     }

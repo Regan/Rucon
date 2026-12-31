@@ -80,6 +80,7 @@ impl AppStore {
         } else {
             self.shutdown_overlay(cx);
             self.tray = None;
+            self.settings = None;
             if self.quit_on_close {
                 cx.quit();
             }
@@ -93,6 +94,7 @@ impl AppStore {
         self.shutdown_overlay(cx);
         self.hide_main_window(cx);
         self.tray = None;
+        self.settings = None;
         cx.quit();
     }
 
@@ -100,6 +102,7 @@ impl AppStore {
         self.want_main = false;
         self.shutdown_overlay(cx);
         self.tray = None;
+        self.settings = None;
     }
 
     pub(crate) fn toggle_overlay(&mut self, cx: &mut Context<Self>) {

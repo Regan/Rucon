@@ -120,7 +120,10 @@ impl AppStore {
         if !was_connected
             && *self.tracker.connection() == Connection::Connected
             && self.tracker.tab() == Tab::History
-            && matches!(self.tracker.history(), HistoryState::Idle)
+            && matches!(
+                self.tracker.history(),
+                HistoryState::Idle | HistoryState::Partial(_) | HistoryState::Error(_)
+            )
         {
             self.commands.request_history();
         }
@@ -190,7 +193,7 @@ impl AppStore {
         match action {
             TrayAction::OpenOrFocus => self.show_main_window(cx),
             TrayAction::ToggleWindow => {
-                if self.main_window.is_some() {
+                if self.main_window.is_some() || self.want_main {
                     self.hide_main_window(cx);
                 } else {
                     self.show_main_window(cx);

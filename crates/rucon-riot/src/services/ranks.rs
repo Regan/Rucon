@@ -81,8 +81,11 @@ impl RankDirectory {
     }
 
     pub(crate) fn cancel_pending(&self) {
+        self.cancel.cancel();
         self.store.lock().unwrap().pending.clear();
         self.completed.notify_all();
+        let _seasons = self.seasons.lock().unwrap();
+        self.seasons_ready.notify_all();
     }
 
     /// Marks `puuid` as pending and returns `true` if a live refresh is needed.
@@ -166,7 +169,7 @@ impl RankDirectory {
                 .wait_timeout_while(
                     self.store.lock().unwrap(),
                     self.cfg.remote_timeout,
-                    |state| state.pending.contains(puuid),
+                    |state| !self.cancel.is_cancelled() && state.pending.contains(puuid),
                 )
                 .unwrap();
             return store.entries.get(puuid).map(|entry| entry.summary);
@@ -200,39 +203,64 @@ impl RankDirectory {
     ) -> Option<Arc<SeasonIndex>> {
         let mut guard = self
             .seasons_ready
-            .wait_while(self.seasons.lock().unwrap(), |s| s.loading)
+            .wait_while(self.seasons.lock().unwrap(), |s| {
+                s.loading && !self.cancel.is_cancelled()
+            })
             .unwrap();
         if let Some(s) = guard.index.as_ref() {
             return Some(s.clone());
         }
-        if guard
-            .retry_after
-            .is_some_and(|until| until > Instant::now())
+        if self.cancel.is_cancelled()
+            || guard
+                .retry_after
+                .is_some_and(|until| until > Instant::now())
         {
             return None;
         }
         guard.loading = true;
         drop(guard);
+        struct LoadingGuard<'a> {
+            dir: &'a RankDirectory,
+            active: bool,
+        }
+        impl Drop for LoadingGuard<'_> {
+            fn drop(&mut self) {
+                if self.active
+                    && let Ok(mut guard) = self.dir.seasons.lock()
+                {
+                    guard.loading = false;
+                    self.dir.seasons_ready.notify_all();
+                }
+            }
+        }
+        let mut loading_guard = LoadingGuard {
+            dir: self,
+            active: true,
+        };
         let result = fetch();
         let mut guard = self.seasons.lock().unwrap();
+        loading_guard.active = false;
         guard.loading = false;
-        self.seasons_ready.notify_all();
-        let content = match result {
-            Ok(content) => content,
+        let out = match result {
+            Ok(content) => {
+                let index = SeasonIndex::from_content(&content);
+                if index.current_act.is_none() {
+                    guard.retry_after = Some(Instant::now() + self.cfg.career_retry);
+                    None
+                } else {
+                    let index = Arc::new(index);
+                    guard.index = Some(index.clone());
+                    guard.retry_after = None;
+                    Some(index)
+                }
+            }
             Err(error) => {
                 guard.retry_after = Some(error.retry_at(self.cfg.career_retry));
-                return None;
+                None
             }
         };
-        let index = SeasonIndex::from_content(&content);
-        if index.current_act.is_none() {
-            guard.retry_after = Some(Instant::now() + self.cfg.career_retry);
-            return None;
-        }
-        let index = Arc::new(index);
-        guard.index = Some(index.clone());
-        guard.retry_after = None;
-        Some(index)
+        self.seasons_ready.notify_all();
+        out
     }
 }
 
@@ -301,5 +329,37 @@ mod tests {
         assert_eq!(calls, 2);
         assert!(ranks.seasons.lock().unwrap().index.is_none());
         assert!(ranks.seasons.lock().unwrap().retry_after.is_some());
+    }
+
+    #[test]
+    fn cancel_pending_unblocks_seasons_waiters() {
+        let ranks = RankDirectory::new(RiotConfig::default(), CancelToken::default());
+        let (started, ready) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let (waiter_done_tx, waiter_done_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let ranks = &ranks;
+            scope.spawn(move || {
+                let _ = ranks.seasons_with(|| {
+                    started.send(()).unwrap();
+                    let _ = wait.recv_timeout(Duration::from_secs(3));
+                    Err(RiotError::Http("cancelled".into()))
+                });
+            });
+            ready.recv().unwrap();
+            scope.spawn(move || {
+                let result = ranks.seasons_with(|| panic!("waiter should not fetch"));
+                waiter_done_tx.send(result.is_none()).unwrap();
+            });
+            std::thread::sleep(Duration::from_millis(20));
+            ranks.cancel_pending();
+            assert!(
+                waiter_done_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("cancel_pending must wake seasons waiters")
+            );
+            release.send(()).unwrap();
+        });
+        assert!(!ranks.seasons.lock().unwrap().loading);
     }
 }

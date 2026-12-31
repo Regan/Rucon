@@ -301,19 +301,23 @@ fn decode_response<T: DeserializeOwned>(
             .read_json()
             .map_err(RiotError::from),
         404 => Err(RiotError::NotFound),
-        429 => {
-            let wait = res
-                .headers()
+        429 => Err(RiotError::RateLimited(parse_retry_after(
+            res.headers()
                 .get("Retry-After")
-                .and_then(|v| v.to_str().ok()?.parse().ok())
-                .unwrap_or(DEFAULT_RETRY_AFTER_SECS);
-            Err(RiotError::RateLimited(Duration::from_secs(wait)))
-        }
+                .and_then(|v| v.to_str().ok()),
+        ))),
         _ => Err(RiotError::Status(
             status,
             url.split('?').next().unwrap_or(url).to_owned(),
         )),
     }
+}
+
+fn parse_retry_after(header: Option<&str>) -> Duration {
+    let secs = header
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(DEFAULT_RETRY_AFTER_SECS, |secs| secs.max(1));
+    Duration::from_secs(secs)
 }
 
 /// Extracts `-ares-deployment=<region>` from the running VALORANT external session.
@@ -404,5 +408,19 @@ mod tests {
         assert!(!is_safe_path_segment("../admin"));
         assert!(!is_safe_path_segment("id?foo=bar"));
         assert!(!is_safe_path_segment("id/sub"));
+    }
+
+    #[test]
+    fn parse_retry_after_clamps_zero_and_falls_back_on_invalid() {
+        assert_eq!(parse_retry_after(Some("0")), Duration::from_secs(1));
+        assert_eq!(parse_retry_after(Some(" 5 ")), Duration::from_secs(5));
+        assert_eq!(
+            parse_retry_after(Some("invalid")),
+            Duration::from_secs(DEFAULT_RETRY_AFTER_SECS)
+        );
+        assert_eq!(
+            parse_retry_after(None),
+            Duration::from_secs(DEFAULT_RETRY_AFTER_SECS)
+        );
     }
 }
