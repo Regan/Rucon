@@ -30,6 +30,7 @@ pub(crate) struct DisplayModeWatcher {
     config_root: PathBuf,
     account_puuid: Option<String>,
     account_source: Source,
+    initial_shared: Vec<(PathBuf, SystemTime, u64)>,
     candidates: Vec<(Source, PathBuf)>,
     watcher: Option<notify::RecommendedWatcher>,
     watch_poll: Duration,
@@ -64,7 +65,20 @@ impl DisplayModeWatcher {
             _ => (read_last_known_user(config_root), Source::Fallback),
         };
 
+        // Shared files may still describe the previous login. Only give them
+        // timestamp priority after a live write in this session.
+        let initial_shared = candidates
+            .iter()
+            .filter_map(|(source, path)| {
+                if account_source == Source::Fallback || *source != Source::Fallback {
+                    return None;
+                }
+                let meta = fs::metadata(path).ok()?;
+                Some((path.clone(), meta.modified().ok()?, meta.len()))
+            })
+            .collect();
         let mut watcher = Self {
+            initial_shared,
             config_root: config_root.to_path_buf(),
             account_puuid,
             account_source,
@@ -165,7 +179,7 @@ impl DisplayModeWatcher {
         }
     }
 
-    /// Picks the newest readable settings file across the active account and the
+    /// Picks the newest readable account or live settings file, falling back to the
     /// machine-wide `WindowsClient/GameUserSettings.ini` (breaking equal-mtime ties
     /// in favor of the active account). VALORANT writes live Video Settings changes
     /// directly to `WindowsClient/GameUserSettings.ini` before syncing `<puuid>-*`.
@@ -199,7 +213,13 @@ impl DisplayModeWatcher {
             return DisplayMode::Unknown;
         }
 
-        stats.sort_by_key(|&(source, _, mtime, _)| (std::cmp::Reverse(mtime), source));
+        stats.sort_by_key(|&(source, path, mtime, len)| {
+            let inherited = self
+                .initial_shared
+                .iter()
+                .any(|(p, t, n)| p == path && *t == mtime && *n == len);
+            (inherited, std::cmp::Reverse(mtime), source)
+        });
 
         for (_, path, mtime, len) in stats {
             if !notified
@@ -358,7 +378,8 @@ mod tests {
         };
         let account = "abc-eu/WindowsClient";
         let borderless = "LastConfirmedFullscreenMode=1\nFullscreenMode=1";
-        save("WindowsClient", "FullscreenMode=2", 0);
+        // Previous account exited in exclusive fullscreen after this account last played.
+        save("WindowsClient", "FullscreenMode=0", 2);
         save(account, borderless, 1);
         let mut watcher = DisplayModeWatcher::new(&root, Some(("abc", "EU")));
         let mut overlay = OverlayState::new();

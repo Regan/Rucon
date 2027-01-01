@@ -4545,13 +4545,18 @@ dependencies = [
  "global-hotkey",
  "gpui",
  "gpui_platform",
+ "hex",
  "image",
  "rucon-core",
  "rucon-riot",
  "rucon-storage",
+ "semver",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "tray-icon",
+ "ureq",
  "winsafe",
 ]
 

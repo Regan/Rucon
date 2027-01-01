@@ -8,6 +8,7 @@ mod settings;
 mod signal;
 mod tray;
 mod ui;
+mod updater;
 
 use gpui::{prelude::*, *};
 use instance::AcquireResult;
@@ -37,9 +38,13 @@ fn main() {
             })
             .detach();
             store.update(cx, AppStore::show_main_window);
+            if !cfg!(debug_assertions) {
+                store.update(cx, AppStore::check_updates);
+            }
             cx.activate(true);
         });
     // Release the single-instance lock and wake socket as soon as the UI exits
     // so relaunches during background worker teardown are never swallowed.
     drop(instance);
+    updater::restart_if_updated();
 }

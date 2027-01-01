@@ -39,7 +39,7 @@ You need a **Windows x64 PC** with VALORANT installed. The download contains a r
 
 To see the roster over the game, set VALORANT to **Windowed Fullscreen**. Look at the **Overlay** button for your shortcut. Rucon tries **Alt+T** first, then **Alt+R**, **Alt+Shift+T**, and **F9**.
 
-**To update**, close Rucon and replace the old `rucon.exe` with the [latest copy](https://github.com/Regan/Rucon/releases/latest/download/rucon.exe). Your [local match history](docs/architecture.md#local-storage) lives in a separate folder.
+Release builds check GitHub for updates at startup. Click **Update & restart** in the header to download the latest stable release, verify its SHA-256 checksum and restart. The previous executable is kept as `rucon.exe.rucon-backup`. If the check fails or the folder is read-only, close Rucon and replace the old `rucon.exe` with the [latest copy](https://github.com/Regan/Rucon/releases/latest/download/rucon.exe). Your [local match history](docs/architecture.md#local-storage) lives in a separate folder.
 
 ## Screenshots
 

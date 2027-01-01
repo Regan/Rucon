@@ -22,6 +22,9 @@ use std::{sync::Arc, time::Duration};
 const FOCUS_POLL_INTERVAL: Duration = Duration::from_millis(150);
 
 pub(crate) struct AppStore {
+    pub(in crate::ui) update: Option<semver::Version>,
+    pub(in crate::ui) downloading: bool,
+    pub(in crate::ui) failed: bool,
     tracker: Tracker,
     overlay: OverlayState,
     commands: Box<dyn MatchCommands>,
@@ -46,6 +49,49 @@ pub(crate) struct AppStore {
 }
 
 impl AppStore {
+    pub(crate) fn check_updates(&mut self, cx: &mut Context<Self>) {
+        let task = cx
+            .background_executor()
+            .spawn(async { crate::updater::check().ok().flatten() });
+        cx.spawn(async move |this, cx| {
+            if let Some(version) = task.await {
+                let _ = this.update(cx, |store, cx| {
+                    store.update = Some(version);
+                    cx.refresh_windows();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(in crate::ui) fn install_update(&mut self, cx: &mut Context<Self>) {
+        let Some(version) = self.update.clone() else {
+            return;
+        };
+        if self.downloading {
+            return;
+        }
+        self.downloading = true;
+        cx.refresh_windows();
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::updater::download(&version) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |store, cx| {
+                match result.and_then(crate::updater::Download::install) {
+                    Ok(()) => store.quit_app(cx),
+                    Err(_) => {
+                        store.downloading = false;
+                        store.failed = true;
+                        cx.refresh_windows();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn new(
         tracker: Tracker,
         mut events: impl MatchEvents,
@@ -146,6 +192,9 @@ impl AppStore {
             _tray_task: tray_task,
             _focus_task: focus_task,
             opening_overlay: false,
+            update: None,
+            downloading: false,
+            failed: false,
         };
         store.sync_tray();
         store

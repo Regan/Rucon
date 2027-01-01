@@ -51,6 +51,9 @@ fn fixture_store(commands: impl MatchCommands, want_main: bool, close_to_tray: b
         _tray_task: None,
         _focus_task: None,
         opening_overlay: false,
+        update: None,
+        downloading: false,
+        failed: false,
     }
 }
 

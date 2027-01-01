@@ -108,6 +108,10 @@ impl TrackerWindow {
         self.store.update(cx, AppStore::toggle_overlay);
     }
 
+    pub(super) fn install_update(&self, cx: &mut Context<Self>) {
+        self.store.update(cx, AppStore::install_update);
+    }
+
     pub(super) fn toggle_auto_overlay(&self, cx: &mut Context<Self>) {
         self.store.update(cx, AppStore::toggle_auto_overlay);
     }

@@ -107,6 +107,23 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
             ))
     };
 
+    let update_control = if let Some(version) = &store.update {
+        let tip = format!("Install Rucon {version} and restart. A backup stays in the app folder.");
+        let title = if store.downloading {
+            "Updating..."
+        } else if store.failed {
+            "Retry update"
+        } else {
+            "Update & restart"
+        };
+        button("update", title, true)
+            .tooltip(move |_, cx| tooltip_view("Rucon update", tip.clone(), cx))
+            .on_click(cx.listener(|window, _, _, cx| window.install_update(cx)))
+            .into_any_element()
+    } else {
+        bold("VALORANT", 11., colors::TEXT_SECONDARY).into_any_element()
+    };
+
     row()
         .h(px(layout::HEADER_HEIGHT))
         .flex_shrink_0()
@@ -129,7 +146,7 @@ pub(in crate::ui) fn render(store: &AppStore, cx: &Context<TrackerWindow>) -> Di
                         .h(px(18.))
                         .bg(rgb(colors::BORDER_DIVIDER)),
                 )
-                .child(bold("VALORANT", 11., colors::TEXT_SECONDARY))
+                .child(update_control)
                 .child(
                     row()
                         .ml(px(12.))
