@@ -5,7 +5,8 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
 /// Act 1 of Episode 5 introduced Ascendant and shifted Immortal/Radiant tiers by +3.
-const ASCENDANT_START_ISO: &str = "2022-06-22";
+// Compare against the content service's act StartTime (2022-06-21T04:15:00Z).
+const ASCENDANT_START_ISO: &str = "2022-06-21";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) struct RankSummary {
@@ -178,6 +179,29 @@ impl MmrResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_ascendant_act_uses_modern_tiers() {
+        let content: ContentResponse = serde_json::from_str(
+            r#"{"Seasons":[
+                {"ID":"previous","Type":"act","StartTime":"2022-04-26T04:15:00Z"},
+                {"ID":"first","Type":"act","StartTime":"2022-06-21T04:15:00Z"},
+                {"ID":"later","Type":"act","StartTime":"2023-10-31T04:15:00Z"}
+            ]}"#,
+        )
+        .unwrap();
+        let seasons = SeasonIndex::from_content(&content);
+        assert!(seasons.pre_ascendant.contains("previous"));
+        assert!(!seasons.pre_ascendant.contains("first"));
+        let mmr: MmrResponse = serde_json::from_str(
+            r#"{"QueueSkills":{"competitive":{"SeasonalInfoBySeasonID":{
+                "first":{"NumberOfGames":416,"CompetitiveTier":21,"WinsByTier":{"24":48}},
+                "later":{"NumberOfGames":207,"CompetitiveTier":25,"WinsByTier":{"26":8}}
+            }}}}"#,
+        )
+        .unwrap();
+        assert_eq!(mmr.summarize(&seasons).peak, RankTier::from_tier(26));
+    }
 
     #[test]
     fn summarizes_current_rank_rr_unrated_and_legacy_peak() {

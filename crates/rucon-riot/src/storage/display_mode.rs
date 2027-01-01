@@ -266,7 +266,7 @@ fn read_last_known_user(config_root: &Path) -> Option<String> {
 ///
 /// Unreal Engine omits `FullscreenMode=0` (FullScreen) when saving because `0` is the C++
 /// default value — and in VALORANT's per-account INI it can also leave a stale earlier
-/// `FullscreenMode=1` line in place while updating `LastConfirmedFullscreenMode=0` (or `2`).
+/// `FullscreenMode=1` line in place while updating `LastConfirmedFullscreenMode=0`.
 fn parse_display_mode(ini: &str) -> DisplayMode {
     let mut in_section = false;
     let mut explicit = None;
@@ -304,8 +304,9 @@ fn parse_display_mode(ini: &str) -> DisplayMode {
     let mode = match (explicit, last_confirmed) {
         (Some(0), _) => Some(0),
         (Some(2), _) => Some(2),
-        // Stale `FullscreenMode=1` left behind when UE omits default `0` or writes `2`.
-        (Some(1), Some(confirmed @ (0 | 2))) => Some(confirmed),
+        // Exclusive fullscreen can omit its default 0. Windowed writes an explicit
+        // 2, so a confirmed 2 alone can refer to the previous windowed session.
+        (Some(1), Some(0)) => Some(0),
         (Some(1), _) => Some(1),
         (Some(_), _) => None,
         (None, _) if has_video_settings => Some(0),
@@ -403,6 +404,14 @@ mod tests {
         overlay.on_game_update(Phase::Live, Some([1, 0]));
         assert!(overlay.supported() && overlay.visible());
 
+        // A live shared write can retain the previous confirmed windowed mode.
+        save(
+            "WindowsClient",
+            "LastConfirmedFullscreenMode=2\nPreferredFullscreenMode=1\nFullscreenMode=1",
+            4,
+        );
+        assert_eq!(watcher.poll(), DisplayMode::WindowedFullscreen);
+
         for (tick, settings, mode) in [
             (4, "FullscreenMode=0", DisplayMode::Fullscreen),
             (
@@ -433,6 +442,22 @@ mod tests {
             assert!(overlay.supported());
             assert_eq!(overlay.toggle_manual(), OverlayEffect::Show);
         }
+
+        // Reconnecting creates a new watcher for each account. A later shared
+        // write can still contain the previous account's confirmed mode.
+        save("other-eu/WindowsClient", "FullscreenMode=2", 12);
+        let mut other = DisplayModeWatcher::new(&root, Some(("other", "eu")));
+        assert_eq!(other.poll(), DisplayMode::Windowed);
+        save(account, borderless, 13);
+        save("WindowsClient", "FullscreenMode=2", 14);
+        let mut returning = DisplayModeWatcher::new(&root, Some(("abc", "eu")));
+        assert_eq!(returning.poll(), DisplayMode::WindowedFullscreen);
+        save(
+            "WindowsClient",
+            "LastConfirmedFullscreenMode=2\nPreferredFullscreenMode=1\nFullscreenMode=1",
+            15,
+        );
+        assert_eq!(returning.poll(), DisplayMode::WindowedFullscreen);
         fs::remove_dir_all(root).unwrap();
     }
 
